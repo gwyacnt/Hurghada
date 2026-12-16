@@ -80,7 +80,8 @@ class Case(unittest.TestCase):
                 else:
                     self.assertEqual(body['reasoning_effort'],level)
                     self.assertNotIn('chat_template_kwargs',body)
-                    self.assertEqual(body['max_tokens'],4096)
+                    self.assertEqual(body['max_tokens'],8192)
+                    self.assertEqual(body['reasoning_budget_tokens'],3072 if level=='low' else 4096)
             self.assertEqual(server.choice(self.c,{'effort':'invalid'})['effort'],'off')
         self.assertNotIn('reasoning_effort',chat.build_context(self.c,'a',self.mid,{},{})[0])
     def test_limit(self):

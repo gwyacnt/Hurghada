@@ -140,22 +140,56 @@ async function speech(m,b){
  currentAudio={id:m.id,stop};a.onended=stop;a.onerror=()=>{stop();notify('Audio playback was unavailable.')};setIcon(b,'stop');await a.play()
 }
 function docPanel(m){const bar=box('radio-row');for(let ext of ['pdf','docx','xlsx','pptx'])bar.append(button(ext.toUpperCase(),async e=>{e.currentTarget.disabled=true;const a=await post('document',{id:m.id,format:ext});content.append(dl(a));await openChat(chat.id,chat.leaf,true)},''));dialog('Save a copy',p('Export this message. Spreadsheets work best with CSV or tab-separated rows. Slide titles use Markdown headings.'),bar)}
+function showReferences(article,items){
+ const panel=box('references');
+ const offline=items.every(item=>item.kind==='offline');
+ panel.append(el('div','ref-title',offline?'Reference notes · stored on this PC':'Attached search results'));
+ const links=box('ref-links');
+ for(const [index,item] of items.entries()){
+  if(!/^https:\/\//i.test(item.url))continue;
+  const link=el('a','ref-link');
+  link.href=item.url;link.rel='noopener noreferrer';
+  const site=new URL(item.url).hostname.replace(/^www\./,'');
+  link.append(el('strong','',String(index+1)),el('span','',site),el('span','ref-name',item.title.replace(/^.*? · /,'')));
+  link.title=item.title+'\n'+item.text;
+  links.append(link)
+ }
+ panel.append(links);
+ const details=el('details','ref-details');
+ const summary=el('summary','',offline?'Read the notes used for this answer':'Review search snippets');
+ details.append(summary);
+ for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+item.text));
+ details.append(small(offline?'These notes are saved locally. No live search ran. Open the links to check for updates.':'These snippets came from your search. Open the sources to check the full text.'));
+ panel.append(details);article.append(panel)
+}
 function addTurn(m){
  let isUser=m.role==='user',n=el('article','turn '+(isUser?'user':'assistant'));n.dataset.id=m.id;
  let top=box('meta');
  if(!isUser){let logo=el('img');logo.src='/logo.svg';logo.alt='';top.append(logo)}
  top.append(document.createTextNode((isUser?'You':m.role==='assistant'?(m.trace?.model||'Assistant'):m.role)+'  ·  '+date(m.created,true)));n.append(top);
  let body=el('div','body');body.dir='auto';if(m.html&&!isUser){body.innerHTML=m.html;for(let a of body.querySelectorAll('a')){if(!/^https?:\/\//i.test(a.getAttribute('href')||''))a.removeAttribute('href');a.rel='noreferrer noopener'}}else{body.textContent=m.content;body.classList.add('plain')}
+ if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
  n.append(body);
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
  if(m.attachments?.length)showFiles(n,m.attachments);
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
  if(isUser)actions.append(action('retry','Generate another answer',()=>send(m.id)));
- if(m.trace?.sources)actions.append(button('Sources',()=>dialog('Search results',el('div','plain',m.trace.sources)),'click','globe'));
+ if(Array.isArray(m.trace?.sources)&&m.trace.sources.length){
+  if(!isUser)showReferences(n,m.trace.sources);
+  else actions.append(button('Attached sources',()=>{let pane=box('stack');showReferences(pane,m.trace.sources);dialog('Sources',pane)},'click','globe'));
+ }else if(!isUser&&m.trace?.explanation)actions.append(button('Find sources',webPanel,'click','globe'));
  if(m.trace?.windowed){let badge=el('span','',m.trace.recall?'Recent context + older excerpts':'Recent context only');badge.title='This chat is longer than the model can read in one turn. The full imported history stays available here.';actions.append(badge)}
- if(m.trace?.truncated)actions.append(el('span','warning','Response limit reached · ask to continue'));
- if(m.trace?.usage){let u=m.trace.usage,usage=el('span','',fmt(u.input)+' in · '+fmt(u.output)+' out');usage.title='Model tokens across '+u.requests+' request(s), including instructions, chat context and tools.'+(m.trace.effort?' Reasoning level '+m.trace.effort+'.':'')+(u.reasoning?' Output includes '+fmt(u.reasoning)+' reasoning tokens.':'');actions.append(usage)}
- if(m.trace?.seconds)actions.append(el('span','',[(m.trace.tools||[]).join(' · ').replaceAll('_',' '),m.trace.seconds+' s'].filter(Boolean).join('  ·  ')));
+ if(m.trace?.truncated){
+  const recovery=box('cutoff',el('span','warning','Answer interrupted'));
+  if(m.parent_id&&m.source==='local'){
+   const resume=button('Continue answer',()=>send(null,m.id),'','arrow');
+   resume.title='Finish this reply on a new branch. No commands or tools will run.';
+   recovery.append(resume,button('New answer',()=>send(m.parent_id),'','retry'))
+  }
+  n.append(recovery)
+ }
+ if(m.trace?.usage){let u=m.trace.usage,usage=el('span','',fmt(u.input)+' in · '+fmt(u.output)+' out'+(u.reasoning?' ('+fmt(u.reasoning)+' reasoning)':''));usage.title='Model tokens across '+u.requests+' request(s), including instructions, chat context and tools.'+(m.trace.effort?' Reasoning level '+m.trace.effort+'.':'')+(u.reasoning?' Output includes '+fmt(u.reasoning)+' reasoning tokens.':'');actions.append(usage)}
+ if(m.trace?.seconds)actions.append(el('span','',[m.trace.continuedFrom?'Continuation':'',(m.trace.tools||[]).join(' · ').replaceAll('_',' '),m.trace.seconds+' s'].filter(Boolean).join('  ·  ')));
  n.append(actions);return n
 }
 async function openChat(id,leaf=null,keep=false){
@@ -214,17 +248,18 @@ draft.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();upload(Ar
 draft.oninput=fit;
 draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!job)send()}};
 $('composer').onsubmit=e=>{e.preventDefault();if(job&&job!=='starting')post('stop',{id:job});else if(!job)send()};
-async function send(retry=null){
- if(job||recorder||uploadsInFlight||voicePending||(!retry&&!draft.value.trim()&&!files.length))return;
- if(!retry&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
- if(!retry&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
+async function send(retry=null,continuation=null){
+ const reuse=retry||continuation;
+ if(job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
+ if(!reuse&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
+ if(!reuse&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
  const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
  job='starting';updateSend();
  try{
-  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,sources,picture,retry});
+  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,sources:reuse?null:sources,picture,retry,continue:continuation});
   job=resp.job;
   if(version===composerVersion){
-   if(!retry){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
+   if(!reuse){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
    await openChat(resp.chat,resp.user,true)
   }
   await sidebar();await follow(resp.job)
@@ -285,7 +320,7 @@ function webPanel(){
   try{
    let r=await post('search',{q:q.value.trim()});out.replaceChildren();
    let attach=button('Add results to draft',()=>{
-    sources=r.map((a,i)=>'['+(i+1)+'] '+a.title+'\n'+a.url+'\n'+a.text).join('\n\n');
+    sources=r;
     if(!draft.value.trim())draft.value='Summarize these search results about '+q.value.trim()+' and cite the sources.';
     picture=false;mode='research';close();chips();fit();draft.focus()
    },'primary','plus');
@@ -353,7 +388,7 @@ async function settings(tab='Model'){
    if(r.selected==='qwen4'){
      let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'low');
      effort.onchange=async()=>{await setPrefs({effort:effort.value})};
-     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('More reasoning can help with calculations and code. It takes extra time and counts toward the response limit.'));
+     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('Low reserves more room for the visible answer on ordinary explanations. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
    }
    if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));

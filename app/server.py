@@ -5,6 +5,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 import chat, features as f, importer, localtools, control, mobile as phone, threading
 from markdown_it import MarkdownIt
+import flowchart, evidence, answering
 
 PORT=18765
 HOST='127.0.0.1:'+str(PORT)
@@ -13,6 +14,18 @@ SIGNING_KEY=(f.DATA/'web.key').read_bytes().strip()
 SESSION=secrets.token_urlsafe(40)
 MAX_FILE=128*1024**2
 MD=MarkdownIt('commonmark',{'html':False,'breaks':True,'maxNesting':30}).enable(['table','strikethrough']).disable('image')
+_code_fence=MD.renderer.rules['fence']
+def _diagram_or_code(tokens,idx,options,env):
+    token=tokens[idx]
+    if token.info.strip().casefold() in ('flow','flowchart'):
+        svg=flowchart.render_flowchart(token.content)
+        if svg:return '<figure class="local-process">'+svg+'</figure>\n'
+    return _code_fence(tokens,idx,options,env)
+MD.renderer.rules['fence']=_diagram_or_code
+
+def render_answer(content,sources=()):
+    return evidence.link_citations(MD.render(content),sources)
+
 USED={}
 def login(proof):
     try:
@@ -102,9 +115,19 @@ def api(c,key,d):
     if key=='detail':
         info=chat.detail(c,d)
         if hasattr(importer,'coverage'):info['coverage']=importer.coverage(c,d['id'])
+        supplied={}
         for m in info['messages']:
+            trace=m.get('trace') or {}
+            if trace.get('sources'):
+                trace['sources']=evidence.normalize_sources(trace['sources'])
+                supplied[m['id']]=trace['sources']
             if m['role']=='assistant' and len(m['content'])<75000:
-                m['html']=MD.render(m['content'])
+                refs=trace.get('sources') or supplied.get(m['parent_id'],[])
+                if refs:
+                    trace['sources']=refs
+                    m['trace']=trace
+                m['html']=render_answer(m['content'],refs)
+                if m.get('source')=='local':m['privilegeNotice']=answering.risk_notice(m['content'])
         return info
     if key=='project':
         name=d.get('name','').strip()[:100]
@@ -138,7 +161,10 @@ def api(c,key,d):
         kind=d.get('kind') or None
         found=importer.search_files(c,d.get('q',''),d.get('project') or None,limit=120,kind=kind)
         return [{k:v for k,v in r.items() if k not in ['path']} for r in found]
-    if key=='search':return f.research(d.get('q',''))
+    if key=='search':
+        rows=evidence.normalize_sources(f.research(d.get('q','')))
+        if not rows:raise ValueError('Search returned no usable HTTPS links. Try another query.')
+        return rows
     if key=='send':return chat.begin(c,d)
     if key in ['job','stop']:
         j=chat.jobs.get(d['id'])

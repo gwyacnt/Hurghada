@@ -77,7 +77,7 @@ def research(query):
             if u.hostname and u.hostname.endswith('duckduckgo.com'): url=parse_qs(u.query).get('uddg',[''])[0]
             if urlparse(url).scheme not in ['http','https']: continue
             snippet=d.select_one('.result__snippet')
-            results.append({'title':a.get_text(' ',strip=True)[:220],'url':url[:2000],'text':snippet.get_text(' ',strip=True)[:580] if snippet else ''})
+            results.append({'title':a.get_text(' ',strip=True)[:220],'url':url,'text':snippet.get_text(' ',strip=True)[:580] if snippet else ''})
             if len(results)==6: break
     except requests.RequestException: pass
     if not results:
@@ -88,7 +88,7 @@ def research(query):
             for item in fromstring(r.content[:2000000]).findall('./channel/item')[:6]:
                 url=item.findtext('link') or ''
                 if urlparse(url).scheme in ['http','https']:
-                    results.append({'title':(item.findtext('title') or '')[:220],'url':url[:2000],'text':(item.findtext('description') or '')[:580]})
+                    results.append({'title':(item.findtext('title') or '')[:220],'url':url,'text':(item.findtext('description') or '')[:580]})
         except Exception: pass
     if not results: raise ValueError('Search returned no usable results. Try a different query later.')
     return results
@@ -189,6 +189,7 @@ def stream(body,job):
     answer=''
     chunks={}
     finished=False
+    end_marker=False
     request=dict(body,stream_options={'include_usage':True}) if body.get('stream') else body
     usage={}
     with engine_request('chat/completions',360,request) as r:
@@ -201,7 +202,7 @@ def stream(body,job):
             if not line.startswith(b'data:'): continue
             raw=line[5:].strip()
             if raw==b'[DONE]':
-                finished=True
+                end_marker=True
                 break
             if not raw: continue
             event=json.loads(raw)
@@ -223,7 +224,9 @@ def stream(body,job):
                 if call.get('id'):slot['id']=call['id']
                 for k,v in (call.get('function') or {}).items():
                     if k in ['name','arguments'] and v:slot['function'][k]+=v if isinstance(v,str) else json.dumps(v)
-    if not finished:raise ValueError('The model connection closed before finishing. Your message is saved. Retry to get a complete answer.')
+    if not finished:
+        if not end_marker or chunks or not answer:raise ValueError('The model connection closed before finishing. Your message is saved. Retry to get a complete answer.')
+        job['truncated']=True
     if job.get('truncated') and chunks:raise ValueError('The model ran out of space while preparing a tool call. Try a smaller request.')
     if all(type(usage.get(key)) is int for key in ('prompt_tokens','completion_tokens')):
         totals=job.setdefault('usage',{'input':0,'output':0,'requests':0})

@@ -37,6 +37,15 @@ Use `./setup --help` for additional options. You can set `--prefix` to a separat
 - **Open WebUI**. From the installation directory run `python3 importer.py --openwebui /path/to/webui.db` on a local database you control. Keep the original data folder. Linked files must be inside an allowed upload path.
 - **Files and memory**. Add selected files in the composer. Create projects and save instructions in Settings. For longer conversations, the app keeps the full imported branch in SQLite and selects recent messages plus matching earlier passages within a finite context. The reply footer indicates shortened context. Optional legacy archive and timer support requires a compatible archive and explicit selection. External schedules are never activated automatically.
 
+## Explanations, source links and diagrams
+
+Qwen4 Low and High can now request up to 8,192 output tokens, including reasoning. The engine can reduce this to fit the 16K context. Low budgets up to 512 reasoning tokens on ordinary explanatory questions and 3,072 on other requests. High allows up to 4,096 reasoning tokens. Earlier [benchmark results](BENCHMARKS.md) use the explicit settings described in that report.
+
+- **Reference notes** are short summaries of selected primary documentation shipped with the app. Matching is local, with no background queries. Coverage includes Wake-on-LAN, Tailscale, SSH, Debian packages, Python environments, Git, Docker port publishing and systemd. Expand the notes to inspect what was provided. References can be incomplete or out of date. A reference marker alone does not establish that the generated claim is correct.
+- **Research the web** searches only the text you submit. Review the results and choose **Add results to draft** to attach them. The app keeps the search snippets and the full source links with the answer. It does not retrieve the full articles.
+- **Diagrams** use a small offline renderer. Ask for a process diagram or request a fenced `flow` block with a chain such as `Client -> Router -> Server`. The app draws plain labels and arrows. Unsupported diagrams stay as code. No model-supplied scripts, remote images or raw SVG are executed.
+- **Continue answer** finishes a cut-off reply on a separate branch without rerunning tools. **New answer** regenerates from the original question with the selected settings. Review command examples before use, particularly any proposal to change administrator permissions.
+
 ## Privacy and control
 
 Chat and inference listen on authenticated IPv4 loopback ports 18765 and 18766. The optional [phone gateway](PHONE.md) uses pinned HTTPS on the PC's Tailscale address at port 18767. Never publish your data directory, phone pairing file, relay profile, logs, API keys or signing materials. Local file permissions protect data from other ordinary accounts. Use disk encryption and private backups for protection at rest.
