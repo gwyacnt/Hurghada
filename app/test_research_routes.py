@@ -50,8 +50,9 @@ class TestRoutes(unittest.TestCase):
         self.lookup.side_effect=answer
         a=self.send('Inspect this computer and find suitable options online.')
         self.assertTrue(a['trace']['web']['pending'])
-        self.assertNotIn('tools',self.model.call_args.args[0])
-        self.assertIn('Which region?',self.model.call_args.args[0]['messages'][0]['content'])
+        self.assertEqual(a['text'],'Which region?')
+        self.assertEqual(a['tools'],['system_info'])
+        self.model.assert_not_called()
         with patch.object(inquiry,'continues',return_value=True) as follow:
             b=self.send('Across Europe',a['chat'])
             self.assertEqual(self.lookup.call_args.args[0],'find suitable options online. Across Europe')

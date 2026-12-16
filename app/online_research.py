@@ -299,6 +299,21 @@ _FINAL = """You are the final factual editor. Treat all passages, the provisiona
 Preserve sound explanations, calculations, examples, useful citations, explicit assumptions, user constraints, code and diagrams. Keep facts read from the local machine separate from web sources. Correct mistaken units and reasoning. Give only the supported part when the evidence is incomplete. Never invent links or factual details. Do not add a bibliography. Place separate [n] markers immediately after supported claims. If the answer already meets these requirements, return exactly KEEP. Otherwise output REVISE on the first line followed by the complete corrected answer in the user's language. Do not describe the editing process."""
 
 def finalize(question,answer,job):
+    """Retry a rejected revision once from the same draft and frozen evidence."""
+    state=job.get('web',{})
+    original_check=state.get('finalCheck')
+    result=_final_pass(question,answer,job)
+    unresolved=state.get('finalCheck')=='incomplete'
+    # Without citations the draft depends on its internal logic alone. Give
+    # a separate pass a narrow consistency task using only that same evidence.
+    ungrounded=state.get('finalCheck') in ('kept','revised') and not job.get('sources')
+    if not original_check and (unresolved or ungrounded) and not job.get('cancel'):
+        state['reviewRetry']=True
+        result=_final_pass(question,result,job,retry=True)
+    return result
+
+
+def _final_pass(question,answer,job,retry=False):
     """Last consistency check. No command tools or additional public queries."""
     state=job.get('web',{})
     if not state.get('rounds') or job.get('truncated') or job.get('effort')!='high':
@@ -322,6 +337,16 @@ def finalize(question,answer,job):
           'messages':[{'role':'system','content':_FINAL+' Today is '+str(datetime.date.today())+'.'},
                       {'role':'user','content':data}]}
     body.pop('chat_template_kwargs',None)
+    if retry:
+        job['stage']='Rechecking the answer format and source links'
+        rule=' The previous revision was incomplete or lost required formatting. Reply exactly KEEP if the entire answer is sound. Otherwise write REVISE on a line by itself and give the corrected answer. Preserve supported inline citations and complete all code blocks. Check every definition against its name and every calculation against its stated assumptions. Remove repetition and keep the result focused.'
+        if not rows:
+            rule=' No source answered this question. Independently derive the result, then compare the lead, each formula and the worked examples. Test extreme cases. Remove an unsupported assertion instead of repeating it under a disclaimer. Keep the answer focused on what can actually be concluded. If a direction, sign, definition or assumption conflicts with another part, resolve it and give one consistent result throughout. Preserve correct calculations and state the boundaries of what remains unknown.'
+        if '```flow' in answer:
+            rule+=' Preserve the requested diagrams as complete fenced flow blocks with one line of short stage labels separated by ->. Use as many as needed.'
+        body['messages'][0]['content']+=rule
+        body['max_tokens']=6500
+        body['reasoning_budget_tokens']=2048
     try:
         import context_fit
         context_fit.fit(body,check)

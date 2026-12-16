@@ -150,7 +150,7 @@ class FinalReviewTests(unittest.TestCase):
              patch.object(online_research.features,'stream',side_effect=generate):
             output=online_research.finalize('A question','Draft [1][2]',job)
         self.assertNotIn('text',job)
-        self.assertEqual(job['usage']['requests'],1)
+        self.assertEqual(job['usage']['requests'],2 if job['web'].get('reviewRetry') else 1)
         return output,job['web']
 
     def test_revision_corrects_citations(self):
@@ -173,3 +173,27 @@ class FinalReviewTests(unittest.TestCase):
             for job in [{'effort':'high'},{'effort':'low','web':{'rounds':2}},{'effort':'high','web':{'rounds':2},'truncated':True}]:
                 self.assertEqual(online_research.finalize('Question','Result',job),'Result')
             model.assert_not_called()
+
+    def test_incomplete_review_retries_from_same_evidence(self):
+        job={'web':{'rounds':2,'pages':2,'status':'reviewed','cited':[1,2]},'effort':'high','sources':[ONE,TWO]}
+        responses=[('REVISE\nThis missing-citation revision must be rejected.',[]),
+                   ('REVISE\nThe two measurements come from two separate sources [1][2].',[])]
+        with patch.object(online_research.features,'config',return_value={'model':'qwen4-sample'}), \
+             patch.object(online_research.features,'stream',side_effect=responses) as generate:
+            output=online_research.finalize('A question','Draft [1][2]',job)
+        self.assertIn('measurements',output)
+        self.assertEqual(len(generate.call_args_list),2)
+        self.assertTrue(job['web']['reviewRetry'])
+        self.assertEqual(job['web']['finalCheck'],'revised')
+        self.assertEqual(generate.call_args_list[0].args[0]['messages'][1],generate.call_args_list[1].args[0]['messages'][1])
+
+    def test_unverified_answer_gets_an_internal_consistency_check(self):
+        job={'web':{'rounds':2,'pages':0,'status':'unsupported'},'effort':'high','sources':[]}
+        with patch.object(online_research.features,'config',return_value={'model':'qwen4-sample'}), \
+             patch.object(online_research.features,'stream',return_value=('KEEP',[])) as generate:
+            output=online_research.finalize('A question','Unverified background',job)
+        self.assertEqual(output,'Unverified background')
+        self.assertEqual(generate.call_count,2)
+        self.assertTrue(job['web']['reviewRetry'])
+        self.assertNotIn('tools',generate.call_args.args[0])
+        self.assertIn('Independently derive',generate.call_args.args[0]['messages'][0]['content'])
