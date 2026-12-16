@@ -40,3 +40,37 @@ def risk_notice(content):
     if re.search(r'(?i)\bNOPASSWD\s*:|/etc/sudoers(?:\.d)?(?=[/\s\x60]|$)|\bvisudo\b|passwordless sudo',content):
         return 'This answer mentions changing sudo access. A passwordless rule can grant lasting privileges. Verify that it is necessary before running any commands.'
     return ''
+
+_MAC=re.compile(r'(?<![A-Fa-f0-9:-])(?:[A-Fa-f0-9]{2}[:-]){5}[A-Fa-f0-9]{2}(?![A-Fa-f0-9:-])')
+
+def check_addresses(messages,answer,refs):
+    """Match only addresses supplied by the user. Never guess or change any bytes."""
+    if not any('/wakeonlan/wakeonlan.' in row['url'] and row['kind']=='offline' for row in refs):
+        return answer,''
+    def canonical(value):
+        return value.replace('-',':').upper()
+    known=set()
+    for msg in messages:
+        if msg['role']!='user':continue
+        content=msg['content'] or ''
+        if isinstance(content,list):content=' '.join(part.get('text','') for part in content if part.get('type')=='text')
+        known.update(canonical(address) for address in _MAC.findall(content))
+    changed=False
+    unknown=False
+    def validate(match):
+        nonlocal changed,unknown
+        value=match[0]
+        if canonical(value) not in known:
+            unknown=True
+            return value
+        # A Windows display value can use hyphens. Debian's wakeonlan parses colons.
+        line=answer[answer.rfind('\n',0,match.start())+1:match.start()].casefold()
+        if '-' in value and (':' in value or 'wakeonlan' in line):
+            changed=True
+            return value.replace('-',':')
+        return value
+    checked=_MAC.sub(validate,answer)
+    notices=[]
+    if changed:notices.append('MAC separators were standardized for wakeonlan. The address bytes match the supplied text.')
+    if unknown:notices.append('An address in this answer was absent from your input. Check it against the wired adapter before use.')
+    return checked,' '.join(notices)

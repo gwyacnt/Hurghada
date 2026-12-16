@@ -89,3 +89,23 @@ class AnswerTests(unittest.TestCase):
         self.assertTrue(job['truncated'])
         self.assertTrue(answering.risk_notice('A change to /etc/sudoers.d/config'))
         self.assertFalse(answering.risk_notice('sudo apt install package'))
+    def test_address_normalization(self):
+        refs=technical_refs.select_sources('Wake on LAN')
+        original=[{'role':'user','content':'Ethernet 02-AA-00-CC-04-FF'}]
+        address='02:AA:00:CC:04:FF'
+        for form in ['02:AA-00-CC-04-FF','02-AA-00-CC-04-FF']:
+            reply,notice=answering.check_addresses(original,'wakeonlan '+form,refs)
+            self.assertEqual(reply,'wakeonlan '+address)
+            self.assertIn('standardized',notice)
+        unknown='wakeonlan 02-AA-00-CC-04-FE'
+        reply,notice=answering.check_addresses(original,unknown,refs)
+        self.assertEqual(reply,unknown)
+        self.assertIn('absent',notice)
+        self.assertEqual(answering.check_addresses(original,unknown,[]),(unknown,''))
+        self.assertEqual(answering.check_addresses(original,'Windows shows 02-AA-00-CC-04-FF',refs),('Windows shows 02-AA-00-CC-04-FF',''))
+    def test_address_check_on_sqlite_rows(self):
+        with self.c:
+            mid=importer.append(self.c,'a','user','How does Wake on LAN work for 02-00-00-01-00-02?')
+        j,_=self.send({'retry':mid},'Run wakeonlan 02:00-00-01-00-02 [2].')
+        self.assertIn('standardized',j['trace']['addressNotice'])
+        self.assertEqual(j['text'],'Run wakeonlan 02:00:00:01:00:02 [2].')

@@ -168,6 +168,7 @@ function addTurn(m){
  if(!isUser){let logo=el('img');logo.src='/logo.svg';logo.alt='';top.append(logo)}
  top.append(document.createTextNode((isUser?'You':m.role==='assistant'?(m.trace?.model||'Assistant'):m.role)+'  ·  '+date(m.created,true)));n.append(top);
  let body=el('div','body');body.dir='auto';if(m.html&&!isUser){body.innerHTML=m.html;for(let a of body.querySelectorAll('a')){if(!/^https?:\/\//i.test(a.getAttribute('href')||''))a.removeAttribute('href');a.rel='noreferrer noopener'}}else{body.textContent=m.content;body.classList.add('plain')}
+ if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
  n.append(body);
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));

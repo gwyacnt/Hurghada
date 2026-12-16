@@ -291,6 +291,11 @@ def run(job,d):
             if job.get('cancel'):raise InterruptedError()
             trace={'effort':job.get('effort'),'usage':job.get('usage'),'windowed':job.get('windowed',False),'recall':job.get('recall',False),'truncated':job.get('truncated',False),'seconds':round(time.monotonic()-started,2),'first':job.get('first'),'tools':job['tools'],'model':'SD-Turbo' if d.get('picture') else f.config()['name']}
             if not d.get('picture'):
+                if job.get('sources') and (':' in answer or '-' in answer):
+                    # Compare against original user messages, without reference notes or file excerpts.
+                    history_for_check=importer.history(c,cid,mid)
+                    answer,address_notice=answering.check_addresses(history_for_check,answer,job['sources'])
+                    if address_notice:trace['addressNotice']=address_notice
                 trace['referenceChecks']=reference_checks(initial_messages,answer)
                 trace['sources']=job.get('sources',[])
                 trace['explanation']=job.get('explanation',False)
