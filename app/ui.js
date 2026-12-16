@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={
+ check:'M5 12l4 4L19 6',
  panel:'M3 4h18v16H3zM9 4v16',write:'M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M17 3l4 4-10 10-5 1 1-5zM15 5l4 4',
  files:'M3 7l4 13M10 4v16M15 4h5v16h-5z',search:'M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0',down:'M6 9l6 6 6-6',plus:'M5 12h14M12 5v14',archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
  settings:'M9 4l1-2h4l1 2 2 1 2-1 2 3-1 2 1 3-1 3 1 2-2 3-2-1-2 1-1 2h-4l-1-2-2-1-2 1-2-3 1-2-1-3 1-3-1-2 2-3 2 1zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0',
@@ -30,7 +31,7 @@ const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
 window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
 async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Error(msg||'Local AI could not finish this action.')}return k==='speech'?r.blob():r.json()}
-function dialog(title,...nodes){$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
+function dialog(title,...nodes){stopInputTest();if(recorder)recorder(true);$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
 function close(){modal.close()}
 $('close').onclick=close;
 modal.addEventListener('click',e=>{if(e.target===modal){let r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
@@ -108,6 +109,7 @@ const drafts=new Map();
 function switchDraft(key,carry=false){
  if(composerKey===key){fit();chips();return}
  if(recorder)recorder(true);
+ voiceMessage();
  if(!carry&&composerKey){
   if(draft.value||files.length||sources||picture)drafts.set(composerKey,{text:draft.value,files:[...files],sources,picture,mode,tools});
   else drafts.delete(composerKey)
@@ -256,6 +258,7 @@ async function openChat(id,leaf=null,keep=false){
 function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
 function updateSend(){
  let busy=!!job;
+ $('mic').disabled=busy||voicePending||!!recorder;
  $('send').disabled=!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
  $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
@@ -432,6 +435,7 @@ async function refresh(){
  $('modelName').textContent=engine.name;$('model').classList.toggle('online',!!engine.ready);
  $('model').title=engine.ready?'Local model ready':'Open model settings';
  $('mic').hidden=!engine.voice;
+ setIcon($('micSettings'),engine.voice?'down':'mic');
  $('progress').hidden=!!engine.ready;
  $('progressText').textContent=engine.running?'Loading the model…':engine.name==='Disconnected'?'Connection interrupted. Press Ctrl+R to reconnect.':'The model is stopped. Start it in Settings.';
  return engine
@@ -441,8 +445,10 @@ let settingsVersion=0;
 async function settings(tab='Model'){
  let ver=++settingsVersion;
  dialog('Settings and tools',small('Loading…'));
- for(let k of ['Model','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
+ for(let k of ['Model','Dictation','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
+ $('tabs').querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
  let nodes=[];
+ if(tab==='Dictation')nodes=await dictationSettings();
  if(tab==='Model'){
    let [r,models]=await Promise.all([refresh(),post('models')]);
    let theme=select([['dark','Dark'],['light','Light']],S.preferences.theme||'dark');
@@ -553,30 +559,227 @@ function wav(samples,rate){
  for(let i=0;i<n;i++){let start=Math.floor(i*rate/16000),end=Math.floor((i+1)*rate/16000),value=0;for(let j=start;j<end;j++)value+=samples[j];v.setInt16(44+i*2,Math.max(-1,Math.min(1,value/Math.max(1,end-start)))*32767,true)}
  return out
 }
-$('mic').onclick=async()=>{
- if(recorder){await recorder();return}
- if(voicePending)return;voicePending=true;updateSend();const version=composerVersion;
- let stream;
- try{
-  stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
-  if(version!==composerVersion){stream.getTracks().forEach(t=>t.stop());return}
-  const ctx=new AudioContext(),source=ctx.createMediaStreamSource(stream),writer=ctx.createScriptProcessor(4096,1,1),buf=[];
-  writer.onaudioprocess=e=>buf.push(e.inputBuffer.getChannelData(0).slice());source.connect(writer);writer.connect(ctx.destination);await ctx.resume();
-  let end=setTimeout(()=>recorder?.(),90000);
-  recorder=async(discard=false)=>{
-   clearTimeout(end);recorder=null;voicePending=true;writer.disconnect();source.disconnect();stream.getTracks().forEach(t=>t.stop());let rate=ctx.sampleRate;await ctx.close();
-   $('mic').classList.remove('live');$('mic').disabled=true;$('hint').textContent='Transcribing…';
+// Desktop capture uses a pinned native input. Android records on the phone.
+let cancelInputTest=null;
+function stopInputTest(){if(cancelInputTest)cancelInputTest()}
+modal.addEventListener('close',stopInputTest);
+function voiceRequest(action,options={}){return post('dictation',{action,...options})}
+function voiceTime(seconds){
+ const t=Math.max(0,Math.floor(seconds));
+ return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')
+}
+function voiceLevel(value){return Math.max(0,Math.min(1,Number(value)||0))}
+async function dictationSettings(){
+ const data=await voiceRequest('get'),cfg=data.settings,nodes=[];
+ const language=select(Object.entries(data.languages).sort(([a,x],[b,y])=>a==='auto'?-1:b==='auto'?1:x.localeCompare(y)),cfg.language);
+ language.id='dictationLanguage';
+ const duration=select(data.limits.map(n=>[String(n),n<60?n+' seconds':n===60?'1 minute':n===90?'90 seconds':n/60+' minutes']),String(cfg.duration));
+ duration.id='dictationDuration';
+ let inputs=null;
+ if(S.desktop){
+  const deviceArea=box('group mic-setup'),info=small(''),testInfo=small('Speak during the test to check the input level.');
+  inputs=select([],cfg.input);inputs.id='dictationInput';
+  const meter=el('div','voice-meter'),fill=el('div','voice-fill');
+  meter.id='inputMeter';meter.setAttribute('role','meter');meter.setAttribute('aria-label','Microphone level');
+  meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax','100');meter.append(fill);
+  function paint(value){const n=Math.round(voiceLevel(value)*100);fill.style.width=n+'%';meter.setAttribute('aria-valuenow',String(n))}
+  const test=button('Test microphone',toggleTest,'','mic'),rescan=button('Refresh inputs',async()=>{
+   rescan.disabled=true;
+   try{populate(await voiceRequest('get'),inputs.value)}finally{rescan.disabled=false}
+  },'click');
+  test.id='micTest';rescan.id='micRefresh';
+  let inventory=data;
+  function showDevice(){
+   const item=inventory.inputs.find(v=>v.id===(inputs.value||inventory.default));
+   const hint=inventory.error||(!item?'Input unavailable. Reconnect it or select another microphone.':
+    item.muted?'Muted in system sound settings. Unmute this input and refresh.':
+    item.volume===0?'Input volume is zero. Raise it in system sound settings and refresh.':
+    'System input volume · '+item.volume+'%');
+   info.textContent=hint;info.className='device-note'+(!item||item.muted||!item.volume?' warning':'');
+   test.disabled=!item||item.muted||item.volume===0||!!recorder||voicePending;
+   paint(0);testInfo.textContent='Speak during the test to check the input level.'
+  }
+  function populate(snapshot,selected){
+   inventory=snapshot;
+   const current=inventory.inputs.find(v=>v.id===inventory.default);
+   const names=[['','System default'+(current?' · '+current.label:'')],...inventory.inputs.map(v=>[v.id,v.label+(v.muted?' · Muted':'')])];
+   if(selected&&!inventory.inputs.some(v=>v.id===selected))names.push([selected,'Selected input disconnected']);
+   inputs.replaceChildren(...names.map(([id,label])=>{const option=el('option','',label);option.value=id;return option}));
+   inputs.value=selected;showDevice()
+  }
+  inputs.onchange=showDevice;populate(data,cfg.input);
+  async function toggleTest(){
+   if(cancelInputTest){stopInputTest();return}
+   let done=false,token='',timer,peak=0;
+   inputs.disabled=rescan.disabled=true;test.replaceChildren(icon('stop'),'Stop test');
+   testInfo.textContent='Opening microphone…';paint(0);
+   const finish=(message='')=>{
+    if(done)return;
+    done=true;clearTimeout(timer);cancelInputTest=null;
+    const shutdown=token?voiceRequest('cancel',{token}).catch(()=>{}):Promise.resolve();
+    test.disabled=true;
+    shutdown.finally(()=>{
+     inputs.disabled=rescan.disabled=false;test.replaceChildren(icon('mic'),'Test microphone');
+     showDevice();testInfo.textContent=message||(peak>.025?'Input detected. No audio was saved.':'No clear signal. Check the selected input and its mute switch.')
+    })
+   };
+   cancelInputTest=()=>finish();
    try{
-    if(discard||version!==composerVersion)return;
-    if(!buf.length)throw Error('No recorded audio.');
-    let data=new Float32Array(buf.length*4096);buf.forEach((v,i)=>data.set(v,i*4096));
-    let r=await post('dictate',wav(data,rate));if(version!==composerVersion)return;if(r.text)draft.value+=(draft.value?' ':'')+r.text;draft.focus()
-   }finally{voicePending=false;$('mic').disabled=false;fit()}
-  };
-  $('mic').classList.add('live');updateSend();$('hint').textContent='Recording · press to stop'
- }catch(e){if(stream)stream.getTracks().forEach(t=>t.stop());notify('Microphone unavailable. Check your desktop audio input and permission.')}finally{voicePending=false;if(!recorder)updateSend()}
-};
-document.addEventListener('keydown',e=>{if(modal.open)return;if(e.key==='Escape'){hideNav();if(recorder)recorder()}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}});
+    const r=await voiceRequest('test',{input:inputs.value});token=r.token;
+    if(done){await voiceRequest('cancel',{token}).catch(()=>{});return}
+    const tick=async()=>{
+     try{
+      const info=await voiceRequest('level',{token});
+      if(done)return;
+      const level=voiceLevel(info.level);peak=Math.max(peak,level);paint(level);
+      testInfo.textContent=(peak>.025?'Input detected':'Listening…')+' · '+Math.max(0,Math.ceil(r.duration-info.seconds))+' s left';
+      if(info.ended||info.seconds>=r.duration){finish();return}
+      timer=setTimeout(tick,90)
+     }catch(e){if(!done)finish(e.message)}
+    };
+    tick()
+   }catch(e){finish(e.message)}
+  }
+  deviceArea.append(field('Microphone',inputs),info,meter,box('line mic-actions',test,rescan),testInfo);nodes.push(deviceArea)
+ }else nodes.push(small('Dictation uses your phone’s microphone. Speech is transcribed on your paired PC.'));
+ nodes.push(field('Spoken language',language),field('Recording limit',duration));
+ const save=button('Save dictation settings',async()=>{
+  save.disabled=true;stopInputTest();
+  try{
+   await voiceRequest('save',{input:inputs?.value||'',language:language.value,duration:Number(duration.value)});
+   if(save.isConnected&&modal.open){close();voiceMessage();notify('Dictation settings saved.')}
+  }finally{save.disabled=false}
+ },'primary');
+ save.id='saveDictation';
+ nodes.push(box('line',save),small(data.ready?'Whisper Base · Local transcription. Review the text in your draft before sending.':'The Whisper model is missing. Install the voice component to enable dictation.'));
+ if(S.desktop)nodes.push(small('Ctrl+Shift+D starts or finishes dictation. Esc discards it. A disconnected microphone will not be replaced automatically.'));
+ return nodes
+}
+function voiceMessage(text=''){
+ $('voiceProblem').hidden=!text;$('voiceError').textContent=text
+}
+function drawVoice(value){
+ const row=$('voiceWave');
+ const bar=row.firstElementChild||el('span');
+ bar.style.height=(3+Math.round(voiceLevel(value)*24))+'px';row.append(bar)
+}
+async function startDictation(){
+ if(recorder){await recorder();return}
+ if(voicePending||modal.open||job||isMissing)return;
+ if(!engine.voice){await settings('Dictation');return}
+ stopInputTest();voiceMessage();
+ const version=composerVersion;
+ let token='',stream,ctx,source,writer,limit,timer,closed=false,stopping=false,level=0,buf=[],count=0;
+ let rate=0,phase='opening',startTime=performance.now();
+ function reset(){
+  if(closed)return;
+  closed=true;clearTimeout(limit);clearTimeout(timer);
+  if(recorder===finish){
+   recorder=null;voicePending=false;
+   $('composer').classList.remove('dictating');$('recordingBar').hidden=true;
+   $('recordingBar').removeAttribute('data-phase');fit()
+  }
+ }
+ function closeTracks(){
+  if(writer){writer.onaudioprocess=null;writer.disconnect();writer=null}
+  if(source){source.disconnect();source=null}
+  if(stream){for(const track of stream.getTracks())track.stop();stream=null}
+  if(ctx){ctx.close().catch(()=>{});ctx=null}
+ }
+ function fail(error){
+  if(closed)return;
+  if(token)voiceRequest('cancel',{token}).catch(()=>{});
+  closeTracks();reset();
+  if(version===composerVersion)voiceMessage(error?.message||'Microphone unavailable. Check Dictation settings.')
+ }
+ function stage(name,label){
+  phase=name;$('recordingBar').dataset.phase=name;$('voiceStatus').textContent=label;
+  $('finishDictation').disabled=name!=='recording'
+ }
+ function update(seconds,amount){
+  $('voiceClock').textContent=voiceTime(seconds)+' / '+voiceTime(recordLimit);drawVoice(amount)
+ }
+ async function finish(discard=false){
+  if(closed||(!discard&&phase!=='recording'))return;
+  clearTimeout(timer);clearTimeout(limit);
+  closeTracks();
+  if(discard||version!==composerVersion){
+   if(token&&!stopping)voiceRequest('cancel',{token}).catch(()=>{});
+   reset();return
+  }
+  if(stopping)return;
+  stopping=true;stage('transcribing',S.desktop?'Transcribing on this PC…':'Transcribing on your paired PC…');voicePending=true;updateSend();
+  try{
+   let result;
+   if(S.desktop)result=await voiceRequest('stop',{token});
+   else{
+    if(!count)throw Error('No recorded audio. Check your phone’s microphone permission.');
+    const data=new Float32Array(count);let i=0;for(const part of buf){data.set(part,i);i+=part.length}
+    buf=[];result=await post('dictate',wav(data,rate))
+   }
+   if(closed||version!==composerVersion)return;
+   const text=result.text?.trim();
+   if(!text)throw Error('No speech detected. Check your microphone and try again.');
+   const prior=draft.value;
+   draft.value=prior+(prior&&!/\s$/.test(prior)?' ':'')+text;
+   draft.focus();draft.setSelectionRange(draft.value.length,draft.value.length);
+   reset();draft.scrollTop=draft.scrollHeight
+  }catch(e){fail(e)}
+ }
+ let recordLimit=120;
+ voicePending=true;recorder=finish;updateSend();
+ $('composer').classList.add('dictating');$('recordingBar').hidden=false;
+ $('voiceWave').replaceChildren(...Array.from({length:62},()=>el('span')));
+ $('voiceClock').textContent='0:00';stage('opening','Opening microphone…');
+ try{
+  if(S.desktop){
+   const r=await voiceRequest('start');token=r.token;
+   if(closed){await voiceRequest('cancel',{token}).catch(()=>{});return}
+   recordLimit=r.duration;stage('recording','Recording · '+r.label);
+   const tick=async()=>{
+    try{
+     const info=await voiceRequest('level',{token});
+     if(closed||stopping)return;
+     update(info.seconds,info.level);
+     if(info.ended||info.seconds>=recordLimit){await finish();return}
+     timer=setTimeout(tick,85)
+    }catch(e){if(!closed&&!stopping)fail(e)}
+   };
+   tick()
+  }else{
+   if(!navigator.mediaDevices?.getUserMedia)throw Error('Microphone access is unavailable in this Android WebView.');
+   ctx=new AudioContext();rate=ctx.sampleRate;
+   const cfg=await voiceRequest('get');if(closed)return;
+   recordLimit=cfg.settings.duration;
+   stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+   if(closed){closeTracks();return}
+   source=ctx.createMediaStreamSource(stream);writer=ctx.createScriptProcessor(4096,1,1);
+   writer.onaudioprocess=e=>{
+    const part=e.inputBuffer.getChannelData(0).slice(0,Math.max(0,recordLimit*rate-count));
+    if(!part.length)return;count+=part.length;buf.push(part);
+    let sum=0;for(const sample of part)sum+=sample*sample;
+    level=Math.min(1,Math.sqrt(sum/part.length)*7)
+   };
+   source.connect(writer);writer.connect(ctx.destination);await ctx.resume();
+   if(closed){closeTracks();return}
+   stage('recording','Recording · Phone microphone');
+   startTime=performance.now();
+   const tick=()=>{if(!closed&&!stopping){update((performance.now()-startTime)/1000,level);timer=setTimeout(tick,85)}};tick()
+  }
+  voicePending=false;updateSend();
+  limit=setTimeout(()=>finish(),recordLimit*1000)
+ }catch(e){
+  if(e?.name==='NotAllowedError')fail(Error('Microphone permission was denied. Allow microphone access in Android settings.'));
+  else fail(e)
+ }
+}
+$('mic').onclick=startDictation;
+$('finishDictation').onclick=()=>recorder?.();
+$('cancelDictation').onclick=()=>recorder?.(true);
+$('micSettings').onclick=$('voiceConfigure').onclick=()=>settings('Dictation');
+$('clearVoiceError').onclick=()=>voiceMessage();
+window.addEventListener('pagehide',()=>{stopInputTest();if(recorder)recorder(true)});
+document.addEventListener('keydown',e=>{if(modal.open)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}if(e.key==='Escape'){hideNav();if(recorder)recorder(true)}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}});
 async function loadDesktopFonts(){
  if(!S.desktop||!window.FontFace||!document.fonts)return;
  async function load(name,weight,italic=false){

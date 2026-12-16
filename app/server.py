@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import chat, features as f, importer, localtools, control, mobile as phone, threading
 from markdown_it import MarkdownIt
-import flowchart, evidence, answering
+import flowchart, evidence, answering, dictation
 
 PORT=18765
 HOST='127.0.0.1:'+str(PORT)
@@ -65,7 +65,7 @@ def status():
     return {'ready':f.online(),'name':cfg['name'],'context':cfg.get('context'),'vision':cfg.get('vision'),
             'selected':selected,'running':f.service('is-active'),'busy':chat.lock.locked(),
             'picture':all((f.PICTURES/x).is_file() for x in ('sd-cli','sd_turbo.safetensors')),
-            'voice':all((f.VOICE/x).is_file() for x in ('whisper-cli','ggml-base.bin'))}
+            'voice':dictation.ready()}
 
 def options():
     names=f.command([str(f.ROOT/'engine/select.sh'),'--list'],timeout=8).stdout.decode().splitlines()
@@ -86,6 +86,7 @@ def choice(c,d):
     return chat.preferences(c)
 
 def api(c,key,d):
+    if key=='dictation':return dictation.api(c,d)
     if key=='state':
         return {'desktop':bool(d.get('_desktop')),'stats':importer.stats(c),'projects':[dict(r) for r in c.execute('SELECT p.*,(SELECT count(*) FROM chats h WHERE h.project_id=p.id) AS chats,(SELECT count(*) FROM files f WHERE f.project_id=p.id) AS files FROM projects p ORDER BY name')],
                 'preferences':chat.preferences(c),'modes':{k:v[0] for k,v in f.MODES.items()},'caps':localtools.capabilities(),
@@ -233,7 +234,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-        self.send_header('Permissions-Policy','camera=(),geolocation=(),microphone=(self)')
+        self.send_header('Permissions-Policy','camera=(),geolocation=(),microphone='+('(self)' if self.mobile else '()'))
         self.send_header('Content-Length',str(data.stat().st_size if isinstance(data,Path) else len(data)))
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers()
@@ -289,6 +290,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not 0<=size<=limit:raise ValueError('That request is too large.')
             if key=='close-window' and not self.mobile:
                 if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()
+                dictation.close()
                 control.invalidate()
                 return self.send({'ok':True})
             if key=='login':
@@ -299,7 +301,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if key in ['upload','import']:
                     return self.store(c,key,size)
                 if key=='dictate':
-                    return self.send({'text':f.transcribe(self.rfile.read(size))})
+                    language=dictation.preferences(c,not self.mobile)['language']
+                    return self.send({'text':f.transcribe(self.rfile.read(size),language)})
                 d=json.loads(self.rfile.read(size))
                 if not isinstance(d,dict):raise ValueError('Expected an object.')
                 d['_desktop']=not self.mobile

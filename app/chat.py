@@ -13,7 +13,9 @@ def connect():
     return importer.connect(DB)
 
 def init():
+    import dictation
     with contextlib.closing(connect()) as c:
+        dictation.init(c)
         c.executescript("""
         CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS desktop_default(id INTEGER PRIMARY KEY CHECK(id=1),mode TEXT NOT NULL CHECK(mode IN ('off','ask','full')));

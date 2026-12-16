@@ -50,12 +50,133 @@ def local_image(path):
         ImageOps.exif_transpose(im).convert('RGB').save(out,format='JPEG',quality=90)
         return 'data:image/jpeg;base64,'+base64.b64encode(out.getvalue()).decode()
 
-def transcribe(wav):
-    with tempfile.TemporaryDirectory(dir=DATA) as td:
-        p=Path(td)/'sample.wav'
-        p.write_bytes(wav)
-        r=command([str(VOICE/'whisper-cli'),'-m',str(VOICE/'ggml-base.bin'),'-t','4','-l','auto','-nt','-np','-f',str(p)],timeout=120)
-        return r.stdout.decode(errors='replace').strip()
+# The bundled multilingual base model has 99 language tokens (whisper.cpp IDs 0–98).
+DICTATION_LANGUAGES = {
+    'auto': 'Automatic detection', 'en': 'English', 'nl': 'Dutch', 'ar': 'Arabic',
+    'de': 'German', 'fr': 'French', 'es': 'Spanish', 'it': 'Italian',
+    'af': 'Afrikaans', 'sq': 'Albanian', 'am': 'Amharic', 'hy': 'Armenian',
+    'as': 'Assamese', 'az': 'Azerbaijani', 'ba': 'Bashkir', 'eu': 'Basque',
+    'be': 'Belarusian', 'bn': 'Bengali', 'bs': 'Bosnian', 'br': 'Breton',
+    'bg': 'Bulgarian', 'my': 'Burmese', 'ca': 'Catalan', 'zh': 'Chinese',
+    'hr': 'Croatian', 'cs': 'Czech', 'da': 'Danish', 'et': 'Estonian',
+    'fo': 'Faroese', 'fi': 'Finnish', 'gl': 'Galician', 'ka': 'Georgian',
+    'el': 'Greek', 'gu': 'Gujarati', 'ht': 'Haitian Creole', 'ha': 'Hausa',
+    'haw': 'Hawaiian', 'he': 'Hebrew', 'hi': 'Hindi', 'hu': 'Hungarian',
+    'is': 'Icelandic', 'id': 'Indonesian', 'ja': 'Japanese', 'jw': 'Javanese',
+    'kn': 'Kannada', 'kk': 'Kazakh', 'km': 'Khmer', 'ko': 'Korean',
+    'lo': 'Lao', 'la': 'Latin', 'lv': 'Latvian', 'ln': 'Lingala',
+    'lt': 'Lithuanian', 'lb': 'Luxembourgish', 'mk': 'Macedonian', 'mg': 'Malagasy',
+    'ms': 'Malay', 'ml': 'Malayalam', 'mt': 'Maltese', 'mr': 'Marathi',
+    'mn': 'Mongolian', 'mi': 'Māori', 'ne': 'Nepali', 'no': 'Norwegian',
+    'nn': 'Norwegian Nynorsk', 'oc': 'Occitan', 'ps': 'Pashto', 'fa': 'Persian',
+    'pl': 'Polish', 'pt': 'Portuguese', 'pa': 'Punjabi', 'ro': 'Romanian',
+    'ru': 'Russian', 'sa': 'Sanskrit', 'sr': 'Serbian', 'sn': 'Shona',
+    'sd': 'Sindhi', 'si': 'Sinhala', 'sk': 'Slovak', 'sl': 'Slovenian',
+    'so': 'Somali', 'su': 'Sundanese', 'sw': 'Swahili', 'sv': 'Swedish',
+    'tl': 'Tagalog', 'tg': 'Tajik', 'ta': 'Tamil', 'tt': 'Tatar',
+    'te': 'Telugu', 'th': 'Thai', 'bo': 'Tibetan', 'tr': 'Turkish',
+    'tk': 'Turkmen', 'uk': 'Ukrainian', 'ur': 'Urdu', 'uz': 'Uzbek',
+    'vi': 'Vietnamese', 'cy': 'Welsh', 'yi': 'Yiddish', 'yo': 'Yoruba',
+}
+DICTATION_MAX_BYTES = 180 * 16000 * 2 + 65536
+_NO_SPEECH = 'No clear speech detected. Check the microphone level and try speaking closer to it.'
+
+
+def _dictation_audio(wav):
+    """Check the container and pass only canonical mono PCM to the decoder."""
+    import struct
+    invalid = 'Use a 16 kHz mono WAV recording with 16-bit PCM audio.'
+    too_long = 'Record up to 3 minutes at a time.'
+    if not isinstance(wav, (bytes, bytearray)) or len(wav) < 44:
+        raise ValueError(invalid)
+    if len(wav) > DICTATION_MAX_BYTES:
+        raise ValueError(too_long)
+    if struct.unpack_from('<4sI4s', wav) != (b'RIFF', len(wav) - 8, b'WAVE'):
+        raise ValueError(invalid)
+    fmt = audio = None
+    pos = 12
+    while pos < len(wav):
+        if pos + 8 > len(wav):
+            raise ValueError(invalid)
+        kind, size = struct.unpack_from('<4sI', wav, pos)
+        pos += 8
+        end = pos + size
+        if end + (size & 1) > len(wav):
+            raise ValueError(invalid)
+        if kind == b'fmt ':
+            if fmt is not None or size not in (16, 18, 40):
+                raise ValueError(invalid)
+            codec, *fmt = struct.unpack_from('<HHIIHH', wav, pos)
+            # WAVE_FORMAT_EXTENSIBLE must identify PCM and 16 valid bits.
+            if codec == 65534:
+                if (size != 40 or struct.unpack_from('<HH', wav, pos + 16) != (22, 16)
+                        or wav[pos+24:end] != bytes.fromhex('0100000000001000800000aa00389b71')):
+                    raise ValueError(invalid)
+            elif codec != 1 or size == 40 or (size == 18 and wav[pos+16:end] != b'\0\0'):
+                raise ValueError(invalid)
+            if fmt != [1, 16000, 32000, 2, 16]:
+                raise ValueError(invalid)
+        elif kind == b'data':
+            if fmt is None or audio is not None or size % 2:
+                raise ValueError(invalid)
+            audio = memoryview(wav)[pos:end]
+        pos = end + (size & 1)
+    if audio is None or len(wav) - len(audio) > 65536:
+        raise ValueError(invalid)
+    if len(audio) > 180 * 32000:
+        raise ValueError(too_long)
+    if len(audio) < 16000:
+        raise ValueError('Recording too short. Speak for at least half a second and try again.')
+
+    # Require six active 20 ms frames, ignoring DC offsets and isolated clicks.
+    # This gate only screens quiet input. Whisper still decides whether it hears speech.
+    samples = audio.cast('h')  # Debian x86-64 uses little-endian samples.
+    active = 0
+    for start in range(0, len(samples) - 319, 320):
+        frame = samples[start:start + 320]
+        if 320 * sum(x*x for x in frame) - sum(frame)**2 > (320 * 55)**2:
+            active += 1
+            if active == 6:
+                break
+    if active < 6:
+        raise ValueError(_NO_SPEECH)
+    header = struct.pack('<4sI8sIHHIIHH4sI', b'RIFF', len(audio)+36, b'WAVEfmt ', 16,
+                         1, 1, 16000, 32000, 2, 16, b'data', len(audio))
+    return header + audio
+
+
+def transcribe(wav, language='auto'):
+    """Transcribe one recording locally. Audio and plain text travel over pipes only."""
+    if not isinstance(language, str) or language not in DICTATION_LANGUAGES:
+        raise ValueError('Choose a supported dictation language or automatic detection.')
+    audio = _dictation_audio(wav)
+    cli, model = VOICE/'whisper-cli', VOICE/'ggml-base.bin'
+    unavailable = 'Local dictation is unavailable. Install the Whisper speech recognition files and try again.'
+    if not cli.is_file() or not os.access(cli, os.X_OK) or not model.is_file():
+        raise ValueError(unavailable)
+    try:
+        # Independent opens conflict across both request threads and local app processes.
+        with model.open('rb') as guard:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError('Another recording is being transcribed. Try again when it finishes.') from None
+            result = subprocess.run(
+                [str(cli), '-m', str(model), '-ng', '-t', '4', '-l', language, '-sns',
+                 '-nt', '-np', '-otxt', '-of', '-', '-f', '-'],
+                input=audio, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise ValueError('Dictation timed out. Try a shorter recording.') from None
+    except subprocess.CalledProcessError:
+        raise ValueError('Whisper could not transcribe the recording. Check the local speech model and try again.') from None
+    except OSError:
+        raise ValueError(unavailable) from None
+    text = ' '.join(result.stdout.decode('utf-8', errors='replace').split())
+    text = re.sub(r'(?i)[\[(]\s*(?:blank[_ ]audio|silence|music|no speech|inaudible|applause|noise)\s*[\])]', '', text)
+    if not any(char.isalnum() for char in text):
+        raise ValueError(_NO_SPEECH)
+    return ' '.join(text.split())
+
 
 def research(query):
     import web_search

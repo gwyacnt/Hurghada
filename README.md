@@ -37,6 +37,17 @@ Use `./setup --help` for additional options. You can set `--prefix` to a separat
 - **Open WebUI**. From the installation directory run `python3 importer.py --openwebui /path/to/webui.db` on a local database you control. Keep the original data folder. Linked files must be inside an allowed upload path.
 - **Files and memory**. Add selected files in the composer. Create projects and save instructions in Settings. For longer conversations, the app keeps the full imported branch in SQLite and selects recent messages plus matching earlier passages within a finite context. The reply footer indicates shortened context. Optional legacy archive and timer support requires a compatible archive and explicit selection. External schedules are never activated automatically.
 
+## Dictation
+
+Desktop capture uses the audio service in your signed-in session. It works with PulseAudio or PipeWire’s PulseAudio compatibility service (`pipewire-pulse`). Setup installs Debian’s `pulseaudio-utils` for input selection (`pactl`) and recording (`parec`). It includes local Whisper Base transcription by default. Use `./setup --skip-voice` to omit Whisper and keep the microphone test and read-aloud.
+
+1. Open **Settings and tools → Dictation**, or click the arrow beside the microphone. Choose **System default** or a specific **Microphone**. If that input disconnects, reconnect it or choose another and click **Refresh inputs**.
+2. Click **Test microphone** and speak. Watch the level meter for up to 10 seconds. The test discards the audio without transcribing it. If the meter stays flat, check the mute switch and system input volume.
+3. Choose **Spoken language** or **Automatic detection**, set a **Recording limit** of 30 seconds to 3 minutes, then click **Save dictation settings**.
+4. Click the microphone or press **Ctrl+Shift+D** to start. Click the checkmark or use the shortcut again to finish. Press **Esc** while recording to discard. The recording ends automatically at the limit. Review the transcript in the draft before sending it.
+
+The app keeps audio in memory and transcribes it on the PC. The [paired Android companion](PHONE.md) uses the phone’s microphone and sends the recording to the PC over the private connection. The phone has separate language and duration settings and cannot select or activate a desktop input.
+
 ## Explanations, source links and diagrams
 
 Qwen4 Low and High can now request up to 8,192 output tokens, including reasoning. The engine can reduce this to fit the 16K context. Low budgets up to 512 reasoning tokens on explanations or replies with sources and 3,072 on other requests. High allows up to 4,096 reasoning tokens. Earlier [benchmark results](BENCHMARKS.md) use the explicit settings described in that report.

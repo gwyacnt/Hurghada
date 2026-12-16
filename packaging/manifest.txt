@@ -17,6 +17,7 @@ benchmarks/tokens.py
 chat.py
 control.py
 desktop.py
+dictation.py
 engine/bench.py
 engine/bin/strata
 engine/llama-start.sh
@@ -41,6 +42,7 @@ local-ai-wake-proof.service
 local-ai.service
 localtools.py
 logo.svg
+microphone.py
 mobile.py
 online_research.py
 org.localai.Workspace.desktop
@@ -50,6 +52,7 @@ smoke.py
 sync_history.py
 test_answers.py
 test_control.py
+test_dictation.py
 test_evidence.py
 test_flowchart.py
 test_history_upgrade.py
@@ -57,8 +60,10 @@ test_host_specs.py
 test_importer.py
 test_integration.py
 test_localtools.py
+test_microphone.py
 test_mobile.py
 test_online_research.py
+test_transcription.py
 test_web_pages.py
 test_web_search.py
 test_workflows.py

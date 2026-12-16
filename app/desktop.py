@@ -72,7 +72,7 @@ class Workspace(Gtk.Application):
         settings=self.web.get_settings()
         settings.set_enable_developer_extras(False)
         settings.set_enable_write_console_messages_to_stdout(False)
-        settings.set_enable_media_stream(True)
+        settings.set_enable_media_stream(False)
         settings.set_enable_webaudio(True)
         settings.set_allow_file_access_from_file_urls(False)
         settings.set_allow_universal_access_from_file_urls(False)
@@ -138,9 +138,8 @@ class Workspace(Gtk.Application):
         d.destroy()
         return False
     def permission(self,web,request):
-        if isinstance(request,WebKit2.UserMediaPermissionRequest) and request.props.is_for_audio_device and not request.props.is_for_video_device and (web.get_uri() or '').startswith(BASE+'/'):
-            request.allow()
-        else:request.deny()
+        # Dictation uses the selected native desktop source, never a WebView default.
+        request.deny()
         return True
     def policy(self,web,decision,kind):
         if kind==WebKit2.PolicyDecisionType.RESPONSE:

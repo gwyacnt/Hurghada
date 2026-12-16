@@ -101,6 +101,24 @@ class TestMobile(unittest.TestCase):
       self.assertEqual(session.post(host+'/api/'+endpoint,json={}).status_code,403)
      auth={'X-Local-AI':'desktop','Origin':host}
      self.assertTrue(session.post(host+'/api/status',json={},headers=auth).ok)
+     # A phone cannot opt into PC microphone access by changing the JSON request.
+     with patch.object(server.chat,'DB',folder/'voice.db'), patch.object(server.dictation,'microphone',autospec=True) as microphone:
+      server.chat.init()
+      def voice(action,**fields):
+       return session.post(host+'/api/dictation',json={'_desktop':True,'action':action,**fields},headers=auth,timeout=4)
+      config=voice('get').json()
+      self.assertEqual(config['inputs'],[])
+      self.assertEqual(config['default'],'')
+      for action in ('test','start','stop','level','cancel'):
+       self.assertEqual(voice(action).status_code,400)
+      self.assertEqual(voice('save',input='pc-mic',language='fr',duration=60).status_code,400)
+      self.assertTrue(voice('save',input='',language='fr',duration=60).ok)
+      with contextlib.closing(server.chat.connect()) as db:
+       self.assertEqual(server.dictation.preferences(db,True)['language'],'auto')
+      with patch.object(server.f,'transcribe',return_value='Test') as transcribe:
+       self.assertEqual(session.post(host+'/api/dictate',data=b'clip',headers=auth).json(),{'text':'Test'})
+       transcribe.assert_called_once_with(b'clip','fr')
+      self.assertEqual(microphone.mock_calls,[])
      self.assertEqual(session.post(host+'/api/state',json={},headers={'X-Local-AI':'desktop','Origin':'https://example.com'}).status_code,403)
      self.assertTrue(session.post(host+'/mobile/activity',json={}).ok)
     finally:httpd.shutdown()
