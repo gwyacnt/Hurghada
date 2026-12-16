@@ -72,13 +72,20 @@ def install_packages(missing):
             shlex.join(update) + " && " + shlex.join(install), "root")
 
 def check_video(*, playback=True):
-    # Exercise the actual encoder and container probe without creating a video file.
+    # Check the final container and both encoders entirely in memory. The
+    # inputs are synthetic and never access a microphone, camera or desktop.
     clip = subprocess.check_output(["/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
-        "-i", "color=s=32x32", "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-i", "color=s=32x32:d=0.2", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.2",
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-ar", "48000",
         "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"], timeout=20)
-    codec = subprocess.check_output(["/usr/bin/ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=codec_name", "-of", "csv=p=0", "pipe:0"], input=clip, timeout=20)
-    if codec.strip()!=b"h264": raise SystemExit("FFmpeg could not produce an H.264 MP4.")
+    info = subprocess.check_output(["/usr/bin/ffprobe", "-v", "error", "-show_entries",
+        "stream=codec_name,sample_rate", "-of", "json", "pipe:0"], input=clip, timeout=20)
+    streams = json.loads(info).get("streams", [])
+    if not any(s.get("codec_name")=="h264" for s in streams):
+        raise SystemExit("FFmpeg could not produce an H.264 MP4.")
+    if not any(s.get("codec_name")=="aac" and str(s.get("sample_rate"))=="48000" for s in streams):
+        raise SystemExit("FFmpeg could not encode a 48 kHz AAC audio track.")
     if not playback:return
     with tempfile.TemporaryDirectory() as td:
         run("/usr/bin/python3", "-BI", "-c", """
@@ -86,7 +93,9 @@ import gi
 gi.require_version('Gst', '1.0')
 from gi.repository import Gst
 Gst.init(None)
-missing = [x for x in ('playbin', 'qtdemux', 'h264parse', 'avdec_h264', 'videoconvert') if not Gst.ElementFactory.find(x)]
+elements = ('playbin', 'qtdemux', 'h264parse', 'avdec_h264', 'videoconvert',
+            'aacparse', 'avdec_aac', 'audioconvert', 'audioresample')
+missing = [x for x in elements if not Gst.ElementFactory.find(x)]
 if missing: raise SystemExit('Missing GStreamer playback elements: ' + ', '.join(missing))
 """, env=dict(os.environ, GST_REGISTRY=str(Path(td)/"registry.bin")), timeout=45)
 
@@ -388,8 +397,8 @@ def main():
     gemma=parser.add_mutually_exclusive_group()
     gemma.add_argument("--with-gemma",action="store_true",help="include TrevorJS Gemma 4 12B BF16 and projector (the default)")
     gemma.add_argument("--skip-gemma",action="store_true",help="omit Gemma and the CPU conversion (55 GB of temporary space)")
-    parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and FLUX.2 Klein image weights")
-    parser.add_argument("--skip-video",action="store_true",help="omit video generation weights and playback plugins, keeping FFmpeg for media input")
+    parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and both FLUX.2 Klein image models (4B and 9B)")
+    parser.add_argument("--skip-video",action="store_true",help="omit FastWan, both LTX 2.3 video profiles and playback plugins, keeping FFmpeg for media input")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
     parser.add_argument("--phone",action="store_true",help="open Tailscale pairing and optional wake setup in this terminal")
     parser.add_argument("--import-codex",action="store_true",help="import indexed local Codex chats from this account")
@@ -419,8 +428,12 @@ def main():
     if not a.skip_gemma and not a.stage_only:
         recommended+=55
         print("Including TrevorJS Gemma 4 12B BF16 with its vision projector and Vulkan backend (16,384 tokens).")
-    if not a.skip_images:recommended+=9
-    if not a.skip_video:recommended+=18
+    if not a.skip_images:
+        recommended+=9+12  # Klein 4B and 9B
+        print("Including SD Turbo and FLUX.2 Klein 4B and 9B image models.")
+    if not a.skip_video:
+        recommended+=18+48  # FastWan and both LTX sets
+        print("Including FastWan and both LTX 2.3 profiles with their audio decoders.")
     free=shutil.disk_usage(root).free/1e9
     print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.",flush=True)
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():

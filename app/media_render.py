@@ -161,6 +161,15 @@ def session(prompt, notify, job):
                     job['restartWarning'] = True
 
 
+def _sampling_step(tail, total, previous):
+    # The CLI also reports unrelated file and tile counts while loading.
+    # Do not call a preflight "3/3" the end of an eight-step video render.
+    for i, n in reversed(re.findall(rb'(?<!\d)([1-8])\s*/\s*([348])(?!\d)', tail)):
+        if int(n)==total and previous < int(i) <= total:
+            return int(i)
+    return previous
+
+
 def run(argv, temp, job, seconds, failure, notify=None):
     check(job)
     env = dict(os.environ)
@@ -173,7 +182,8 @@ def run(argv, temp, job, seconds, failure, notify=None):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
         os.set_blocking(proc.stdout.fileno(), False)
         tail = b''
-        previous = None
+        previous = 0
+        total = int(argv[argv.index('--steps')+1]) if '--steps' in argv else 0
         try:
             while proc.poll() is None:
                 check(job)
@@ -182,12 +192,10 @@ def run(argv, temp, job, seconds, failure, notify=None):
                 chunk = proc.stdout.read(65536)
                 if chunk and notify:
                     tail = (tail + chunk)[-2048:]
-                    steps = re.findall(rb'(?<!\d)([1-4])\s*/\s*([34])(?!\d)', tail)
-                    if steps and steps[-1] != previous:
-                        previous = steps[-1]
-                        i, n = map(int, previous)
-                        if i <= n:
-                            notify(f'Rendering · step {i} of {n}' if i < n else 'Finishing the render…')
+                    step = _sampling_step(tail,total,previous)
+                    if step > previous:
+                        previous = step
+                        notify(f'Rendering · step {step} of {total}' if step < total else 'Finishing the render…')
                 time.sleep(.15)
             check(job)
             if proc.returncode:
@@ -205,8 +213,11 @@ def command(size):
             '--offload-to-cpu', '--max-vram', '11', '--mmap', '-s', str(secrets.randbelow(2**30))]
 
 
-def image(prompt, notify, job, source=None, shape='auto', region=None):
-    if not installed():
+def image(prompt, notify, job, source=None, shape='auto', region=None, engine='klein4'):
+    if engine=='klein9':
+        import media_profiles
+        if not media_profiles.installed(engine):raise ValueError('The selected Klein 9B model is incomplete.')
+    elif engine!='klein4' or not installed():
         raise ValueError('Image editing requires FLUX.2 Klein. Rerun setup to verify the image models.')
     out = f.GENERATED / ('Image-' + secrets.token_hex(10) + '.png')
     try:
@@ -217,6 +228,7 @@ def image(prompt, notify, job, source=None, shape='auto', region=None):
                 size = prepare_image(source, temp/'source.png', shape)
             notify('Editing your image…' if source else 'Creating your image…')
             model, vae, encoder = (IMAGES / row[0] for row in EDIT_ASSETS)
+            if engine=='klein9':model,encoder=media_profiles.files(engine)
             argv = command(size) + ['--diffusion-model', model, '--vae', vae, '--llm', encoder,
                                      '--steps', '4', '--sampling-method', 'euler',
                                      '--attn-type', 'flash', '-o', 'result.png']

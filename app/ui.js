@@ -1,6 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={
+ timer:'M10 2h4M12 5a8 8 0 1 1-8 8 8 8 0 0 1 8-8M12 9v4l3 2M18 7l2-2',
+ mute:'M3 9h4l5-5v16l-5-5H3zM16 9l6 6M22 9l-6 6',
+ agents:'M10 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M2 19v-2a5 5 0 0 1 10 0v2M14 4a3 3 0 1 1 0 5M16 12a5 5 0 0 1 5 5v2',
  region:'M9 4h6M9 20h6M4 9v6M20 9v6M2 2h4v4H2zM18 2h4v4h-4zM2 18h4v4H2zM18 18h4v4h-4z',
  screen:'M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M7 8h10v8H7z',
  video:'M4 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 10l6-4v12l-6-4',
@@ -36,10 +39,10 @@ const mediaShapes=[['landscape','Landscape'],['portrait','Portrait'],['square','
 const shapeOf=trace=>mediaShapes.find(([key])=>key===trace?.videoShape)?.[0]||'landscape';
 let videoShape='',pictureShape='',mediaJob='',stoppingJob=false;
 let editSelection=null;
+let renderDraft=null;
 const jobType=info=>info?.video?'video':info?.picture?'image':'';
 const imageShape=()=>pictureShape&&pictureShape!=='auto'?pictureShape:hasImage()?'auto':'square';
-const imageModel=()=>hasImage()?(engine.editImageModel||'Image editor'):(engine.pictureModel||'Image generator');
-const mediaReady=()=>!!mediaJob||!!videoShape&&!!engine.video||picture&&!!(hasImage()?engine.editImage:engine.picture);
+const mediaReady=()=>!!mediaJob||!!videoShape&&hasRenderer('video')||picture&&hasRenderer('picture',hasImage());
 let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=false,job='',currentAudio=null,recorder=null,toastTimer,queryCounter=0,detailCounter=0,mode='general',tools=true,isMissing=false;
 const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
@@ -127,19 +130,43 @@ function editChat(){
 let composerKey='',composerVersion=0,uploadsInFlight=0,voicePending=false;
 const drafts=new Map();
 const localPreviews=new WeakMap();
+function draftSnapshot(){
+ return {text:draft.value,files:[...files],sources,picture,pictureShape,videoShape,editSelection,renderDraft,mode,tools}
+}
+function restoreDraft(old){
+ editSelection=old?.editSelection||null;
+ renderDraft=old?.renderDraft||null;
+ draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';videoShape=old?.videoShape||'';picture=!videoShape&&!!old?.picture;pictureShape=old?.pictureShape||'';mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
+}
+function acknowledgeDraft(key,submitted){
+ // Routing may finish after a branch change. Only clear the actual submitted draft.
+ const current=key===composerKey,pending=current?draftSnapshot():drafts.get(key);
+ if(!pending)return;
+ const unchanged=['text','sources','picture','pictureShape','videoShape','editSelection','renderDraft'].every(k=>pending[k]===submitted[k])
+  &&pending.files.length===submitted.files.length&&pending.files.every((a,i)=>a===submitted.files[i]);
+ if(unchanged){
+  if(current)restoreDraft({mode,tools});
+  else drafts.delete(key)
+ }else{
+  // Acknowledged uploads have been moved out of the pending table. Keep later edits.
+  const consumed=new Set(submitted.files.filter(a=>a.kind==='upload').map(a=>a.id));
+  pending.files=pending.files.filter(a=>a.kind!=='upload'||!consumed.has(a.id));
+  if(pending.editSelection?.kind==='upload'&&consumed.has(pending.editSelection.id))pending.editSelection=null;
+  if(current)restoreDraft(pending)
+ }
+ if(current){chips();fit()}
+}
 function switchDraft(key,carry=false){
  if(composerKey===key){fit();chips();return}
  if(recorder)recorder(true);
  voiceMessage();
  if(!carry&&composerKey){
-  if(draft.value||files.length||sources||picture||videoShape)drafts.set(composerKey,{text:draft.value,files:[...files],sources,picture,pictureShape,videoShape,editSelection,mode,tools});
+  if(draft.value||files.length||sources||picture||videoShape)drafts.set(composerKey,draftSnapshot());
   else drafts.delete(composerKey)
  }
  composerKey=key;composerVersion++;
  if(!carry){
-  const old=drafts.get(key);
-  editSelection=old?.editSelection||null;
-  draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';videoShape=old?.videoShape||'';picture=!videoShape&&!!old?.picture;pictureShape=old?.pictureShape||'';mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
+  restoreDraft(drafts.get(key));
   drafts.delete(key)
  }
  fit();chips()
@@ -248,6 +275,7 @@ function addTurn(m){
  if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
  n.append(body);
+ if(!isUser&&m.trace?.team){const report=agentReport(m.trace.team);if(report)n.append(report)}
  if(!isUser&&Array.isArray(m.trace?.mediaNotes)){
   for(const note of m.trace.mediaNotes)if(typeof note==='string'&&note.trim())n.append(el('div','statusline media-note',note))
  }
@@ -329,7 +357,7 @@ function updateSend(){
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');
  $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?videoLabel():picture?imageLabel():'Send message';
  $('send').setAttribute('aria-label',$('send').title);
- $('hint').textContent=stoppingJob?'Stopping…':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape?'FastWan 2.2':picture?imageModel():!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
+ $('hint').textContent=stoppingJob?'Stopping…':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape||picture?'':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  $('composerOptions').hidden=!!videoShape||picture;
  $('composerMeta').classList.toggle('media-meta',!!videoShape||picture);
  if(!profileLoading)$('progress').hidden=!engine.name||!!engine.ready||mediaReady();
@@ -340,7 +368,8 @@ function updateSend(){
  $('webMode').setAttribute('aria-label',$('webLabel').textContent+' · Change web search');
  $('webMode').disabled=busy||picture||!!videoShape;
  paintProfile();
- $('footnote').textContent=videoShape?'5 seconds · Silent MP4 · Web and tools off':picture?'Local image generation · Web and tools off':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
+ paintAgents();paintRender();
+ $('footnote').textContent=videoShape?'Local MP4 · Web and tools off':picture?'Local image generation · Web and tools off':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
  draft.placeholder=videoShape?(files.length?'Describe how the image should move':'Describe the scene and how it moves'):picture?(files.length?'Describe what to change in the image':'Describe an image to create'):'Message Local AI'
  if(activeArea()){
   draft.placeholder='Describe the change inside the selected area';
@@ -410,7 +439,7 @@ function chips(){
   const shape=select(options,picture?imageShape():videoShape);shape.id=picture?'pictureShape':'videoShape';
   shape.setAttribute('aria-label',picture?'Image layout':'Video layout');
   shape.onchange=()=>{if(picture)pictureShape=shape.value;else videoShape=shape.value};
-  const remove=action('x','Remove '+label,()=>{videoShape='';pictureShape='';picture=false;chips();draft.focus()});
+  const remove=action('x','Remove '+label,()=>{videoShape='';pictureShape='';picture=false;renderDraft=null;chips();draft.focus()});
   if(activeArea()){
    shape.hidden=true;shape.disabled=true;
    const inspect=button('Selected area',()=>previewImage(files[0]),'area-preview','region');
@@ -469,7 +498,8 @@ function mediaChoices(){
  },'row','plus');
  const image=button(imageLabel(),imageMode,'row','image');
  const video=button(videoLabel(),()=>videoMode(),'row','video');
- video.append(small('5 s · Silent'));
+ const defaults=renderChoice('video');
+ if(defaults?.model)video.append(small(durationLabel(defaults.seconds)+' · '+soundLabel(defaults.sound)));
  const choices=[attach];
  if(S.desktop)choices.push(button('Take screenshot',takeScreenshot,'row','screen'));
  choices.push(image,video,button('Creations',creations,'row','files'));
@@ -499,22 +529,25 @@ async function send(retry=null,continuation=null,textOnly=false){
  if(retry&&!original){notify('Reopen the original message to try again.');return}
  const shape=reuse?(original?.trace?.video?shapeOf(original.trace):''):videoShape;
  const image=!shape&&(reuse?!!original?.trace?.picture:picture),media=!!shape||image;
- if(shape&&!engine.video){notify('The local video generator is unavailable. Your draft is unchanged.');return}
+ if(shape&&!hasRenderer('video')){notify('The local video generator is unavailable. Your draft is unchanged.');return}
  if(!reuse&&media){
   if(!draft.value.trim()){notify('Describe what to create first.');return}
   if(!canCreate(image?'picture':'video',files))return
  }
- const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
+ const version=composerVersion,submitted=draftSnapshot();
  const draftKey=composerKey,desktopDraft=S.desktop&&!chat?pendingAccess.get(draftKey):undefined;
  const editRegion=image&&!reuse?activeArea():null;
  const layout=editRegion?'auto':image?(reuse?original.trace.pictureShape||'auto':imageShape()):'auto';
+ const render=media&&!reuse?renderChoice(image?'image':'video'):null;
+ if(render&&!render.compatible){notify('Choose an available model in the creation options.');return}
+ const overrides=!render?{}:image?{imageEngine:render.model.id}:{videoEngine:render.model.id,videoSeconds:render.seconds,videoSound:render.sound};
  job='starting';mediaJob=shape?'video':image?'image':'';updateSend();
  try{
-  let resp=await post('send',{textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.trim(),files:reuse?[]:files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,continue:continuation});
+  let resp=await post('send',{textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,continue:continuation});
   if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
   job=resp.job;mediaJob=jobType(resp)||mediaJob;updateSend();
+  if(!reuse)acknowledgeDraft(draftKey,submitted);
   if(version===composerVersion){
-   if(!reuse){if(draft.value===submitted){draft.value='';if(image){picture=false;pictureShape=''}if(shape&&videoShape===shape)videoShape=''}files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';chips();fit()}
    await openChat(resp.chat,resp.user,true)
    mediaJob=jobType(chat?.messages.find(m=>m.id===resp.user)?.trace)||mediaJob
   }
@@ -523,7 +556,7 @@ async function send(retry=null,continuation=null,textOnly=false){
 }
 async function follow(id){
  job=id;updateSend();
- let target,body,label,elapsed,seen=0;
+ let target,body,label,elapsed,seen=0,lastTeam='';
  const started=Date.now();
  while(true){
   let j;
@@ -547,7 +580,7 @@ async function follow(id){
      label.setAttribute('role','status');elapsed=el('span','video-elapsed');
      target.append(box('media-progress',box('line',icon(mediaJob),label,elapsed),progress))
     }else{
-     body=el('div','body plain');body.dir='auto';target.append(label,body)
+     body=el('div','body plain');body.dir='auto';target.append(label,body);lastTeam='';seen=0
     }
     $('messages').append(target);stick=true
    }
@@ -556,11 +589,165 @@ async function follow(id){
    if(mediaJob){
     const seconds=Math.floor((Date.now()-started)/1000);
     elapsed.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
-   }else if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
+   }else{
+    if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
+    const key=j.team?JSON.stringify(j.team):'';
+    if(key!==lastTeam){
+     const old=target.querySelector('.agent-report'),report=agentReport(j.team);
+     if(report){report.open=!!old?.open;target.append(report)}
+     old?.remove();lastTeam=key
+    }
+   }
    if(stick)scrollEnd()
   }
   await wait(mediaJob?700:240);
  }
+}
+// Per-mode defaults and private per-draft overrides are kept separate.
+const renderMode=()=>engine.profiles?.active==='unrestricted'?'unrestricted':'normal';
+const durationLabel=n=>n+' s';
+const soundLabel=key=>key==='generated'?'Sound':'Silent';
+const modeLabel=key=>key==='unrestricted'?'Unrestricted':'Normal';
+function hasRenderer(kind,edit=false){
+ const options=kind==='video'?engine.media?.videos:engine.media?.images;
+ return options?options.some(m=>m.ready&&(!edit||m.edit)):!!engine[edit?'editImage':kind]
+}
+function restoredRender(trace){
+ if(trace?.videoEngine)return {video:trace.videoEngine,seconds:trace.videoSeconds,sound:trace.videoSound};
+ if(trace?.imageEngine)return {image:trace.imageEngine};
+ // v0.2 saved the action only. Match the fixed renderers used by server-side retry.
+ if(trace?.video)return {video:'fastwan',seconds:5,sound:'silent'};
+ if(trace?.picture)return {image:'klein4'};
+ return null
+}
+function clipOptions(model,choice){
+ const seconds=model?.seconds||[],sounds=model?.sounds||[];
+ return {seconds:seconds.includes(choice.seconds)?choice.seconds:seconds[0],
+         sound:sounds.includes(choice.sound)?choice.sound:sounds[0]}
+}
+function renderChoice(kind,override=renderDraft){
+ const media=engine.media;
+ if(!media)return null;
+ const prefs={...media[renderMode()],...override};
+ const edit=kind==='image'&&hasImage();
+ const options=kind==='video'?media.videos:media.images;
+ const model=options.find(m=>m.id===prefs[kind]);
+ // An offline drive must not silently reroute a draft to a different engine.
+ return {model,compatible:!!model?.ready&&(!edit||model.edit),...(kind==='video'?clipOptions(model,prefs):{})}
+}
+function paintRender(){
+ const bar=$('renderOptions'),video=!!videoShape;
+ bar.hidden=!engine.media||!video&&!picture;
+ if(bar.hidden)return;
+ const choice=renderChoice(video?'video':'image');
+ function show(id,label,description){
+  const button=$(id);button.querySelector('span').textContent=label;
+  button.title=description+' · '+label;button.setAttribute('aria-label',button.title);
+  button.disabled=job==='starting'||profileLoading
+ }
+ show('renderModel',choice.compatible?choice.model.name:'Choose model',video?'Video model':'Image model');
+ $('renderModel').classList.toggle('warning',!choice.compatible);
+ $('renderDuration').hidden=$('renderSound').hidden=!video;
+ if(video){
+  show('renderDuration',choice.seconds?durationLabel(choice.seconds):'Length','Video duration');
+  show('renderSound',soundLabel(choice.sound),'Video sound');
+  const sound=$('renderSound'),name=choice.sound==='generated'?'volume':'mute';
+  if(sound.dataset.iconName!==name){sound.firstChild.replaceWith(icon(name));sound.dataset.iconName=name}
+ }
+}
+function renderForm(media,prefs,prefix,{image=true,video=true,edit=false}={}){
+ const group=box('render-panel');
+ function models(list,key,label,compatible){
+  const current=prefs[key],options=list.map(m=>[m.id,m.name+(m.ready?compatible(m)?'':' · Creation only':' · Unavailable')]);
+  const value=list.some(m=>m.id===current)?current:list.find(m=>m.ready&&compatible(m))?.id;
+  const control=select(options,value);control.id=prefix+(key==='image'?'Image':'Video');
+  list.forEach((m,i)=>{control.options[i].disabled=!m.ready||!compatible(m)});
+  control.disabled=!list.some(m=>m.ready&&compatible(m));control.dataset.initial=current||'';
+  group.append(field(label,control));
+  return control
+ }
+ const still=image&&models(media.images,'image',edit?'Image editor':'Image model',m=>!edit||m.edit);
+ const motion=video&&models(media.videos,'video','Video model',()=>true);
+ const duration=el('select'),sound=el('select'),note=small('');
+ duration.id=prefix+'Seconds';sound.id=prefix+'Sound';
+ if(video){
+  function fill(control,values,label,value){
+   control.replaceChildren();
+   for(const v of values){const option=el('option','',label(v));option.value=v;control.append(option)}
+   control.value=String(value);control.disabled=values.length<=1||motion.disabled
+  }
+  const memory=new Map();let previous='';
+  function update(){
+   if(previous)memory.set(previous,{seconds:Number(duration.value),sound:sound.value});
+   const model=media.videos.find(m=>m.id===motion.value),choice=clipOptions(model,memory.get(motion.value)||memory.get(previous)||prefs);
+   fill(duration,model?.seconds||[],n=>n+(n===1?' second':' seconds'),choice.seconds);
+   fill(sound,model?.sounds||[],v=>v==='generated'?'Generated sound':'Silent',choice.sound);
+   previous=motion.value;
+   note.textContent=!model?.ready?'This video model is unavailable.':model.sounds.length===1&&model.sounds[0]==='silent'?'This model creates silent clips only.':'Longer clips take more time and memory to render.'
+  }
+  motion.onchange=update;update();
+  group.append(box('render-grid',field('Duration',duration),field('Sound',sound)),note)
+ }
+ function read(){
+  const result={};
+  if(image)result.image=still.value||prefs.image;
+  if(video)Object.assign(result,{video:motion.value||prefs.video,seconds:Number(duration.value)||prefs.seconds,sound:sound.value||prefs.sound});
+  return result
+ }
+ return {group,read,valid:()=>[still,motion].every(s=>!s||s.selectedIndex>=0&&(
+  !s.selectedOptions[0].disabled||prefix!=='draft'&&s.value===s.dataset.initial))}
+}
+function editRender(focus){
+ if(!engine.media||!picture&&!videoShape)return;
+ const key=composerKey,profile=renderMode(),isVideo=!!videoShape;
+ const current=renderChoice(isVideo?'video':'image');
+ const initial=isVideo?{video:current.model?.id,seconds:current.seconds,sound:current.sound}:{image:current.model?.id};
+ const form=renderForm(engine.media,initial,'draft',{video:isVideo,image:!isVideo,edit:!isVideo&&hasImage()});
+ function apply(options){
+  if(key!==composerKey||profile!==renderMode()){notify('The conversation or mode changed. Reopen these options.');return}
+  renderDraft=options;close();chips();draft.focus()
+ }
+ const use=button('Use for this draft',()=>{if(form.valid())apply(form.read());else notify('Choose an available model first.')},'primary');
+ use.id='applyRender';
+ dialog(isVideo?'Video options':'Image options',form.group,small('For this draft only. You can change '+modeLabel(profile)+' defaults in Settings → Media.'),box('render-buttons',button('Use defaults',()=>apply(null)),use));
+ const target=$('draft'+focus);
+ (target&&!target.disabled?target:$(isVideo?'draftVideo':'draftImage'))?.focus()
+}
+$('renderModel').onclick=()=>editRender(videoShape?'Video':'Image');
+$('renderDuration').onclick=()=>editRender('Seconds');
+$('renderSound').onclick=()=>editRender('Sound');
+function mediaSettings(status){
+ const media=status.media;
+ if(!media)return [p('Media settings are unavailable. Check your connection and try again.')];
+ const forms={},nodes=[small('Choose defaults for each chat mode. You can change them for one draft from the composer.')];
+ const tabs=box('radio-row render-tabs'),panels=box('render-default-grid');
+ tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Edit defaults for a mode');
+ function choose(key){
+  for(const panel of panels.children)panel.classList.toggle('selected',panel.dataset.mode===key);
+  for(const tab of tabs.children){
+   tab.classList.toggle('selected',tab.dataset.mode===key);
+   tab.setAttribute('aria-pressed',String(tab.dataset.mode===key))
+  }
+ }
+ for(const key of ['normal','unrestricted']){
+  const form=renderForm(media,media[key],key);forms[key]=form;
+  const heading=box('render-heading',el('h3','',modeLabel(key)));
+  if(renderMode()===key)heading.append(small('Current mode'));
+  const tab=button(modeLabel(key),()=>choose(key)),panel=box('group render-defaults',heading,form.group);
+  panel.dataset.mode=tab.dataset.mode=key;
+  tabs.append(tab);panels.append(panel)
+ }
+ choose(renderMode());nodes.push(tabs,panels);
+ const save=button('Save media defaults',async()=>{
+  if(!Object.values(forms).every(form=>form.valid())){notify('Choose available models for both modes.');return}
+  save.disabled=true;
+  try{
+   const updated=await post('media',{normal:forms.normal.read(),unrestricted:forms.unrestricted.read()});
+   refreshSequence++;engine.media=updated;updateSend();
+   if(save.isConnected&&modal.open){close();notify('Media defaults saved.')}
+  }finally{save.disabled=false}
+ },'primary');
+ save.id='saveMedia';nodes.push(box('render-buttons',save));return nodes
 }
 function chooseMode(k){if(mediaSelected())return;mode=k;close();chips();draft.focus()}
 function canCreate(kind,items){
@@ -568,14 +755,14 @@ function canCreate(kind,items){
  if(uploadsInFlight){notify('Wait for the upload to finish.');return false}
  if(!validMediaFiles(items))return false;
  const edit=kind==='picture'&&items.length;
- if(!engine[edit?'editImage':kind]){notify(edit?'The local image editor is unavailable.':'The local '+(kind==='video'?'video':'image')+' generator is unavailable.');return false}
+ if(!hasRenderer(kind,!!edit)){notify(edit?'The local image editor is unavailable.':'The local '+(kind==='video'?'video':'image')+' generator is unavailable.');return false}
  return true
 }
 function imageMode(){selectMedia('picture')}
 function videoMode(original){selectMedia('video',{original})}
 async function selectMedia(kind,{original,source,guidance,region}={}){
  if(isMissing)await fresh(false);
- const key=composerKey,refs=original?.attachments||[];
+ const key=composerKey,refs=(original?.attachments||[]).filter(isImage);
  if(refs.some(a=>!a.available)||original?.trace?.sourceImage&&!refs.length){notify('The original reference image is unavailable.');return}
  const items=original?refs.map(chatFile):source?[source]:files;
  if(!canCreate(kind,items))return;
@@ -586,6 +773,8 @@ async function selectMedia(kind,{original,source,guidance,region}={}){
   if(key!==composerKey||!canCreate(kind,items))return;
   if(original)draft.value=original.content;
   if(guidance)draft.value=guidance+' '+draft.value;
+  if(original)renderDraft=restoredRender(original.trace);
+  else if(kind==='picture'?!picture:!videoShape)renderDraft=null;
   files=items;picture=kind==='picture';
   editSelection=rect?{id:items[0].id,kind:items[0].kind,rect:[...rect]}:null;
   pictureShape=rect?'auto':picture&&original?original.trace.pictureShape||'':'';
@@ -710,7 +899,7 @@ function creations(){
  function tile(a){
   const video=a.mime==='video/mp4',name=video?'Video':'Image';
   const thumb=button('',()=>preview(a),'creation-thumb');
-  const img=el('img');img.loading='lazy';img.alt='';
+  const img=el('img');img.loading=grid.childElementCount<6?'eager':'lazy';img.alt='';
   img.onerror=()=>{img.replaceWith(small('Open '+name.toLowerCase()))};
   img.src=fileURL(a,'attachment',!video)+(video?'&poster=1':'');
   thumb.setAttribute('aria-label','Open '+name.toLowerCase()+' · '+(a.prompt||a.name));
@@ -816,6 +1005,53 @@ async function pythonPanel(){
  },'primary','code');
  dialog(direct?'Python on this PC':'Python sandbox',p(description),code,run,out)
 }
+const agentModes=[['auto','Auto agents'],['off','Agents off'],['on','Agents on']];
+const agentNote='Agents work one at a time in separate, read-only contexts. Extra passes can take longer and use more tokens.';
+function paintAgents(){
+ const choice=agentModes.find(([key])=>key===S.preferences?.agents)||agentModes[0];
+ $('agentLabel').textContent=choice[1];
+ $('agentMode').disabled=!!job||profileLoading;
+ $('agentMode').setAttribute('aria-label',choice[1]+' · Change delegation');
+ $('agentMode').classList.toggle('enabled',choice[0]==='on')
+}
+function agentSettings(){
+ const modes=select(agentModes,S.preferences.agents||'auto');modes.id='agentSetting';return modes
+}
+$('agentMode').onclick=()=>{
+ const description={auto:'Let the local model decide when extra help is useful.',off:'Use the main assistant alone.',on:'Request extra help on eligible tasks.'};
+ const choices=box('stack agent-choices');
+ for(const [key,name] of agentModes){
+  const selected=key===(S.preferences.agents||'auto');
+  const row=button('',async()=>{
+   if(selected){close();draft.focus();return}
+   for(const option of choices.children)option.disabled=true;
+   try{await setPrefs({agents:key});if(choices.isConnected&&modal.open){close();draft.focus()}}
+   finally{for(const option of choices.children)option.disabled=false}
+  },'row'+(selected?' selected':''));
+  row.append(box('',el('strong','',name),small(description[key])));
+  row.setAttribute('aria-pressed',String(selected));row.dataset.agents=key;
+  if(selected)row.append(icon('check'));
+  choices.append(row)
+ }
+ dialog('Agent delegation',choices,small(agentNote+' Applies across chats.'))
+};
+function agentReport(team){
+ if(!team||team.mode==='off'||team.status==='skipped'&&team.mode!=='on')return null;
+ const names={planning:'Planning',working:'Working',synthesizing:'Combining findings',complete:'Complete',skipped:'Not needed for this task',fallback:'Continuing with the main assistant'};
+ const agents=Array.isArray(team.agents)?team.agents:[];
+ if(!agents.length&&!names[team.status])return null;
+ const details=el('details','ref-details agent-report');
+ const summary=el('summary','',(agents.length?agents.length+(agents.length===1?' agent':' agents'):'Agents')+' · '+(names[team.status]||'Working'));
+ details.append(summary);
+ for(const a of agents){
+  const labels=[names[a.status]||String(a.status||'')];
+  const count=Array.isArray(a.tools)?a.tools.length:a.tools;
+  if(Number.isInteger(count)&&count>0)labels.push(count+(count===1?' tool call':' tool calls'));
+  if(Number.isInteger(a.usage?.input)&&Number.isInteger(a.usage?.output))labels.push(fmt(a.usage.input)+' in · '+fmt(a.usage.output)+' out');
+  details.append(box('agent-entry',el('strong','',String(a.role||'Agent')),small(labels.filter(Boolean).join(' · '))))
+ }
+ return details
+}
 function toolPanel(){
  const modes=box('radio-row');
  for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>chooseMode(k),mode===k?'selected':''));
@@ -851,7 +1087,7 @@ async function refresh(){
  let fresh;
  try{fresh=await post('status')}catch{fresh={ready:false,name:'Disconnected'}}
  if(seq!==refreshSequence)return engine;
- engine=fresh;paintProfile();
+ engine=fresh;paintProfile();paintRender();
  $('modelName').textContent=engine.name;$('model').classList.toggle('online',!!engine.ready);
  $('model').title=engine.ready?'Local model ready':'Open model settings';
  $('mic').hidden=!engine.voice;
@@ -865,9 +1101,10 @@ let settingsVersion=0;
 async function settings(tab='Model'){
  let ver=++settingsVersion;
  dialog('Settings and tools',small('Loading…'));
- for(let k of ['Model','Dictation','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
+ for(let k of ['Model','Media','Dictation','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
  $('tabs').querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
  let nodes=[];
+ if(tab==='Media')nodes=mediaSettings(await refresh());
  if(tab==='Dictation')nodes=await dictationSettings();
  if(tab==='Model'){
    let [r,models]=await Promise.all([refresh(),post('models')]);
@@ -891,7 +1128,7 @@ async function settings(tab='Model'){
    nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),
      field('Active mode',active),field('Normal model',normal),field('Unrestricted model',unrestricted),
      small('Switching changes the chat model on this PC and phone. One model runs at a time.'),
-     small('Both modes include image editing and video generation. Changing the chat model preserves desktop permissions and web access.'),
+     button('Image, video and sound defaults',()=>settings('Media'),'row','video'),
      box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. The model receives recent messages and bounded excerpts.'))];
    nodes.push(field('Appearance',theme));
    if(['qwen4','iq4'].includes(r.selected)){
@@ -913,7 +1150,8 @@ async function settings(tab='Model'){
  if(tab==='Tools'){
   let kind=select(Object.entries(S.modes),S.preferences.mode),voice=select([['en','English'],['nl','Dutch'],['ar','Arabic'],['de','German'],['fr','French'],['es','Spanish'],['it','Italian'],['pt','Portuguese']],S.preferences.voice);
   let on=input();on.type='checkbox';on.checked=S.preferences.tools;
-  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?engine.pictureModel||'Ready':'Generator not ready')),p('Image editing · '+(engine.editImage?engine.editImageModel||'Ready':'Editor not ready')),p('Video · '+(engine.video?'FastWan 2.2, 5-second silent MP4':'Generator not ready'))),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
+  const agents=agentSettings();
+  nodes=[field('Default skill',kind),field('Agent delegation',agents),small(agentNote),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked,agents:agents.value});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?engine.pictureModel||'Ready':'Generator not ready')),p('Image editing · '+(engine.editImage?engine.editImageModel||'Ready':'Editor not ready')),button('Image and video models',()=>settings('Media'),'row','video')),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
  }
  if(tab==='Workflows'){
   let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];

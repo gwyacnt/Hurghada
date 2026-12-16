@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import chat, features as f, importer, localtools, control, mobile as phone, threading
 from markdown_it import MarkdownIt
-import flowchart, evidence, answering, dictation, model_profiles, stats
+import flowchart, evidence, answering, dictation, model_profiles, stats, media_profiles
 
 PORT=18765
 HOST='127.0.0.1:'+str(PORT)
@@ -79,6 +79,7 @@ def choice(c,d):
             if k=='memory':v=str(v)[:4000]
             elif k=='mode' and v in f.MODES:pass
             elif k=='tools':v=bool(v)
+            elif k=='agents' and v in ('auto','on','off'):pass
             elif k=='web' and v in ('auto','on','off'):pass
             elif k=='theme' and v in ['light','dark']:pass
             elif k=='effort' and v in ['off','low','high']:pass
@@ -100,7 +101,11 @@ def api(c,key,d):
     if key=='creations':
         import creations
         return creations.list_items(c,d)
-    if key=='status':return dict(status(),profiles=model_profiles.read(c))
+    if key=='status':return media_profiles.status(c,status(),model_profiles.read(c))
+    if key=='media':
+        if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
+        try:return media_profiles.apply(c,d)
+        finally:chat.lock.release()
     if key in ['phone','rotate-phone','revoke-phone','activate-tailnet','pairing']:
         if not d.get('_desktop'):raise ValueError('This action is only available on the PC.')
         if key=='rotate-phone':
@@ -135,13 +140,13 @@ def api(c,key,d):
             if key=='switch' and 'id' not in d:raise ValueError('Choose a model.')
             prefs=model_profiles.apply(c,d,options())
         finally:chat.lock.release()
-        return dict(status(),profiles=prefs)
+        return media_profiles.status(c,status(),prefs)
     if key=='power':
         if d.get('action') not in ['start','stop','restart']:raise ValueError('Unknown action.')
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
         try:
             if not f.service(d['action']):raise ValueError('Could not control the model service.')
-            return status()
+            return media_profiles.status(c,status(),model_profiles.read(c))
         finally:chat.lock.release()
     if key=='list':return chat.list_chats(c,d)
     if key=='detail':

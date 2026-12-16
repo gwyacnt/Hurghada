@@ -1,4 +1,4 @@
-"""Render a short clip with the same FastWan model in either chat mode."""
+"""Render a short silent clip with the optional FastWan backend."""
 from __future__ import annotations
 import json
 from pathlib import Path

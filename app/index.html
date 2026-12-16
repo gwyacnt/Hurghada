@@ -92,8 +92,14 @@
           </div>
         </form>
         <div id="composerMeta">
+          <div id="renderOptions" role="group" aria-label="Creation options" hidden>
+            <button type="button" id="renderModel" aria-haspopup="dialog"><i data-icon="sliders"></i><span></span><i data-icon="down"></i></button>
+            <button type="button" id="renderDuration" aria-haspopup="dialog"><i data-icon="timer"></i><span></span><i data-icon="down"></i></button>
+            <button type="button" id="renderSound" aria-haspopup="dialog"><i data-icon="volume"></i><span></span><i data-icon="down"></i></button>
+          </div>
           <div id="composerOptions" role="group" aria-label="Chat options">
             <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>
+            <button type="button" id="agentMode" aria-haspopup="dialog" title="Agent delegation"><i data-icon="agents"></i><span id="agentLabel">Auto agents</span><i data-icon="down"></i></button>
             <button type="button" id="profileMode" role="switch" aria-label="Unrestricted model mode" aria-checked="false" title="Switch model mode"><span class="modeTrack" aria-hidden="true"></span><span id="profileLabel">Normal</span></button>
           </div>
           <div id="footnote"></div>

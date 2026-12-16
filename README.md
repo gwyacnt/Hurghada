@@ -1,10 +1,12 @@
 # Qwen Desk Kit
 
-Run local chat, research, image editing, video generation and dictation from one GNOME app. Qwen Desk Kit installs existing open-source runtimes and models and connects them to a private desktop workspace. See [credits and model terms](CREDITS.md) before installing.
+Run chat, research, image editing, video generation and dictation from one GNOME app. **v0.3.0** lets you choose chat, image and video models independently, generate video with sound, and ask the local chat model to divide a question into two read-only assignments.
 
 ## Install on Debian 13
 
-This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **152 GB free** for a fresh default install and temporary conversion files. Close other large models first.
+This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **212 GB free** for a fresh default install including temporary conversion files. Close other large models first.
+
+**Before downloading**, review the [model sources and terms](CREDITS.md#media-model-terms). Setup fetches both modes by default. Klein 9B has noncommercial terms and the publisher of the modified LTX checkpoint lists its license as unknown. To leave out the image and video models, run `bash setup --skip-images --skip-video`.
 
 [Download the source ZIP](https://github.com/gwyacnt/qwen-desk-kit/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Run one command as your desktop user.
 
@@ -12,19 +14,18 @@ This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and a
 bash setup
 ```
 
-With a Git checkout, `./setup` and `./.setup` run the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It also checks playback, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
+With a Git checkout, `./setup` and `./.setup` run the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It checks H.264 and 48 kHz AAC encoding with a short synthetic clip, checks for GStreamer playback components, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
 
 You need an internet connection during setup and administrator access for missing system packages. Debian may ask for your password and confirmation. A user without access to the GPU devices may need an administrator to grant access and a fresh login. Setup leaves accounts and device permissions alone. Keep your models, credentials and chat databases outside the source checkout.
 
-Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. The app uses one resident chat model across all chats and the paired phone. Switch below the composer. Change the two assignments in **Settings and tools → Model → Apply models**.
+Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. Switch modes below the composer. The app uses one resident chat model across all chats and the paired phone. These are the defaults on a fresh, complete install.
 
-| Default | Installed by the normal setup command |
-| --- | --- |
-| Normal | Qwen4 35B A3B IQ3 at High effort, Strata HIP, 16,384 tokens |
-| Unrestricted | [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) BF16, CPU and Vulkan, 16,384 tokens |
-| Images in both modes | FLUX.2 Klein 4B and its reference-image editor. SD Turbo is a compatibility fallback for text-only creation. |
-| Videos in both modes | FastWan 2.2 5B, Wan VAE, UMT5 and local H.264 playback |
-| Inputs and tools | Whisper Base, FFmpeg and FFprobe, OCR, document tools, speech synthesis and screen capture through the desktop portal |
+| Mode | Chat · 16,384 tokens | Images and edits | Video · 10 seconds with sound |
+| --- | --- | --- | --- |
+| Normal | Qwen4 35B A3B IQ3 at High effort, Strata HIP | FLUX.2 Klein 4B | LTX-2.3 Distilled 1.1 |
+| Unrestricted | [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) BF16, CPU and Vulkan | FLUX.2 Klein 9B with a modified text encoder | LTX-2.3 Uncensored v1.4 |
+
+Change chat assignments in **Settings and tools → Model → Apply models**. To mix and match media models, open **Settings and tools → Media**, select **Normal** or **Unrestricted**, choose the image model, video model, duration and sound, then select **Save media defaults**. Both modes can use any compatible installed renderer. Setup also includes FastWan for silent clips, SD Turbo as a fallback for square text-to-image requests, Whisper Base, FFmpeg, FFprobe, OCR, document tools, speech synthesis and desktop capture.
 
 Web search and local tools are on by default. Local media rendering needs no online service. Switching models preserves the current web, microphone and desktop settings. Each chat model can decline requests. Desktop access has its own controls. Setup saves the verified [Android companion](PHONE.md) in the installation’s `android` directory. Account imports, phone pairing and system shutdown permissions are separate user choices. The installer cannot copy another installation’s personal settings, fonts, keys or conversations.
 
@@ -32,21 +33,30 @@ Select the **bar chart** next to the model for context, branch totals, speed, VR
 
 ## Create and edit media
 
-Ask for a picture or clip in a normal message. The active local model distinguishes requests to render something from questions about media. If it misunderstands, use **+ → Create image** or **+ → Create video** for a direct render. The buttons work without a separate chat-model prompt. To discuss a prompt without triggering a render, type it in an ordinary draft and choose **+ → Send as chat** or press **Ctrl + Enter**. Progress and Stop appear in the chat. Large renders briefly unload the active model to free GPU memory and then restart it.
+Ask for a picture or clip in a normal message, or choose **+ → Create image** or **+ → Create video** to go straight to the renderer. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
 
-- **New image** — describe the subject and framing. Choose Auto, square, portrait or landscape.
+- **New image** — describe the subject and framing. Choose square, portrait or landscape. For edits, **Match input** follows the proportions of the reference picture.
 - **Edit an image** — attach, paste or drop a PNG, JPEG, WebP or GIF and describe the change. Use **Edit image** on a prior result to keep working from it. Open the image and drag a rectangle to edit only that area. The app blends the changed area back into the original and preserves the pixels outside it. A single click adds a location to the prompt and lets the model change the whole image.
-- **New video** — describe a scene and movement. A render creates 81 frames at 16 fps, about five seconds of silent MP4. Landscape is 832 × 480, portrait is 480 × 832 and square is 640 × 640.
+- **New video** — describe the scene, movement and sounds you want. Both LTX models offer 5, 10, 15 or 20 seconds. In ordinary chat, the model can infer the nearest supported duration and whether you want sound. In **Create video**, set these controls directly. Choose **Generated sound** to create the soundtrack with the scene, or **Silent** to omit the audio track. Sound generation uses no microphone. The app checks for missing or silent audio and mismatched track lengths. It cannot guarantee accurate dialogue or that sounds match the action.
 - **Animate an image** — attach one picture or choose **Animate image** on a previous result. The first frame conditions the video model. Choose a matching shape to minimize center cropping. An animated GIF supplies its first frame only.
-- **Creations** — view previously generated images and clips, return to their source chats, save a copy or reuse a prompt. Originals stay intact and retries create a new branch.
+- **Creations** — view previously generated images and clips, return to their source chats, save a copy or reuse a prompt. Retries keep the original render settings and create a new branch. Older v0.2.0 video retries still use FastWan.
 - **Ask about a recording** — attach an audio or video file to a regular message. The app samples up to two still frames and transcribes up to the first three minutes of speech from one new recording. It reports what it used. It cannot establish continuous motion between those samples. Command tools are unavailable while the model reads a recording. You can give commands in the next message.
 - **Take a screenshot** — in the desktop attachment menu, choose the area in the system dialog. The capture stays in your draft until you send it.
 
-Generation accepts one reference picture up to 40 megapixels. The upload limit is 128 MiB per file. Outputs stay in the private `data/generated` directory. Only authenticated clients can retrieve them. A mobile client uses the PC for rendering. The source models and hashes are listed in [the asset manifest](app/video_assets.py).
+| MP4 renderer | Frame rate | Landscape | Portrait | Square | Audio |
+| --- | ---: | --- | --- | --- | --- |
+| Both LTX-2.3 variants | 24 fps | 512 × 288 | 288 × 512 | 384 × 384 | 48 kHz AAC or silent |
+| FastWan 2.2 5B | 16 fps | 832 × 480 | 480 × 832 | 640 × 640 | Silent only, 81 frames (about 5 seconds) |
+
+Longer clips use more memory and time. Keep at least 2 GiB free on the app drive for LTX rendering. Generation accepts one reference picture up to 40 megapixels. The upload limit is 128 MiB per file. Outputs stay in the private `data/generated` directory. Only authenticated clients can retrieve them. A mobile client uses the PC for rendering.
+
+## Setup options and storage
 
 **Optional profiles on another drive.** The model picker also recognizes preconfigured Qwen4 IQ4 and Inkling 2 Mini runtimes. The installer does not fetch these experimental profiles. If you have prepared one with Strata, keep its launcher at `bin/strata` and its matching private run plan under `config/iq4-run.json` or `config/inkling-run.json` within the runtime directory. The plan must use the model name in the corresponding client profile, localhost on port 18766, one slot and a 16,384-token context. Use only a trusted runtime you own with directory mode 0700. Link its directory at `engine/config/iq4-runtime` or `engine/config/inkling-runtime` inside the installation. Keep the drive mounted while selected. Switch back to a model on your system drive before unmounting. IQ4 uses the Qwen4 effort setting. Inkling uses medium effort. See [measurements and limitations](BENCHMARKS.md).
 
-**Storage and terms.** Qwen4, Gyro-S and both together have base estimates of 70, 110 and 165 GB. The complete default adds about 55 GB for Gemma setup, 9 GB for FLUX and 18 GB for FastWan. The base estimate includes room for SD Turbo, tools and Strata’s prepared files. Review [the upstream terms](CREDITS.md), including [SD Turbo’s model terms](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md). Run setup as your desktop user. Launch from GNOME so the service supplies its per-installation key.
+The **212 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 18 GB for FastWan and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
+
+On a complete v0.2.0 installation, the new files add about **60 GB**. Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B and LTX](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
 
 | Command | Result |
 | --- | --- |
@@ -56,12 +66,12 @@ Generation accepts one reference picture up to 40 megapixels. The upload limit i
 | `./setup --model gyro` | Qwen3.8 Flash Next Gyro-S, about 59.4 GB downloaded and 81 GiB installed with vision and prepared files. |
 | `./setup --model both --phone --import-codex --import-zip /path/to/export.zip` | Install both profiles, import the selected histories and start interactive Android pairing. |
 | `./setup --skip-gemma` | Skip the second chat model on a smaller install. |
-| `./setup --skip-images` | Skip both image model downloads. The shared renderer is installed when video is enabled. |
-| `./setup --skip-video` | Skip video model downloads. Keep FFmpeg for attachment analysis. |
+| `./setup --skip-images` | Omit both Klein models and SD Turbo. Video still installs the shared renderer. |
+| `./setup --skip-video` | Omit both LTX models, FastWan and the playback plugins. Keep FFmpeg and FFprobe for attachment analysis. |
 | `./setup --skip-voice` | Skip Whisper. Keep document tools, OCR and read-aloud. |
 | `./setup --model llama` | Reuse an existing LM Studio Vulkan 2.23.1 backend, Qwen3.6 27B Q4_K_M and matching BF16 projector at the exact paths in [fallback.sh](app/fallback.sh). No LM Studio download. |
 
-Use `./setup --help` for additional options. You can set `--prefix` to a separate private, space-free installation path. The default is `$HOME/.local/share/qwen-desk-kit`. Commands below assume that directory. The source checkout stays separate from personal data. Setup preserves unrelated launchers and services.
+Use `./setup --help` for additional options. You can set `--prefix` to a separate private, space-free installation path. The default is `$HOME/.local/share/qwen-desk-kit`. Commands below assume that directory. The source checkout stays separate from personal data. Repeating setup without `--model` keeps a recognized existing chat model selection. Skip options leave already installed weights in place.
 
 ## Continue your work
 
@@ -80,6 +90,14 @@ Desktop capture uses the audio service in your signed-in session. It works with 
 4. Click the microphone or press **Ctrl+Shift+D** to start. Click the checkmark or use the shortcut again to finish. Press **Esc** while recording to discard. The recording ends automatically at the limit. Review the transcript in the draft before sending it.
 
 The app keeps audio in memory and transcribes it on the PC. The [paired Android companion](PHONE.md) uses the phone’s microphone and sends the recording to the PC over the private connection. The phone has separate language and duration settings and cannot select or activate a desktop input.
+
+## Delegate a question
+
+Use the **Auto agents** control below the composer, or **Settings and tools → Tools → Agent delegation**. The choice applies across chats. **Auto agents** lets a local planner decide whether a longer or multipart request benefits from two checks. **Agents on** requests them on eligible turns, including short questions. **Agents off** uses the main assistant alone.
+
+For example, when comparing two proposals, the planner can ask the **Analyst** to check the totals and the **Reviewer** to look for missing assumptions. They use the same local model one at a time, with separate contexts. With tools enabled, each may request one read-only lookup in supplied text, attachment previews or already retrieved sources. The Analyst can use that request for arithmetic. Neither worker can browse, run commands, open other files or change desktop permissions. The main assistant handles any authorized actions and combines the findings into one reply.
+
+Expand the agent report beneath a reply to see roles, status, tool counts and available token totals. Extra passes take time and can repeat the same mistake. If a check fails, the main assistant can continue. Direct renders, recording previews, continued answers and scheduled workflows skip delegation.
 
 ## Explanations, source links and diagrams
 
@@ -119,13 +137,35 @@ Enable local tools in **Tools** for chat requests. In either direct mode, ask ab
 
 **Full access** can change or delete files, use credentials, launch applications and send requests online. Use it with trusted instructions and content. Restrict its scope by choosing **This chat**. Turn it off by selecting **Isolated** or choose **Review commands**. Changing the default leaves explicit overrides intact. Linux permissions still apply. The administrator tool uses GNOME Terminal for sudo authentication. Never type passwords into chat. The desktop does not install passwordless sudo rules. Screen capture uses the operating system picker. Web research runs separately from desktop tools. Phones and scheduled workflows cannot issue host commands.
 
-## Performance
+## Local measurements · v0.3.0
+
+Single runs on Debian 13 with a Ryzen 5 7600X, 32 GB RAM and a Radeon RX 9070 XT 16 GB. Each cell gives **seconds until saved / peak whole-system VRAM** sampled during rendering. The app pauses the chat model and reloads it after the result is available. These timings exclude the reload. Background activity, drivers and random seeds affect results.
+
+| Sample | Normal | Unrestricted |
+| --- | ---: | ---: |
+| Generate a clock image | 16.3 s / 9.8 GiB | 24.9 s / 9.7 GiB |
+| Recolor the same uploaded clock | 38.9 s / 7.4 GiB | 61.5 s / 10.6 GiB |
+| Poster lettering | 16.3 s / 9.8 GiB | 24.4 s / 10.1 GiB |
+| Object placement | 15.4 s / 9.8 GiB | 24.4 s / 10.1 GiB |
+| 10 seconds from text, with audio | 134.2 s / 13.1 GiB | 133.4 s / 13.4 GiB |
+| 10 seconds from one image, with audio | 215.2 s / 13.1 GiB | 208.6 s / 13.0 GiB |
+| 20 seconds from text, with audio | 256.2 s / 13.5 GiB | 239.9 s / 12.5 GiB |
+
+The source image was identical between the two editing runs and between the two animation runs. Both models spelled the poster text correctly. The larger one duplicated a graphic element. Both changed more than the requested part of the clock. Use reference images for visual details that need to be accurate, and check speech before sharing a clip.
+
+The paired videos use 512 × 288 pixels, 24 fps and 48 kHz stereo AAC. The 10- and 20-second outputs decoded to 240 and 480 frames. The 15-second portrait trial produced 360 frames and correctly omitted audio when requested. A separate FastWan run took 125.1 seconds to save 81 silent frames at 832 × 480. Compare these as different output formats.
+
+On a whole-order arithmetic task, Qwen completed a direct answer in 38.5 seconds and an Auto run in 53.6 seconds. Gemma took 571.8 seconds with Auto. Both Auto runs planned, checked two assignments and synthesized the right total. This checks delegation and overhead on one example. It does not measure a general accuracy gain.
+
+## Historical performance · v0.2.0
+
+The measurements below predate v0.3.0. They cover the earlier chat workflow, Klein 4B and silent FastWan clips. They do not measure delegation, Klein 9B or either LTX renderer.
 
 Qwen4 High passed 32 of 33 matched tasks at a median of 3.18 seconds on the test PC. Gemma passed 23 at 17.76 seconds. GPT-6.1 Sol Medium passed 33 at 6.86 seconds, including CLI startup and networking. These small samples do not predict the accuracy of new answers. See [benchmark details](BENCHMARKS.md).
 
-### Local media
+### Local media in v0.2.0
 
-One request per cell on the test PC, from pressing Send until the result was saved. Both chat profiles use FLUX.2 Klein for still images and FastWan for video. Each column used different scenes and shapes. Timings include routing and freeing GPU memory.
+Each cell records one request on the test PC, from pressing Send until the result was saved. Both chat profiles used FLUX.2 Klein 4B for still images and FastWan for video. Each column used different scenes and shapes. Timings include routing and freeing GPU memory.
 
 | Task | Normal | Unrestricted |
 | --- | ---: | ---: |

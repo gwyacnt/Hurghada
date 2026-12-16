@@ -57,6 +57,7 @@ class MediaAPI(unittest.TestCase):
         self.patch(chat,'jobs',new={})
         self.patch(chat,'lock',new=threading.Lock())
         self.patch(f,'DATA',new=self.dir)
+        self.patch(chat.media_profiles,'folder',return_value=self.dir/'studio-models')
         self.patch(f,'GENERATED',new=self.dir/'generated')
         self.patch(server,'SESSION',new='fixture')
         self.cookie='localai_session=fixture'
@@ -125,6 +126,39 @@ class MediaAPI(unittest.TestCase):
 
     def detail(self,job):
         return server.api(self.db,'detail',{'id':job['chat'],'leaf':job.get('reply',job['user'])})['messages']
+
+    def test_per_profile_defaults_and_retries_in_history(self):
+        import audiovisual
+        wanted={'normal':('klein4','ltx'),'unrestricted':('klein9','ltx-open')}
+        with patch.object(chat.media_profiles,'supplied',return_value=True), \
+             patch.object(chat.media_profiles,'installed',return_value=True), \
+             patch.object(audiovisual,'render',side_effect=self.render) as render:
+            for mode,(image,video) in wanted.items():
+                with patch.object(server.model_profiles,'read',return_value={'active':mode,mode:'fixture'}):
+                    state=server.api(self.db,'status',{})
+                    self.assertEqual(state['media'][mode]['video'],video)
+                    job=self.send(picture=True)
+                    self.assertEqual(job['imageEngine'],image)
+                    job=self.send(video=True)
+                    for msg in self.detail(job):
+                        self.assertEqual(msg['trace']['videoEngine'],video)
+                        self.assertEqual(msg['trace']['videoSeconds'],10)
+                        self.assertEqual(msg['trace']['videoSound'],'generated')
+                    self.assertEqual(render.call_args.kwargs,dict(engine=video,seconds=10,sound='generated'))
+                    self.send(id=job['chat'],retry=job['user'],videoEngine='fastwan',videoSeconds=5,videoSound='silent')
+                    self.assertEqual(render.call_args.kwargs,dict(engine=video,seconds=10,sound='generated'))
+                    self.send(video=True,videoSeconds=20,videoSound='silent')
+                    self.assertEqual(render.call_args.kwargs,dict(engine=video,seconds=20,sound='silent'))
+            with chat.lock:
+                with self.assertRaises(ValueError):server.api(self.db,'media',{})
+            with self.assertRaises(ValueError):self.send(video=True,videoSound='../../music')
+
+    def test_preferences_do_not_override_media_validation(self):
+        old=chat.media_profiles.read(self.db)
+        updated=server.api(self.db,'preferences',{'agents':'off','mediaProfiles':{},'web':'off'})
+        self.assertEqual(updated['agents'],'off')
+        self.assertEqual(chat.media_profiles.read(self.db),old)
+        self.assertEqual(server.api(self.db,'preferences',{'agents':'invalid'})['agents'],'off')
 
     def test_video_only_bypasses_chat_and_saves_metadata(self):
         for shape in ('landscape','portrait','square'):
@@ -198,6 +232,28 @@ class MediaAPI(unittest.TestCase):
             self.assertEqual(len(self.detail(retry)[0]['attachments']),1)
             path.unlink()
             with self.assertRaises(ValueError):self.send(id=job['chat'],retry=job['user'])
+
+    def test_retry_ignores_saved_document_but_requires_one_source_image(self):
+        for kind in ('picture','video'):
+            with self.subTest(kind=kind):
+                item,path=self.upload()
+                job=self.send(files=[item],**{kind:True})
+                copy=f.GENERATED/(chat.uid()+'.pdf')
+                copy.write_bytes(b'fixture')
+                with patch.object(server.localtools,'create_document',return_value=copy):
+                    server.api(self.db,'document',{'format':'pdf','id':job['user']})
+                self.assertCountEqual([a['mime'] for a in self.detail(job)[0]['attachments']],
+                                      ['application/pdf','image/png'])
+                self.send(id=job['chat'],retry=job['user'])
+                renderer=self.edit if kind=='picture' else self.video.render
+                self.assertEqual(renderer.call_args.kwargs['source'],path)
+                with self.db:chat.add_file(self.db,job['chat'],job['user'],path,'duplicate.png')
+                with self.assertRaisesRegex(ValueError,'source image is unavailable'):
+                    self.send(id=job['chat'],retry=job['user'])
+                with self.db:
+                    self.db.execute("DELETE FROM attachments WHERE message_id=? AND mime='image/png'",(job['user'],))
+                with self.assertRaisesRegex(ValueError,'source image is unavailable'):
+                    self.send(id=job['chat'],retry=job['user'])
 
     def test_selected_region_survives_history_and_retry_without_client_overrides(self):
         item,path=self.upload()
@@ -301,7 +357,7 @@ class MediaAPI(unittest.TestCase):
         with self.db:
             self.db.execute("INSERT INTO files(id,name,path,mime,size) VALUES('photo',?,?,?,?)",
                             (image.name,str(image),'image/jpeg',image.stat().st_size))
-        with patch.object(media_intent,'classify',return_value='EDIT PORTRAIT') as classifier:
+        with patch.object(media_intent,'classify',return_value='EDIT PORTRAIT') as classifier, patch.object(media_intent,'clip_settings'):
             first=self.send(_autoMedia=True,files=[{'kind':'file','id':'photo'}],text='Use a vertical composition')
             classifier.assert_called_once()
             self.assertEqual(self.edit.call_args.kwargs,{'source':image,'shape':'portrait'})

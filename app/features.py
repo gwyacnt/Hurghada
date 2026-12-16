@@ -216,8 +216,12 @@ def edit_region(region,source,shape):
         raise ValueError('Select a nonempty rectangle within the image.')
     return [float(x) for x in region]
 
-def generate(prompt,notify,job,source=None,shape='auto',region=None):
+def generate(prompt,notify,job,source=None,shape='auto',region=None,engine='klein4'):
     import media_render
+    if engine=='klein9':
+        if region is not None:region=edit_region(region,source,shape)
+        return media_render.image(prompt,notify,job,source,shape,region=region,engine=engine)
+    if engine!='klein4':raise ValueError('Unknown image model.')
     if region is not None:
         return media_render.image(prompt,notify,job,source,shape,region=edit_region(region,source,shape))
     if source is not None or media_render.installed():

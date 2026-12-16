@@ -1,3 +1,4 @@
+agent_team.py
 android/AndroidManifest.xml
 android/README.md
 android/build.sh
@@ -10,6 +11,7 @@ android/src/org/localai/companion/Pairing.java
 android/src/org/localai/companion/Transport.java
 android/tests/TransportTest.java
 answering.py
+audiovisual.py
 benchmarks/assisted.py
 benchmarks/compare.py
 benchmarks/continuity.py
@@ -53,6 +55,7 @@ localtools.py
 logo.svg
 media_input.py
 media_intent.py
+media_profiles.py
 media_render.py
 microphone.py
 mobile.py
@@ -70,7 +73,9 @@ smoke.py
 stats.css
 stats.js
 stats.py
+studio_assets.py
 sync_history.py
+test_agent_team.py
 test_answers.py
 test_chat_titles.py
 test_composer_access.py
@@ -99,6 +104,7 @@ test_research_reader.py
 test_research_routes.py
 test_scope_review.py
 test_stats.py
+test_studio.py
 test_transcription.py
 test_video.py
 test_video_api.py

@@ -118,13 +118,14 @@ class InstallerTests(unittest.TestCase):
             calls={name:stack.enter_context(patch.object(install,name)) for name in
                    ("check_system","stage","tools","voice","images","image_runtime","setup_video","setup_phone","companion")}
             calls["gemma"]=stack.enter_context(patch.object(gemma,"install"))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.messages=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(patch.object(install.shutil,"disk_usage",return_value=Mock(free=200_000_000_000)))
             install.main()
             return calls
 
     def test_bare_setup_installs_every_desktop_feature(self):
         calls=self.invoke()
+        self.assertIn("212 GB",self.messages.getvalue())
         root=self.home/".local/share/qwen-desk-kit"
         calls["check_system"].assert_called_once_with(True,video=True)
         calls["gemma"].assert_called_once_with(root,install.run,install.fetch)
@@ -148,6 +149,10 @@ class InstallerTests(unittest.TestCase):
                 if not images:args.append("--skip-images")
                 if not video:args.append("--skip-video")
                 calls=self.invoke(*args)
+                estimate=70+21*images+66*video
+                self.assertIn(f"about {estimate} GB",self.messages.getvalue())
+                self.assertEqual('Klein 4B and 9B' in self.messages.getvalue(),images)
+                self.assertEqual('both LTX 2.3' in self.messages.getvalue(),video)
                 self.assertEqual(calls["images"].called,images)
                 self.assertEqual(calls["image_runtime"].called,video and not images)
                 calls["check_system"].assert_called_once_with(True,video=video)
@@ -239,17 +244,23 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn("pipewire-audio",missing)
             self.assertIn("ffmpeg",missing)
             self.assertNotIn("gstreamer1.0-libav",missing)
-        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"h264\n"]) as probe:
+        av=b'{"streams":[{"codec_name":"h264"},{"codec_name":"aac","sample_rate":"48000"}]}'
+        with patch.object(subprocess,"check_output",side_effect=[b"clip",av]) as probe:
             install.check_video(playback=False)
             self.assertEqual(probe.call_count,2)
             self.run.assert_not_called()
-        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"h264\n"]) as probe:
+        with patch.object(subprocess,"check_output",side_effect=[b"clip",av]) as probe:
             install.check_video()
-            self.assertIn("libx264",probe.call_args_list[0].args[0])
+            cmd=probe.call_args_list[0].args[0]
+            for value in ("libx264","aac","48000"):self.assertIn(value,cmd)
+            self.assertIn("anullsrc=r=48000:cl=stereo:d=0.2",cmd)
             self.assertEqual(probe.call_args_list[1].kwargs["input"],b"clip")
-            self.assertIn("avdec_h264",self.run.call_args.args[-1])
-        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"unknown\n"]),self.assertRaises(SystemExit):
-            install.check_video()
+            for element in ("avdec_h264","avdec_aac","aacparse","audioconvert","audioresample"):
+                self.assertIn(element,self.run.call_args.args[-1])
+        for invalid in (av.replace(b'h264',b'unknown'),av.replace(b'aac',b'mp3'),
+                        av.replace(b'48000',b'44100'),b'{"streams":[{"codec_name":"h264"}]}'):
+            with patch.object(subprocess,"check_output",side_effect=[b"clip",invalid]),self.assertRaises(SystemExit):
+                install.check_video()
 
     def test_dependency_install_and_check_paths(self):
         with patch.object(install,"installed_packages",return_value=set()),patch.object(install,"install_packages") as apt, \
@@ -366,8 +377,12 @@ class MediaInstallerTests(unittest.TestCase):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def test_artifacts_are_pinned_to_public_https_revisions(self):
-        files=(*self.media.ASSETS,*self.media.EDIT_ASSETS)
-        self.assertEqual(len(files),6)
+        studio=self.media.STUDIO_ASSETS
+        self.assertEqual({key:len(rows) for key,rows in studio.items()},{'klein9':2,'ltx':5,'ltx-open':5})
+        files=(*self.media.ASSETS,*self.media.EDIT_ASSETS,*studio['klein9'],*studio['ltx'],*studio['ltx-open'])
+        self.assertEqual(len(files),18)
+        self.assertEqual(sum(r[1] for r in studio['klein9']),11_467_316_992)
+        self.assertEqual(sum(r[1] for r in (*studio['ltx'],*studio['ltx-open'])),47_672_921_428)
         self.assertEqual(len({name for name,*_ in files}),len(files))
         for name,size,digest,url in files:
             self.assertEqual(name,Path(name).name)
@@ -423,14 +438,76 @@ class MediaInstallerTests(unittest.TestCase):
         self.assertEqual(victim.read_bytes(),b'unrelated file')
 
     def test_each_media_option(self):
-        for images,video in [(False,True),(True,False),(True,True)]:
-            with patch.object(self.media, '_install_group') as install_group, \
-                 patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 '), \
+        for images,video in [(False,False),(False,True),(True,False),(True,True)]:
+            with self.subTest(images=images,video=video),patch.object(self.media, '_install_group') as install_group, \
+                 patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 aac ') as probe, \
                  patch.object(self.media.shutil,'which',return_value='ffprobe'):
                 self.media.install(self.folder,images=images,video=video)
-                self.assertEqual(install_group.call_count,int(images)+int(video))
+                if not (images or video):
+                    probe.assert_not_called()
+                    install_group.assert_not_called()
+                    continue
+                self.assertEqual(install_group.call_count,int(images)+int(video)+1)
                 if images:install_group.assert_any_call(self.folder/'image-models',self.media.EDIT_ASSETS)
                 if video:install_group.assert_any_call(self.folder/'video-models',self.media.ASSETS)
+                expected=set()
+                if images:expected.update(self.media.STUDIO_ASSETS['klein9'])
+                if video:
+                    for profile in ('ltx','ltx-open'):expected.update(self.media.STUDIO_ASSETS[profile])
+                directory,records=install_group.call_args.args
+                self.assertEqual(directory,self.folder/'studio-models')
+                self.assertCountEqual(records,expected)
+
+    def test_studio_links_reused_with_no_download_or_engine_change(self):
+        studio=self.folder/'studio-models'
+        studio.mkdir(mode=0o700)
+        external=self.folder/'mounted'
+        external.write_bytes(self.payload)
+        engine=self.folder/'engine'
+        engine.mkdir()
+        source=engine/'gemma.json'
+        source.write_text('{}')
+        (engine/'config.json').symlink_to(source.name)
+        records={key:((key+'.gguf',*self.pin),) for key in ('klein9','ltx','ltx-open')}
+        for key in records:(studio/(key+'.gguf')).symlink_to(external)
+        with patch.object(self.media,'STUDIO_ASSETS',records),patch.object(self.media,'ASSETS',()), \
+                patch.object(self.media,'EDIT_ASSETS',()),patch.object(self.media.subprocess,'run') as transfer, \
+                patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 aac '), \
+                patch.object(self.media.shutil,'which',return_value='ffprobe'):
+            self.media.install(self.folder)
+            self.media.install(self.folder,images=False)
+            external.write_bytes(b'changed')
+            with self.assertRaisesRegex(SystemExit,'Unexpected media model'):
+                self.media.install(self.folder)
+            self.assertEqual(external.read_bytes(),b'changed')
+            self.assertTrue(all((studio/(key+'.gguf')).is_symlink() for key in records))
+            self.assertEqual((engine/'config.json').readlink(),Path(source.name))
+            self.assertEqual(source.read_text(),'{}')
+            transfer.assert_not_called()
+
+    def test_reject_linked_directory_and_lock(self):
+        external=self.folder/'mounted'
+        external.mkdir(mode=0o700)
+        studio=self.folder/'studio-models'
+        studio.symlink_to(external,target_is_directory=True)
+        with patch.object(self.media,'fetch') as fetch:
+            with self.assertRaisesRegex(SystemExit,'private directory'):
+                self.media._install_group(studio,self.media.STUDIO_ASSETS['ltx'])
+            self.assertFalse(any(external.iterdir()))
+            studio.unlink()
+            studio.mkdir(mode=0o700)
+            lock=studio/'.setup.lock'
+            lock.symlink_to(external/'unexpected')
+            with self.assertRaisesRegex(SystemExit,'lock'):
+                self.media._install_group(studio,self.media.STUDIO_ASSETS['klein9'])
+            self.assertFalse(any(external.iterdir()))
+            fetch.assert_not_called()
+
+    def test_missing_aac_blocks_video_before_downloading(self):
+        with patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 '), \
+                patch.object(self.media.shutil,'which',return_value='ffprobe'),patch.object(self.media,'fetch') as fetch:
+            with self.assertRaisesRegex(SystemExit,'AAC'):self.media.install(self.folder)
+            fetch.assert_not_called()
 
 
 class GemmaTests(unittest.TestCase):

@@ -95,6 +95,7 @@ async function exercise(){
  $('creations').click();await wait(20);within(content);
  find(content,'Show more').click();await wait(20);
  check(content.querySelectorAll('.creation-thumb').length===2,'gallery pagination');
+ check([...content.querySelectorAll('.creation-thumb img')].every(img=>img.loading==='eager'),'initial previews load immediately');
  content.querySelectorAll('.creation-thumb')[1].click();check(content.querySelector('video'),'clip preview');
  find(content,'Gallery').click();content.querySelector('.creation-thumb').click();
  const map=content.querySelector('.edit-surface');map.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
@@ -175,6 +176,126 @@ async function exercise(){
  check(files[0]?.id==='clip'&&files[0]?.kind==='attachment','reattach a clip in ordinary chat');
  $('uploads').click=()=>{};$('add').click();find(content,'Attach files').click();
  check(!$('uploads').accept&&$('uploads').multiple,'ordinary file picker allows audio and video');
+ $('attachments').querySelector('[aria-label="Remove"]').click();
+ const catalog={
+  images:[{id:'one',name:'Canvas One',ready:true,edit:true},{id:'two',name:'Canvas Two',ready:true,edit:true},
+          {id:'draft',name:'Sketch',ready:true,edit:false},{id:'missing',name:'Offline',ready:false,edit:true}],
+  videos:[{id:'sound',name:'Cinema with synchronized sound',ready:true,seconds:[5,10,15,20],sounds:['generated','silent']},
+          {id:'motion',name:'Motion',ready:true,seconds:[5],sounds:['silent']},
+          {id:'alt',name:'Studio',ready:true,seconds:[5,10,20],sounds:['generated','silent']}],
+  normal:{image:'one',video:'sound',seconds:10,sound:'generated'},
+  unrestricted:{image:'two',video:'alt',seconds:20,sound:'silent'}
+ };
+ engine={...engine,ready:true,profiles:{active:'normal',normal:'main',unrestricted:'alternate'},media:catalog};
+ S.caps={documents:[],analysis_packages:[],ocr_languages:[]};
+ const team={mode:'on',status:'working',agents:[{role:'Reader <img>',status:'complete',tools:['reading'],usage:{input:120,output:25,requests:1}},{role:'Reviewer',status:'working',tools:0}]};
+ const originalPost=post;
+ let defaultsSaved,working=false;
+ post=async(k,data)=>{
+  if(k==='status')return engine;
+  if(k==='preferences')return {...S.preferences,...data};
+  if(k==='media'){defaultsSaved=data;return {...catalog,...data}}
+  if(working&&k==='detail')return {id:'demo',title:'Demo',leaf:data.leaf,current_id:data.leaf,leaves:[],messages:[{...original,trace:{},attachments:[]}]};
+  if(working&&k==='job')return {done:false,chat:'demo',user:'prompt',text:'',stage:'Checking',team};
+  return originalPost(k,data)
+ };
+ const change=(id,value)=>{const control=$(id);control.value=value;control.dispatchEvent(new Event('change'))};
+ updateSend();
+ check($('agentLabel').textContent==='Auto agents','automatic agents by default');
+ $('agentMode').click();content.querySelector('[data-agents="on"]').click();await wait(15);
+ check(S.preferences.agents==='on'&&$('agentLabel').textContent==='Agents on','composer agent preference');
+ within($('composerMeta'));within($('composerOptions'));
+ await settings('Tools');
+ check($('agentSetting').value==='on','shared agent setting');
+ change('agentSetting','auto');find(content,'Save defaults').click();await wait(15);
+ check(S.preferences.agents==='auto','agent defaults saved');
+ videoMode();check(!$('renderOptions').hidden&&$('renderModel').textContent.includes('Cinema')&&$('renderDuration').textContent==='10 s'&&$('renderSound').textContent==='Sound','mode video defaults');
+ within($('composerMeta'));within($('renderOptions'));
+ $('renderDuration').click();
+ check($('draftSeconds').options.length===4&&$('draftSound').value==='generated','available clip options');
+ change('draftSeconds','20');change('draftSound','silent');change('draftVideo','alt');
+ check($('draftSeconds').value==='20'&&$('draftSound').value==='silent','switching compatible engines preserves unsaved choices');
+ change('draftVideo','motion');
+ check($('draftSeconds').value==='5'&&$('draftSound').value==='silent'&&$('draftSound').disabled,'silent-only model');
+ change('draftVideo','sound');check($('draftSeconds').value==='20','restored draft clip length');$('applyRender').click();
+ const savedKey=composerKey;switchDraft('different');check($('renderOptions').hidden&&!renderDraft,'independent draft options');
+ switchDraft(savedKey);check($('renderDuration').textContent==='20 s'&&$('renderSound').textContent==='Silent','options survive chat switch');
+ draft.value='Tilt up';fit();await send();
+ let sentClip=sent.at(-1);
+ check(sentClip.videoEngine==='sound'&&sentClip.videoSeconds===20&&sentClip.videoSound==='silent'&&!('imageEngine' in sentClip),'video settings payload');
+ check(!renderDraft&&!videoShape,'cleared used clip settings');
+ await selectMedia('video',{original:{...original,trace:{...original.trace,videoEngine:'motion',videoSeconds:5,videoSound:'silent'}}});
+ check($('renderModel').textContent==='Motion'&&$('renderDuration').textContent==='5 s'&&hasImage(),'restore saved clip and image');
+ await send('prompt');check(!('videoEngine' in sent.at(-1))&&!('videoSound' in sent.at(-1))&&renderDraft.video==='motion','retry uses server snapshot');
+ imageMode();$('renderModel').click();
+ check($('draftImage').options[2].disabled&&$('draftImage').options[3].disabled,'edit restrictions and missing assets');
+ change('draftImage','two');$('applyRender').click();await send();
+ check(sent.at(-1).imageEngine==='two'&&!('videoEngine' in sent.at(-1))&&!('videoSeconds' in sent.at(-1)),'image-specific settings payload');
+ engine.profiles.active='unrestricted';videoMode();
+ check($('renderModel').textContent==='Studio'&&$('renderDuration').textContent==='20 s'&&$('renderSound').textContent==='Silent','other mode defaults');
+ $('attachments').querySelector('.media-chip button').click();
+ await settings('Media');within(content);check($('normalImage').value==='one'&&$('unrestrictedImage').value==='two','distinct image defaults');
+ if(innerWidth<=820){
+  check(!$('normalImage').offsetWidth&&$('unrestrictedImage').offsetWidth,'mobile defaults open at current mode');
+  content.querySelector('.render-tabs [data-mode="normal"]').click();
+  check($('normalImage').offsetWidth&&!$('unrestrictedImage').offsetWidth,'switch media settings without switching chat model')
+ }
+ change('normalVideo','motion');change('unrestrictedSeconds','10');change('unrestrictedSound','generated');
+ $('saveMedia').click();await wait(15);
+ check(defaultsSaved.normal.video==='motion'&&defaultsSaved.normal.seconds===5&&defaultsSaved.normal.sound==='silent'&&defaultsSaved.unrestricted.seconds===10&&defaultsSaved.unrestricted.sound==='generated','save engine-compatible defaults');
+ engine.media.unrestricted.image='missing';
+ imageMode();draft.value='A landscape';fit();
+ const beforeOffline=sent.length;await send();
+ check(sent.length===beforeOffline&&$('renderModel').textContent==='Choose model','never switch away from missing weights silently');
+ await settings('Media');$('saveMedia').click();await wait(15);
+ check(defaultsSaved.unrestricted.image==='missing','do not overwrite unavailable model selections');
+ $('renderModel').click();change('draftImage','two');$('applyRender').click();
+ check($('renderModel').textContent==='Canvas Two','explicitly choose a replacement engine');
+ $('attachments').querySelector('.media-chip button').click();
+ working=true;draft.value='Explain this';fit();const pending=send();
+ for(let n=0;n<50&&!document.querySelector('.agent-report');n++)await wait(10);
+ const live=document.querySelector('.agent-report');
+ check(live?.textContent.includes('Working')&&live.textContent.includes('120 in')&&!live.querySelector('img'),'live text-only agent report');
+ working=false;await pending;
+ check(!('videoSeconds' in sent.at(-1))&&!('imageEngine' in sent.at(-1))&&!('videoSound' in sent.at(-1))&&!('videoEngine' in sent.at(-1)),'automatic routing uses server defaults');
+ const report=addTurn({...reply,attachments:[],trace:{team:{...team,status:'complete'}}});
+ check(report.querySelector('.agent-report summary').textContent.includes('2 agents')&&report.textContent.includes('Reviewer'),'saved agent activity');
+ engine.media.images.push({id:'klein4',name:'Earlier image',ready:true,edit:true});
+ engine.media.videos.push({id:'fastwan',name:'Earlier video',ready:true,seconds:[5],sounds:['silent']});
+ const exported={id:'copy',name:'copy.pdf',mime:'application/pdf',available:true};
+ await selectMedia('video',{original:{...original,attachments:[exported,source]}});
+ check($('renderModel').textContent==='Earlier video'&&$('renderDuration').textContent==='5 s'&&$('renderSound').textContent==='Silent','legacy video settings');
+ check(files.length===1&&files[0].id===source.id,'exported document ignored on reuse');
+ await send();
+ check(sent.at(-1).videoEngine==='fastwan'&&sent.at(-1).videoSeconds===5&&sent.at(-1).videoSound==='silent','legacy video settings sent');
+ await selectMedia('picture',{original:{...saved,attachments:[source,exported]}});
+ check($('renderModel').textContent==='Earlier image'&&near(activeArea()),'legacy image selection and renderer');
+ await send();check(sent.at(-1).imageEngine==='klein4','legacy image settings sent');
+ await selectMedia('video',{original:{...original,attachments:[exported]}});
+ check(!videoShape&&!files.length,'export cannot substitute for an absent image');
+ await selectMedia('video',{original:{...original,attachments:[source,{...source,id:'other'}]}});
+ check(!videoShape&&!files.length,'cannot guess between two possible source images');
+ await selectMedia('video',{original:{...original,attachments:[exported],trace:{video:true}}});
+ check(videoShape&&!files.length,'exported bare prompt stays text-only');
+ const branch=composerKey;
+ addFile({...source,kind:'upload',id:'consumed'});
+ const sending=send();
+ switchDraft('other-branch');draft.value='Separate unsent draft';
+ await sending;
+ check(draft.value==='Separate unsent draft','a late response does not touch the new draft');
+ switchDraft(branch);
+ check(!draft.value&&!files.length&&!videoShape&&!renderDraft,'submitted draft is cleared after navigating away');
+ draft.value='First message';addFile({...source,kind:'upload',id:'used'});
+ const second=send();
+ draft.value='Edited while waiting';addFile({...source,kind:'upload',id:'later'});
+ switchDraft('other-branch');await second;switchDraft(branch);
+ check(draft.value==='Edited while waiting'&&files.length===1&&files[0].id==='later','clear consumed uploads but preserve edits before acknowledgment');
+ const beforeFailure=post;
+ post=async(k,data)=>{if(k==='send')throw Error('Rejected');return beforeFailure(k,data)};
+ const rejected=send().catch(e=>e.message);switchDraft('other-branch');
+ check(await rejected==='Rejected','synthetic rejection');
+ switchDraft(branch);post=beforeFailure;
+ check(draft.value==='Edited while waiting'&&files[0]?.id==='later','failed requests preserve inactive drafts');
  return 'PASS'
 }
 exercise().then(v=>window.result=v).catch(e=>window.result=String(e)+' '+e.stack);
@@ -217,7 +338,7 @@ class TestMediaUI(unittest.TestCase):
                     return True
                 web.load_html(page.replace('<script>',f'<script>window.testWidth={width};'),None)
                 timer=GLib.timeout_add(100,poll)
-                timeout=GLib.timeout_add_seconds(12,lambda:(loop.quit(),True)[1])
+                timeout=GLib.timeout_add_seconds(24,lambda:(loop.quit(),True)[1])
                 try:
                     loop.run()
                     self.assertEqual(result,['PASS'])
