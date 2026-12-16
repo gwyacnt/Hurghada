@@ -1,10 +1,8 @@
-"""Private desktop features. Only research() issues an external HTTP request."""
+"""Private desktop features. Only the research modules contact external websites."""
 import fcntl, base64, datetime, io, json, os, re, secrets, shutil, subprocess, tempfile, time
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs, urljoin
 from contextlib import contextmanager
 import requests
-from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 import importer
 
@@ -17,6 +15,7 @@ ARCHIVE=importer.ARCHIVE.resolve()
 PROFILES=ARCHIVE/'Claude-ready'
 MODES={
  'general':('General','Answer the current request clearly and accurately.'),
+ 'diagrams':('Diagrams','Explain visually. Unless the user requests another format, include a fenced flow block with one line of 3 to 6 short concrete stage labels joined by ->. Show the real sequence, with a plain-language explanation.'),
  'research':('Research','Compare the attached sources. Distinguish evidence and uncertainty. Cite the numbered sources and never invent URLs.'),
  'analysis':('Data analysis','Inspect the available data with the python tool, calculate results, check assumptions and explain the result.'),
  'coding':('Coding','Give runnable code with a short explanation. Test Python in the sandbox when possible. Never claim access to the host shell.'),
@@ -59,37 +58,10 @@ def transcribe(wav):
         return r.stdout.decode(errors='replace').strip()
 
 def research(query):
-    # This function gets the exact string from a dedicated user field. It is never a model tool.
+    import web_search
     q=query.strip()
     if not 1<=len(q)<=350: raise ValueError('Enter a search of 1–350 characters.')
-    s=requests.Session()
-    s.trust_env=False
-    s.headers['User-Agent']='LocalAI/1.0 (desktop research tool)'
-    results=[]
-    try:
-        r=s.get('https://html.duckduckgo.com/html/',params={'q':q},timeout=(6,12),allow_redirects=False)
-        doc=BeautifulSoup(r.content[:2000000],'html.parser')
-        for d in doc.select('.result'):
-            a=d.select_one('.result__a')
-            if not a: continue
-            url=urljoin(r.url,a.get('href',''))
-            u=urlparse(url)
-            if u.hostname and u.hostname.endswith('duckduckgo.com'): url=parse_qs(u.query).get('uddg',[''])[0]
-            if urlparse(url).scheme not in ['http','https']: continue
-            snippet=d.select_one('.result__snippet')
-            results.append({'title':a.get_text(' ',strip=True)[:220],'url':url,'text':snippet.get_text(' ',strip=True)[:580] if snippet else ''})
-            if len(results)==6: break
-    except requests.RequestException: pass
-    if not results:
-        try:
-            r=s.get('https://www.bing.com/search',params={'format':'rss','q':q},timeout=(6,12),allow_redirects=False)
-            from xml.etree.ElementTree import fromstring
-            if b'<!' in r.content.upper().replace(b'<![CDATA[',b''): raise ValueError('Unexpected XML')
-            for item in fromstring(r.content[:2000000]).findall('./channel/item')[:6]:
-                url=item.findtext('link') or ''
-                if urlparse(url).scheme in ['http','https']:
-                    results.append({'title':(item.findtext('title') or '')[:220],'url':url,'text':(item.findtext('description') or '')[:580]})
-        except Exception: pass
+    results=web_search.search(q,limit=6)
     if not results: raise ValueError('Search returned no usable results. Try a different query later.')
     return results
 

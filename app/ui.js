@@ -140,10 +140,11 @@ async function speech(m,b){
  currentAudio={id:m.id,stop};a.onended=stop;a.onerror=()=>{stop();notify('Audio playback was unavailable.')};setIcon(b,'stop');await a.play()
 }
 function docPanel(m){const bar=box('radio-row');for(let ext of ['pdf','docx','xlsx','pptx'])bar.append(button(ext.toUpperCase(),async e=>{e.currentTarget.disabled=true;const a=await post('document',{id:m.id,format:ext});content.append(dl(a));await openChat(chat.id,chat.leaf,true)},''));dialog('Save a copy',p('Export this message. Spreadsheets work best with CSV or tab-separated rows. Slide titles use Markdown headings.'),bar)}
-function showReferences(article,items){
+function showReferences(article,items,web){
+ const read=items.filter(item=>item.kind==='page').length;
  const panel=box('references');
  const offline=items.every(item=>item.kind==='offline');
- panel.append(el('div','ref-title',offline?'Reference notes · stored on this PC':'Attached search results'));
+ panel.append(el('div','ref-title',offline?'Saved offline references':read?'Sources · '+read+(read===1?' page read':' pages read'):'Search snippets'));
  const links=box('ref-links');
  for(const [index,item] of items.entries()){
   if(!/^https:\/\//i.test(item.url))continue;
@@ -156,10 +157,11 @@ function showReferences(article,items){
  }
  panel.append(links);
  const details=el('details','ref-details');
- const summary=el('summary','',offline?'Read the notes used for this answer':'Review search snippets');
+ const summary=el('summary','',offline?'Read saved notes':web?.query?'Search and excerpts':'Review excerpts');
  details.append(summary);
- for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+item.text));
- details.append(small(offline?'These notes are saved locally. No live search ran. Open the links to check for updates.':'These snippets came from your search. Open the sources to check the full text.'));
+ if(web?.query)details.append(el('p','',(web.reused?'Saved search · ':'Search · ')+(web.queries||[web.query]).join(' · ')+(web.at?' · '+new Date(web.at).toLocaleString():'')));
+ for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+(item.kind==='page'?'Page excerpt':item.kind==='offline'?'Saved note':'Search snippet')+' · '+item.text));
+ details.append(small(offline?'These notes are saved locally. No live search ran. Open the links to check for updates.':'These are saved excerpts. Open each source to see its full context and date.'));
  panel.append(details);article.append(panel)
 }
 function addTurn(m){
@@ -175,8 +177,22 @@ function addTurn(m){
  if(m.attachments?.length)showFiles(n,m.attachments);
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
  if(isUser)actions.append(action('retry','Generate another answer',()=>send(m.id)));
+ const web=m.trace?.web;
+ if(!isUser&&web){
+  const messages={
+   reviewed:'Qwen checked the draft against excerpts from multiple sites.',
+   limited:'Qwen reviewed the draft. Its page citations point to one site.',
+   snippets:'Only search snippets were available. Check the original pages.',
+   unsupported:'The retrieved pages did not establish the answer. Treat it as unverified.',
+   unreviewed:'The source check was incomplete. Verify the claims before relying on them.',
+   unavailable:'Live search returned no usable evidence. This answer is unverified.',
+   skipped:'No safe public query was identified. The request stayed local.',
+   local:'Web search paused for this attachment or desktop session.'
+  };
+  if(messages[web.status])n.append(el('div','statusline web-state',messages[web.status]+(web.status==='unavailable'&&web.query?' Search · '+(web.queries||[web.query]).join(' · '):'')))
+ }
  if(Array.isArray(m.trace?.sources)&&m.trace.sources.length){
-  if(!isUser)showReferences(n,m.trace.sources);
+  if(!isUser)showReferences(n,m.trace.sources,web);
   else actions.append(button('Attached sources',()=>{let pane=box('stack');showReferences(pane,m.trace.sources);dialog('Sources',pane)},'click','globe'));
  }else if(!isUser&&m.trace?.explanation)actions.append(button('Find sources',webPanel,'click','globe'));
  if(m.trace?.windowed){let badge=el('span','',m.trace.recall?'Recent context + older excerpts':'Recent context only');badge.title='This chat is longer than the model can read in one turn. The full imported history stays available here.';actions.append(badge)}
@@ -216,7 +232,11 @@ function updateSend(){
  $('send').disabled=!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
  $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':mode!=='general'?S.modes?.[mode]||mode:tools?'':'Tools off';
- $('footnote').textContent=picture?'Image generation pauses Qwen, then restarts it.':'Local inference  ·  Check important answers.';
+ const setting=S.preferences?.web||'off';
+ $('webLabel').textContent=({auto:'Web auto',on:'Web on',off:'Web off'})[setting];
+ $('webMode').classList.toggle('enabled',setting!=='off');
+ $('webMode').disabled=busy||picture;
+ $('footnote').textContent=picture?'Image generation pauses Qwen, then restarts it.':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
  draft.placeholder=picture?'Describe an image to create':'Message Local AI'
 }
 function addFile(a){if(files.length>=8)throw Error('Attach up to eight files at once.');if(!files.some(f=>f.id===a.id&&f.kind===a.kind))files.push(a);chips()}
@@ -257,7 +277,7 @@ async function send(retry=null,continuation=null){
  const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
  job='starting';updateSend();
  try{
-  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,sources:reuse?null:sources,picture,retry,continue:continuation});
+  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,web:S.preferences.web||'off',sources:reuse?null:sources,picture,retry,continue:continuation});
   job=resp.job;
   if(version===composerVersion){
    if(!reuse){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
@@ -313,6 +333,14 @@ function library(scoped=false){
  dialog('Files',p(fmt(S.stats.files)+' indexed files. Use + to add a file to your draft.'),q,box('line',box('stretch',pr),box('stretch',kind)),out);q.focus();find()
 }
 $('library').onclick=()=>library(!!project);
+const webInfo='Auto lets the local model turn factual questions into short public searches. On also tries less obvious requests. Queries may contain words from your message. Search providers can include DuckDuckGo, Wikipedia, Stack Exchange and Mwmbl. The app visits public result pages and checks drafts locally. Turn search off for sensitive work.';
+$('webMode').onclick=()=>{
+ const options=box('radio-row');
+ for(const [k,label] of [['off','Off'],['auto','Auto'],['on','On']]){
+  options.append(button(label,async()=>{await setPrefs({web:k});close();draft.focus()},S.preferences.web===k?'selected':''))
+ }
+ dialog('Web search',options,p(webInfo),small('Applies across chats. Files, memory and transcripts stay out of query planning. Automatic search pauses for attachments and desktop control. Local tools are disabled for researched replies.'),button('Enter a search manually',webPanel,'row','globe'))
+};
 function webPanel(){
  let q=input('','Enter a public search query'),out=box('stack');
  let run=button('Search',async()=>{
@@ -330,7 +358,7 @@ function webPanel(){
   }finally{run.disabled=false}
  },'primary');
  q.maxLength=350;q.onkeydown=e=>{if(e.key==='Enter')run.click()};
- dialog('Research the web',p('Search sends only the query below to DuckDuckGo, with Bing as a fallback. Chats, memory and files stay on this computer. Keep private details out of the query.'),box('line',q,run),out);q.focus()
+ dialog('Research the web',p('This manual search sends the exact query below to public providers, even when automatic search is off. Keep private details out of the query.'),box('line',q,run),out);q.focus()
 }
 async function historyPanel(all=false){
  let s=(await post('state')).stats;S.stats=s;
@@ -358,7 +386,7 @@ function toolPanel(){
  const modes=box('radio-row');
  for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>{chooseMode(k);close()},mode===k?'selected':''));
  let enabled=input();enabled.type='checkbox';enabled.checked=tools;enabled.onchange=()=>{tools=enabled.checked;updateSend()};
- dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small('Qwen can use the clock, search the local file index, analyze data in an offline Python sandbox and create documents. The model cannot browse the web on its own.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button('Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
+ dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small('Qwen can use the clock, search the local file index, analyze data in an offline Python sandbox and create documents. Use the globe beside Tools to choose when to search online.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button('Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
 }
 $('tools').onclick=toolPanel;
 async function refresh(){
@@ -444,7 +472,7 @@ async function settings(tab='Model'){
   nodes=[el('h3','','Android companion'),p(phone.disabled?'Phone access is disabled. Create a fresh pairing key to enable it.':phone.message),box('line',...(!phone.ready?[connect]:[]),...(phone.paired&&!phone.disabled?[exportKey,power]:[])),p('Copy the pairing file privately to your Android device, import it in the companion and remove the transfer copy. Anyone with this file and access to your tailnet can open your chats.'),p('Wake on your home Wi-Fi uses the PC’s network card. Away from home, configure an always-on relay on the same LAN. Automatic power-off requires verified wake evidence, no local user session, and 20 minutes without activity.'),small(phone.guard?'Guard files installed. Verified phone wakes can arm the timer on subsequent boots.':'Guarded shutdown is off. Setup requires local administrator authentication.'),box('line',rotate,...(phone.paired&&!phone.disabled?[revoke]:[])),small('Paired devices have access to chat history, memory and files. No public internet listener is created.')];
  }
  if(tab==='Privacy'){
-  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p('Search and analysis use local copies and read-only references. Python runs in an isolated environment with selected inputs. Keep the original archive and Open WebUI files in place.'),el('h3','','When data leaves this computer'),p('Web research sends only the query you enter to DuckDuckGo, with Bing as a fallback. Opening a web link asks for confirmation. Neither sends your chat history automatically.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
+  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p('Search and analysis use local copies and read-only references. Python runs in an isolated environment with selected inputs. Keep the original archive and Open WebUI files in place.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
  }
  if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
 }
@@ -480,10 +508,23 @@ $('mic').onclick=async()=>{
  }catch(e){if(stream)stream.getTracks().forEach(t=>t.stop());notify('Microphone unavailable. Check your desktop audio input and permission.')}finally{voicePending=false;if(!recorder)updateSend()}
 };
 document.addEventListener('keydown',e=>{if(modal.open)return;if(e.key==='Escape'){hideNav();if(recorder)recorder()}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}});
+async function loadDesktopFonts(){
+ if(!S.desktop||!window.FontFace||!document.fonts)return;
+ async function load(name,weight,italic=false){
+  try{
+   const face=new FontFace('OpenAI Sans','url("/fonts/OpenAISans-'+name+(italic?'Italic':'')+'.woff2") format("woff2")',{weight:String(weight),style:italic?'italic':'normal'});
+   document.fonts.add(await face.load());return true
+  }catch{return false}
+ }
+ if(!await load('Regular',400))return;
+ const pending=[load('Regular',400,true)];
+ for(const [name,weight] of [['Light',300],['Medium',500],['Semibold',600],['Bold',700]])pending.push(load(name,weight),load(name,weight,true));
+ await Promise.all(pending)
+}
 async function boot(){
  let proof=location.hash.slice(1);history.replaceState(null,'','/');
  if(proof)await post('login',{proof});
- await state();await fresh(false);await sidebar();await refresh();
+ await state();const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
  document.body.dataset.ready='true';
  if(S.active){let j=await post('job',{id:S.active});await openChat(j.chat,j.user);follow(j.id)}
  setInterval(refresh,8000);setInterval(desktopStatus,60000)

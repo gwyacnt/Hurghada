@@ -1,0 +1,156 @@
+"""Reproduce the full HTTPS reader with synthetic DNS, TLS sockets and HTTP replies."""
+from contextlib import ExitStack
+import io
+import socket
+import ssl
+import threading
+import unittest
+from unittest.mock import MagicMock, patch
+
+import web_pages as pages
+
+
+URL = 'https://docs.example.org/guide'
+BODY = 'This is a public documentation paragraph with enough information to read.'
+
+
+def answer(data=BODY, mime='text/plain', status=200, headers=''):
+    return (f'HTTP/1.1 {status} Test\r\nContent-Type: {mime}\r\n{headers}\r\n{data}').encode()
+
+
+def dns(ip='93.184.216.34'):
+    family = socket.AF_INET6 if ':' in ip else socket.AF_INET
+    return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (ip, 443))]
+
+
+class Pages(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.resolve = stack.enter_context(patch.object(socket, 'getaddrinfo', return_value=dns()))
+        self.raw = stack.enter_context(patch.object(socket, 'socket'))
+        self.connect = self.raw.return_value.__enter__.return_value.connect
+        self.responses = [answer()]
+        self.tls = MagicMock()
+        self.tls.__enter__.return_value = self.tls
+        self.tls.makefile.side_effect = lambda *a: io.BytesIO(self.responses.pop(0))
+        self.wrap = stack.enter_context(patch.object(ssl.SSLContext, 'wrap_socket',
+                                                     autospec=True, return_value=self.tls))
+
+    def test_pinned_verified_no_user_context(self):
+        url = URL + '?topic=batteries#section'
+        with patch.dict('os.environ', {'HTTPS_PROXY': 'https://invalid.invalid/'}):
+            page = pages.fetch_page(url, 'NEVER-SEND-THIS-QUERY')
+        self.assertEqual(page, {'title': 'docs.example.org', 'url': url, 'kind': 'page', 'text': BODY})
+        self.resolve.assert_called_once()
+        self.connect.assert_called_once_with(('93.184.216.34', 443))
+        context = self.wrap.call_args.args[0]
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(self.wrap.call_args.kwargs['server_hostname'], 'docs.example.org')
+        request = self.tls.sendall.call_args.args[0]
+        self.assertTrue(request.startswith(b'GET /guide?topic=batteries HTTP/1.1\r\nHost: docs.example.org\r\n'))
+        for secret in (b'NEVER-SEND', b'Cookie:', b'Authorization:', b'Referer:', b'section', b'Proxy-'):
+            self.assertNotIn(secret, request)
+
+    def test_invalid_destinations_never_resolved(self):
+        for url in ('file:///tmp/test', 'http://example.org/', 'https://user:pw@example.org/',
+                    'https://127.0.0.1/', 'https://[::1]/', 'https://example.org:9000/',
+                    'https://printer.local/', 'https://example.org/?token=fake', URL + '\nheader'):
+            self.assertIsNone(pages.fetch_page(url))
+        self.resolve.assert_not_called()
+        self.raw.assert_not_called()
+
+    def test_reject_all_if_any_dns_answer_is_not_public(self):
+        for ip in ('127.0.0.1', '192.168.3.2', '169.254.169.254', '100.70.10.8', '0.0.0.0',
+                   '224.0.0.1', '10.0.0.2', '::', '::1', 'fd12::2', 'fe80::44',
+                   '::ffff:127.0.0.1', '64:ff9b::a00:1', '2002:7f00:1::1'):
+            with self.subTest(ip=ip):
+                self.resolve.return_value = dns() + dns(ip)
+                self.assertIsNone(pages.fetch_page(URL))
+        self.raw.assert_not_called()
+
+    def test_redirect_rechecks_same_host_and_never_resolves_twice_per_hop(self):
+        self.responses = [answer('', status=302, headers='Location: /new\r\n')]
+        self.resolve.side_effect = [dns(), dns('127.0.0.1')]
+        self.assertIsNone(pages.fetch_page(URL))
+        self.assertEqual(self.resolve.call_count, 2)
+        self.connect.assert_called_once_with(('93.184.216.34', 443))
+
+    def test_redirect_rejects_bad_authority(self):
+        for location in ('//127.0.0.1/h', 'https://a:b@example.org/', 'http://example.com/',
+                         'https://localhost/', 'https://example.org:9090/', 'file:///tmp/file'):
+            self.responses = [answer('', status=301, headers=f'Location: {location}\r\n')]
+            self.assertIsNone(pages.fetch_page(URL))
+        self.assertEqual(self.connect.call_count, 6)
+
+    def test_redirect_pins_new_address_without_cookies(self):
+        dest = 'https://manual.example.com/download'
+        self.resolve.side_effect = [dns(), dns('2606:4700:4700::1111')]
+        self.responses = [answer('', status=307, headers=f'Location: {dest}\r\nSet-Cookie: id=private\r\n'),
+                          answer()]
+        self.assertEqual(pages.fetch_page(URL)['url'], dest)
+        self.connect.assert_called_with(('2606:4700:4700::1111', 443))
+        self.assertEqual(self.wrap.call_args.kwargs['server_hostname'], 'manual.example.com')
+        request = self.tls.sendall.call_args.args[0]
+        self.assertNotIn(b'private', request)
+        self.assertIn(b'Host: manual.example.com', request)
+
+    def test_redirect_cap_and_no_tls_fallback(self):
+        self.responses = [answer('', status=308, headers=f'Location: /hop{i}\r\n') for i in range(5)]
+        self.assertIsNone(pages.fetch_page(URL))
+        self.assertEqual(self.connect.call_count, 4)
+        self.wrap.side_effect = ssl.SSLCertVerificationError('unknown issuer')
+        self.assertIsNone(pages.fetch_page(URL))
+        self.assertEqual(self.tls.sendall.call_count, 4)
+
+    def test_bounded_content_and_status(self):
+        with patch.object(pages, '_LIMIT', 100):
+            for response in (answer(status=403), answer(mime='application/pdf'),
+                             answer(headers='Content-Encoding: gzip\r\n'),
+                             answer(headers='Content-Length: 101\r\n'),
+                             answer(headers='Content-Length: 90\r\n'),
+                             answer(headers='Content-Length: -1\r\n'),
+                             answer('x' * 101), answer(''), b'not HTTP'):
+                self.responses = [response]
+                self.assertIsNone(pages.fetch_page(URL))
+
+    def test_query_ranking_visible_text_and_fragment(self):
+        html = ('<html><title>Quick &amp; easy</title><body>'
+                '<nav>Never return this public navigation text.</nav><main>'
+                '<script>Never execute this</script><p>' + BODY + '</p>'
+                '<p hidden>Never return this rotor control paragraph.</p>'
+                '<p>The rotor controller determines machine reliability and efficiency.</p>'
+                '<dl><dt id="seal">Seal</dt><dd>Replace seals according to the maintenance calendar.</dd>'
+                '</dl></main></body></html>')
+        self.responses = [answer(html, 'text/html; charset=UTF-8')] * 2
+        result = pages.fetch_page(URL, 'rotor controller')
+        self.assertEqual(result['title'], 'Quick & easy')
+        self.assertTrue(result['text'].startswith('The rotor controller'))
+        self.assertNotIn('Never', result['text'])
+        self.assertNotIn('<p', result['text'])
+        section = pages.fetch_page(URL + '#seal', 'rotor controller')
+        self.assertEqual(section['text'], 'Replace seals according to the maintenance calendar.')
+
+    def test_version_note_inside_manual(self):
+        html='<dl><dt id="func">Function</dt><dd><p>'+BODY+'</p><p>Added in version 2.4.</p></dd></dl>'
+        snapshot=pages._extract(URL+'#func','text/html',html,'function version')
+        self.assertIn('Added in version 2.4.',snapshot['text'])
+
+    def test_dns_deadline_and_slots(self):
+        gate = threading.Event()
+        self.resolve.side_effect = lambda *a, **k: gate.wait(2) and dns()
+        slots = threading.BoundedSemaphore(1)
+        with patch.object(pages, '_SLOTS', slots):
+            try:
+                self.assertIsNone(pages.fetch_page(URL, timeout=.04))
+                self.assertIsNone(pages.fetch_page(URL))
+            finally:
+                gate.set()
+                self.assertTrue(slots.acquire(timeout=1))
+                slots.release()
+        self.connect.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

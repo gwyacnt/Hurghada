@@ -2,7 +2,7 @@
 import contextlib,json,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
-import answering,chat,features as f,server,importer,technical_refs
+import answering,chat,features as f,server,importer
 from test_workspace import Stream,line
 
 class AnswerTests(unittest.TestCase):
@@ -36,19 +36,19 @@ class AnswerTests(unittest.TestCase):
             self.assertEqual(body['max_tokens'],240 if limit==240 else 8192)
             self.assertEqual(body['reasoning_budget_tokens'],180 if limit==240 else 512)
             self.assertIn('flow',body['messages'][0]['content'])
-            self.assertIn('venv',body['messages'][-1]['content'])
-            self.assertTrue(job['sources'])
+            self.assertIn('virtual environment',body['messages'][-1]['content'])
+            self.assertFalse(job['sources'])
         self.search.assert_not_called()
         self.assertTrue(answering.explanation('Can you explain why only my server needs an adapter?','general'))
         self.assertFalse(answering.explanation('Can you explain it? Return only JSON.','general'))
         self.assertFalse(answering.explanation('Explain this patch','coding'))
     def test_clickable_after_reopen(self):
-        j,_=self.send({'retry':self.mid},'Example [1]. Also [5].\n\n```flow\nProject -> Environment -> Installer\n```')
+        j,_=self.send({'text':'Explain a sequence','sources':[{'url':'https://example.com/doc','kind':'page','text':'Read the manual.'}]},'Example [1]. Also [5].\n\n```flow\nProject -> Environment -> Installer\n```')
         with contextlib.closing(chat.connect()) as other:
             info=server.api(other,'detail',{'id':'a'})
         last=info['messages'][-1]
         self.assertEqual(last['id'],j['reply'])
-        self.assertEqual(last['trace']['sources'][0]['kind'],'offline')
+        self.assertEqual(last['trace']['sources'][0]['kind'],'search')
         self.assertEqual(last['html'].count('class="citation"'),1)
         self.assertIn('class="local-flowchart"',last['html'])
         self.assertNotIn('<script>',server.render_answer('```flow\nA -> <script>alert(1)</script>\n```'))
@@ -65,7 +65,7 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(j3['trace']['sources'],j['trace']['sources'])
         self.assertNotIn('ignore draft',str(body2))
     def test_continue_is_branch_and_tool_free(self):
-        refs=technical_refs.select_sources('Python virtual environment')
+        refs=[{'title':'Guide','url':'https://example.org/doc','text':'Example.','kind':'page'}]
         with self.c:
             old=importer.append(self.c,'a','assistant','The environment contains a separate')
             self.c.execute("insert into traces values(?,?)",(old,json.dumps({'truncated':True,'sources':refs})))
@@ -90,7 +90,7 @@ class AnswerTests(unittest.TestCase):
         self.assertTrue(answering.risk_notice('A change to /etc/sudoers.d/config'))
         self.assertFalse(answering.risk_notice('sudo apt install package'))
     def test_address_normalization(self):
-        refs=technical_refs.select_sources('Wake on LAN')
+        refs=[]
         original=[{'role':'user','content':'Ethernet 02-AA-00-CC-04-FF'}]
         address='02:AA:00:CC:04:FF'
         for form in ['02:AA-00-CC-04-FF','02-AA-00-CC-04-FF']:
@@ -101,7 +101,6 @@ class AnswerTests(unittest.TestCase):
         reply,notice=answering.check_addresses(original,unknown,refs)
         self.assertEqual(reply,unknown)
         self.assertIn('absent',notice)
-        self.assertEqual(answering.check_addresses(original,unknown,[]),(unknown,''))
         self.assertEqual(answering.check_addresses(original,'Windows shows 02-AA-00-CC-04-FF',refs),('Windows shows 02-AA-00-CC-04-FF',''))
     def test_address_check_on_sqlite_rows(self):
         with self.c:

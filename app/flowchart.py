@@ -32,8 +32,11 @@ def _labels(text):
         if len(lines) < 3 or not _FENCE.fullmatch(lines[0]) or lines[-1] != '```':
             return None
         lines = lines[1:-1]
-    if len(lines) == 1:
-        labels = _BREAK.split(lines[0])
+    # A model may wrap a long chain immediately before or after a connector.
+    # Require an arrow at every line boundary to avoid joining unrelated text.
+    if all(left.endswith(('->', '→')) or right.startswith(('->', '→'))
+           for left, right in zip(lines, lines[1:])):
+        labels = _BREAK.split(' '.join(lines))
     else:
         labels = [lines[0]]
         pos = 1
@@ -96,7 +99,8 @@ def _wrap(label):
 def render_flowchart(text: str) -> str | None:
     """Render 2–10 steps, each at most 96 characters and five wrapped rows.
 
-    Inline chains use -> or →. Vertical chains put ↓, v, ▼, ⇩, -> or → on
+    Inline chains use -> or → and can wrap next to an arrow.
+    Vertical chains put ↓, v, ▼, ⇩, -> or → on
     their own lines. An optional | or │ can precede a vertical connector.
     An optional fenced block may be untagged or use flow, flowchart, text,
     plain or plaintext. The output has no links, references, IDs or scripts.

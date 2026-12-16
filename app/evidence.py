@@ -99,8 +99,8 @@ def normalize_sources(value):
         url = row['url']
         result.append({'title': _clean(row.get('title') or urlsplit(url).hostname, 180)
                        or urlsplit(url).hostname[:180],
-                       'url': url, 'text': _clean(row.get('text'), 550),
-                       'kind': 'offline' if row.get('kind') == 'offline' else 'search'})
+                       'url': url, 'text': _clean(row.get('text'), 1600 if row.get('kind')=='page' else 550),
+                       'kind': row.get('kind') if row.get('kind') in ('page','offline') else 'search'})
     return result
 
 
@@ -117,7 +117,7 @@ def prompt_sources(sources):
     for i, row in enumerate(rows, 1):
         host = urlsplit(row['url']).hostname
         site = f' · {host}' if len(host) <= 64 else ''
-        label = 'offline' if row['kind'] == 'offline' else 'search'
+        label = row['kind']
         title = _clean(row['title'], 155)
         header = f"[{i}] {label}{site} · {title}\n"
         lines.append(header + row['text'][:per_source - len(header)])

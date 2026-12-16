@@ -3,6 +3,7 @@
 import contextlib, hashlib, hmac, http.cookies, http.server, json, mimetypes, os, re, secrets, shutil, socket, sqlite3, subprocess, tempfile, time
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
+import stat
 import chat, features as f, importer, localtools, control, mobile as phone, threading
 from markdown_it import MarkdownIt
 import flowchart, evidence, answering
@@ -13,6 +14,24 @@ ORIGIN='http://'+HOST
 SIGNING_KEY=(f.DATA/'web.key').read_bytes().strip()
 SESSION=secrets.token_urlsafe(40)
 MAX_FILE=128*1024**2
+_FONT_NAMES={f'OpenAISans-{weight}{style}.woff2'
+             for weight in ('Light','Regular','Medium','Semibold','Bold') for style in ('','Italic')}
+
+def _desktop_font(name):
+    if name not in _FONT_NAMES:return None
+    try:
+        directory=os.open(f.DATA/'fonts',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd,'rb') as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 48<=info.st_size<=262144:return None
+            data=stream.read(info.st_size)
+            return data if data.startswith(b'wOF2') and len(data)==info.st_size else None
+    except OSError:return None
+
 MD=MarkdownIt('commonmark',{'html':False,'breaks':True,'maxNesting':30}).enable(['table','strikethrough']).disable('image')
 _code_fence=MD.renderer.rules['fence']
 def _diagram_or_code(tokens,idx,options,env):
@@ -58,6 +77,7 @@ def choice(c,d):
             if k=='memory':v=str(v)[:4000]
             elif k=='mode' and v in f.MODES:pass
             elif k=='tools':v=bool(v)
+            elif k=='web' and v in ('auto','on','off'):pass
             elif k=='theme' and v in ['light','dark']:pass
             elif k=='effort' and v in ['off','low','high']:pass
             elif k=='voice' and v in ['en','nl','ar','de','fr','es','it','pt']:pass
@@ -198,7 +218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Cache-Control','no-store')
-        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
         self.send_header('Permissions-Policy','camera=(),geolocation=(),microphone=(self)')
         self.send_header('Content-Length',str(data.stat().st_size if isinstance(data,Path) else len(data)))
         for k,v in (headers or {}).items():self.send_header(k,v)
@@ -225,6 +245,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             p=f.ROOT/('index.html' if url.path=='/' else url.path[1:])
             return self.send(p,mimetypes.guess_type(p)[0]+'; charset=utf-8')
         if not self.authenticated():return self.denied()
+        if self.path.startswith('/fonts/'):
+            data=None if self.mobile else _desktop_font(self.path[len('/fonts/'):])
+            return self.send(data,'font/woff2') if data else self.send({},code=404)
         if url.path=='/pairing.json' and not self.mobile and (phone.PATH/'pairing.json').exists() and not (phone.PATH/'disabled').exists():
             return self.send(phone.PATH/'pairing.json','application/octet-stream',headers={'Content-Disposition':'attachment; filename="local-ai-pairing.json"'})
         if url.path!='/file':return self.send({},code=404)

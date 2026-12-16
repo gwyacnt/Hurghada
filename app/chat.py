@@ -3,7 +3,7 @@ import contextlib, datetime, json, mimetypes, re, secrets, sqlite3, threading, t
 from pathlib import Path
 import importer, localtools, control
 import features as f
-import answering, evidence, technical_refs
+import answering, evidence, online_research
 
 DB=importer.DB
 lock=threading.Lock()
@@ -28,7 +28,7 @@ def init():
 def uid(): return str(uuid.uuid4())
 
 def preferences(c):
-    return {'memory':'','voice':'en','tools':True,'mode':'general','effort':'low',**{r[0]:json.loads(r[1]) for r in c.execute('SELECT * FROM preferences')}}
+    return {'memory':'','voice':'en','web':'off','tools':True,'mode':'general','effort':'low',**{r[0]:json.loads(r[1]) for r in c.execute('SELECT * FROM preferences')}}
 
 def add_file(c,cid,mid,p,name=None,mime=None):
     aid=uid()
@@ -121,20 +121,22 @@ def build_context(c,cid,mid,d,job):
     prompt=history[-1]['content']
     explain=answering.explanation(prompt,mode)
     authorized=d.get('_desktop') and control.state(cid)['mode']!='off'
-    sources=evidence.normalize_sources(d.get('sources'))
+    sources=evidence.normalize_sources(job.get('sources') or d.get('sources'))
     legacy=d.get('sources') if isinstance(d.get('sources'),str) and not sources else ''
-    # Borrow only a user's previous question from this branch for contextual follow-ups.
-    if not sources and not legacy and not authorized and mode in ('general','research','study') and not d.get('_resume') and not answering.exact_format(prompt):
-        previous=next((m['content'] for m in reversed(history[:-1]) if m['role']=='user'),'')
-        sources=evidence.normalize_sources(technical_refs.select_sources(prompt,previous))
-        if len(prompt)<240 and len(history)>1 and re.search(r'(?i)\b(?:source[s]?|reference[s]?|citation[s]?|documentation|links?)\b',prompt):
+    if not sources and not legacy and not authorized and len(history)>1 and not job.get('web') and not d.get('_resume'):
+        if len(prompt)<180 and re.search(r'(?i)\b(?:those|these|previous|your|the same) (?:sources?|references?|citations?|links?)\b',prompt):
             prior=c.execute("SELECT data FROM traces WHERE mid=?",(history[-2]['id'],)).fetchone()
-            if prior:sources=evidence.normalize_sources(json.loads(prior[0]).get('sources')) or sources
+            if prior:sources=evidence.normalize_sources(json.loads(prior[0]).get('sources'))
+    if authorized:
+        # Keep text generated from external evidence away from later privileged turns.
+        untrusted={r[0] for r in c.execute("SELECT m.id FROM messages m JOIN traces t ON t.mid=m.id WHERE m.chat_id=? AND m.role='assistant' AND json_array_length(t.data,'$.sources')>0",(cid,))}
+        history=[m for m in history if m['id'] not in untrusted]
     job['sources']=sources
     job['explanation']=explain
     instructions=answering.guidance(explain,bool(sources))
     if instructions:system+='\n'+instructions
-    if sources:prompt+='\n\nReference notes for this request:\n'+evidence.prompt_sources(sources)
+    if job.get('web',{}).get('status')=='unavailable' and not sources:system+='\nLive verification is unavailable for this turn. Clearly label unverified information. Do not invent URLs, citations or a successful search. If current information is necessary, say that you cannot verify it.'
+    if sources:prompt+='\n\nSource excerpts for this request:\n'+evidence.prompt_sources(sources)
     elif legacy:prompt+='\n\nUnverified excerpts, for reference only:\n'+legacy[:5200]
     files={}
     images=[]
@@ -189,8 +191,7 @@ def build_context(c,cid,mid,d,job):
             else:prior.insert(0,{'role':'user','content':memo})
     if prior and prior[0]['role']=='assistant':prior.insert(0,{'role':'user','content':'Resume the following earlier discussion.'})
     body={'model':config['model'],'messages':[{'role':'system','content':system}]+prior+[user],'temperature':0.35,'max_tokens':min(3072,max(64,int(d.get('max_tokens',2048)))),'stream':True,**config.get('extra_body',{})}
-    if explain and sources and all(row['kind']=='offline' for row in sources):
-        # Prefer consistent wording for explanations anchored in local documentation.
+    if sources:
         body['temperature']=0
     if config['model'].startswith('qwen4-'):
         effort=pref.get('effort','low')
@@ -201,13 +202,13 @@ def build_context(c,cid,mid,d,job):
             # Strata counts hidden reasoning toward the completion limit and fits
             # max_tokens to the remaining context without trimming the prompt.
             body['max_tokens']=min(8192,max(64,int(d.get('max_tokens',8192))))
-            thinking=4096 if effort=='high' else (512 if explain else 3072)
+            thinking=4096 if effort=='high' else (512 if explain or sources else 3072)
             body['reasoning_budget_tokens']=min(thinking,body['max_tokens']*3//4)
             job['thinkingLimit']=body['reasoning_budget_tokens']
         else:
             body['max_tokens']=min(4096,max(64,int(d.get('max_tokens',4096))))
         job['effort']=effort
-    if config.get('tools') and d.get('tools',pref['tools']):
+    if config.get('tools') and d.get('tools',pref['tools']) and not (sources or legacy or job.get('web',{}).get('query')):
         body['tools']=list(f.TOOLS.values())
         if d.get('_desktop') and not d.get('sources'):
             body['tools']+=control.describe(control.state(cid)['mode'])
@@ -241,6 +242,22 @@ def reference_checks(messages,answer):
         if len(flagged)>=3:break
     return flagged
 
+def prepare_web(c,cid,mid,d,job):
+    pref=preferences(c)
+    # Fail closed for old clients and scripts. Neither changing a shared preference
+    # nor opening an imported question can silently enable a lookup on another device.
+    selected=d.get('web','off')
+    if selected not in ('auto','on') or pref['web'] not in ('auto','on'):return
+    setting='on' if selected==pref['web']=='on' else 'auto'
+    if d.get('retry') or d.get('_resume') or d.get('picture') or d.get('sources'):return
+    if control.state(cid)['mode']!='off' or d.get('files') or c.execute('SELECT 1 FROM attachments WHERE message_id=?',(mid,)).fetchone():
+        if setting=='on':job['web']={'status':'local'}
+        return
+    row=getrow(c,'SELECT content,parent_id FROM messages WHERE id=? AND chat_id=?',(mid,cid))
+    previous=c.execute('SELECT data FROM traces WHERE mid=?',(row['parent_id'],)).fetchone()
+    public_query=(json.loads(previous[0]).get('web') or {}).get('query','') if previous else ''
+    online_research.research(row['content'],setting,d.get('mode',pref['mode']),job,public_query)
+
 def run(job,d):
     started=time.monotonic()
     def notify(s):job.update(stage=s)
@@ -253,6 +270,10 @@ def run(job,d):
                 answer='Created a local image with SD-Turbo.'
                 job['tools'].append('Image generation')
             else:
+                if d.get('_previousWeb') and d.get('sources'):
+                    job['web']={k:v for k,v in d['_previousWeb'].items() if k in ('query','queries','at','sites','pages')}
+                    job['web'].update(status='unreviewed' if job['web'].get('pages') else 'snippets',reused=True)
+                prepare_web(c,cid,mid,d,job)
                 notify('Reading context')
                 body,files,pid=build_context(c,cid,mid,d,job)
                 initial_messages=body['messages'][:]
@@ -288,10 +309,16 @@ def run(job,d):
                     raise ValueError('Qwen returned an empty answer. Try a shorter prompt.')
                 if d.get('_resume'):
                     answer=answering.join_continuation(d['_resume'],answer)
+                if job.get('web',{}).get('query'):
+                    checked=online_research.review(d['text'],answer,job)
+                    if d.get('_resume') and not checked.startswith(d['_resume']):
+                        job['web'].update(status='unreviewed',revised=False)
+                    else:answer=checked
             if job.get('cancel'):raise InterruptedError()
             trace={'effort':job.get('effort'),'usage':job.get('usage'),'windowed':job.get('windowed',False),'recall':job.get('recall',False),'truncated':job.get('truncated',False),'seconds':round(time.monotonic()-started,2),'first':job.get('first'),'tools':job['tools'],'model':'SD-Turbo' if d.get('picture') else f.config()['name']}
             if not d.get('picture'):
-                if job.get('sources') and (':' in answer or '-' in answer):
+                if job.get('web'):trace['web']=job['web']
+                if ':' in answer or '-' in answer:
                     # Compare against original user messages, without reference notes or file excerpts.
                     history_for_check=importer.history(c,cid,mid)
                     answer,address_notice=answering.check_addresses(history_for_check,answer,job['sources'])
@@ -323,6 +350,7 @@ def begin(c,d):
         # Always resolve the previous answer from the database, never from a client-supplied prefix.
         d.pop('_resume',None)
         d.pop('_priorUsage',None)
+        d.pop('_previousWeb',None)
         if d.get('continue'):
             prior=getrow(c,"SELECT m.content,m.parent_id,t.data FROM messages m JOIN traces t ON t.mid=m.id WHERE m.id=? AND m.chat_id=? AND m.role='assistant' AND m.source='local'",(d['continue'],d.get('id')))
             tr=json.loads(prior['data'])
@@ -331,7 +359,7 @@ def begin(c,d):
             d.update(_resume=prior['content'],retry=prior['parent_id'],tools=False,picture=False,
                      _desktop=False,_priorUsage=tr.get('usage'))
         elif not d.get('retry') and d.get('sources'):
-            # Only server-selected reference notes carry the offline attribution.
+            # Client data can never assert that the server read a page.
             client_sources=evidence.normalize_sources(d['sources'])
             if not client_sources:raise ValueError('No valid public HTTPS sources. Search again or remove the attached results.')
             d['sources']=[dict(x,kind='search') for x in client_sources]
@@ -340,9 +368,17 @@ def begin(c,d):
             original=json.loads(saved[0]) if saved else {}
             d['sources']=original.get('sources','')
             d['picture']=bool(original.get('picture'))
+            if not d['sources'] and not d.get('_resume'):
+                # Reuse an existing public snapshot, without rerunning the search.
+                cached=c.execute("SELECT t.data FROM messages m JOIN traces t ON t.mid=m.id WHERE m.parent_id=? AND m.chat_id=? AND m.role='assistant' AND json_array_length(t.data,'$.sources')>0 ORDER BY m.created DESC LIMIT 1",(d['retry'],d.get('id'))).fetchone()
+                if cached:
+                    snapshot=json.loads(cached[0])
+                    d['sources']=evidence.normalize_sources(snapshot.get('sources'))
+                    d['_previousWeb']=snapshot.get('web')
             if d.get('_resume'):
                 d['picture']=False
                 d['sources']=tr.get('sources') or d['sources']
+                d['_previousWeb']=tr.get('web')
         if not d.get('picture') and not f.online():raise ValueError('The engine is still starting. Your draft is unchanged.')
         cid=d.get('id')
         body=d.get('text','').strip()
@@ -381,7 +417,7 @@ def run_workflow(title,prompt):
         time.sleep(2)
     else: raise RuntimeError('The model was not ready in time.')
     with contextlib.closing(connect()) as c:
-        ticket=begin(c,{'text':prompt,'mode':'general','tools':False})
+        ticket=begin(c,{'text':prompt,'mode':'general','tools':False,'web':'off'})
         with c:c.execute('UPDATE chats SET title=? WHERE id=?',((title+' · '+str(datetime.date.today()))[:180],ticket['chat']))
     job=jobs[ticket['job']]
     while not job['done']:time.sleep(1)

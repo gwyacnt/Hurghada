@@ -36,6 +36,16 @@ class FlowchartTests(unittest.TestCase):
                     value = f'```{tag}\nStart\n{arrow}\nCheck\n{arrow}\nFinish\n```'
                     self.assertEqual(render_flowchart(value), expected)
 
+    def test_wrapped_chains_require_connectors_at_each_line_break(self):
+        expected = render_flowchart('Sun → Panel → Inverter → Outlet')
+        for value in ('Sun ->\nPanel ->\nInverter ->\nOutlet',
+                      'Sun\n→ Panel\n→ Inverter\n→ Outlet',
+                      'Sun -> Panel\n→ Inverter ->\nOutlet'):
+            self.assertEqual(render_flowchart(value), expected)
+        for bad in ('Sun -> Panel\nInverter -> Outlet', 'Sun ->\n-> Panel',
+                    'Sun -> Panel\nOptional note\n→ Outlet'):
+            self.assertIsNone(render_flowchart(bad))
+
     def test_quotes_and_ampersands_stay_text(self):
         root = self.svg('A & B → Say "yes" → It\'s ready')
         self.assertEqual(root.get('aria-label'), '1. A & B → 2. Say "yes" → 3. It\'s ready')
