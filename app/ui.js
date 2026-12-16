@@ -39,7 +39,7 @@ const mediaShapes=[['landscape','Landscape'],['portrait','Portrait'],['square','
 const shapeOf=trace=>mediaShapes.find(([key])=>key===trace?.videoShape)?.[0]||'landscape';
 let videoShape='',pictureShape='',mediaJob='',stoppingJob=false;
 let editSelection=null;
-let renderDraft=null;
+let renderDraft=null,mediaReview=null;
 const jobType=info=>info?.video?'video':info?.picture?'image':'';
 const imageShape=()=>pictureShape&&pictureShape!=='auto'?pictureShape:hasImage()?'auto':'square';
 const mediaReady=()=>!!mediaJob||!!videoShape&&hasRenderer('video')||picture&&hasRenderer('picture',hasImage());
@@ -285,6 +285,14 @@ function addTurn(m){
  }
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
  if(m.attachments?.length)showFiles(n,m.attachments,m);
+ if(m.role==='assistant'&&typeof m.trace?.renderPrompt==='string'&&m.trace.renderPrompt.trim()){
+  const prompt=m.trace.renderPrompt,details=el('details','ref-details render-prompt');
+  const sent=el('p','',prompt);sent.dir='auto';
+  const label=m.trace.promptMode==='review'?'Reviewed':promptLabel(m.trace.promptMode);
+  details.append(el('summary','',label+' prompt used'),sent,
+   button('Copy prompt',()=>copyText(prompt),'','copy'));
+  n.append(details)
+ }
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
  if(isUser){
   if(m.trace?.video||m.trace?.picture)actions.append(button('Edit prompt',()=>selectMedia(m.trace.video?'video':'picture',{original:m}),'','write'));
@@ -356,7 +364,10 @@ function updateSend(){
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');
  $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?'Create video':picture?'Create image':'Send message';
  $('send').setAttribute('aria-label',$('send').title);
- $('hint').textContent=stoppingJob?'Stopping…':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape||picture?'':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
+ const waiting=mediaReview&&!mediaReview.accepted&&!stoppingJob;
+ $('returnToReview').hidden=!waiting||chat?.id===mediaReview.chat&&chat.leaf===mediaReview.user;
+ mediaReview?.update();
+ $('hint').textContent=stoppingJob?'Stopping…':waiting?'Review prompt':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape||picture?'':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  $('composerOptions').hidden=!!videoShape||picture;
  for(const shortcut of $('resume').querySelectorAll('.create-media'))shortcut.hidden=files.some(isImage);
  $('composerMeta').classList.toggle('media-meta',!!videoShape||picture);
@@ -520,7 +531,7 @@ async function stopJob(){
  try{await post('stop',{id})}catch(e){if(id===job){stoppingJob=false;updateSend();notify(e.message)}}
 }
 $('composer').onsubmit=e=>{e.preventDefault();if(job)stopJob();else send()};
-function clearJob(){job='';mediaJob='';stoppingJob=false;updateSend()}
+function clearJob(){mediaReview?.node.remove();mediaReview=null;job='';mediaJob='';stoppingJob=false;updateSend()}
 async function send(retry=null,continuation=null,textOnly=false){
  const reuse=retry||continuation;
  if(profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
@@ -541,6 +552,7 @@ async function send(retry=null,continuation=null,textOnly=false){
  const render=media&&!reuse?renderChoice(image?'image':'video'):null;
  if(render&&!render.compatible){notify('Choose an available model in the creation options.');return}
  const overrides=!render?{}:image?{imageEngine:render.model.id}:{videoEngine:render.model.id,videoSeconds:render.seconds,videoSound:render.sound};
+ if(render)overrides.promptMode=render.promptMode;
  job='starting';mediaJob=shape?'video':image?'image':'';updateSend();
  try{
   let resp=await post('send',{textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,continue:continuation});
@@ -554,9 +566,63 @@ async function send(retry=null,continuation=null,textOnly=false){
   await sidebar();await follow(resp.job)
  }catch(e){clearJob();throw e}
 }
+$('returnToReview').onclick=()=>{
+ const pending=mediaReview;
+ if(pending&&!pending.accepted&&!stoppingJob)return openChat(pending.chat,pending.user)
+};
+// A review belongs to one server challenge, not to the draft for the next message.
+// Keep its live editor between polls and reattach it after a branch change.
+function makePromptReview(id,j){
+ const {original,proposed,token,warning}=j.promptReview;
+ const node=el('article','turn assistant prompt-review'),title=el('h3','','Review prompt');
+ title.id='reviewPromptTitle';node.setAttribute('aria-labelledby',title.id);
+ const originalText=el('p','',original);originalText.dir='auto';originalText.tabIndex=0;
+ const comparison=el('details','review-original');comparison.open=true;
+ comparison.append(el('summary','','Your original prompt'),originalText);
+ const editor=input(proposed,'Describe what to generate',5);
+ editor.dir='auto';editor.id='reviewPrompt';editor.setAttribute('aria-describedby','reviewPromptInfo reviewPromptError');
+ const info=small('Choose “Generate” for your edits or “Use original” to generate with your own words. Review expires after 15 minutes without generating.');
+ info.id='reviewPromptInfo';
+ const error=el('div','warning');error.id='reviewPromptError';error.setAttribute('role','alert');
+ const status=small('');status.setAttribute('role','status');
+ const generate=button('Generate',()=>approve(editor.value),'primary','arrow');
+ const useOriginal=button('Use original',()=>approve(original),'review-keep');
+ useOriginal.title='Generate using your original prompt';useOriginal.setAttribute('aria-label','Use original prompt and generate');
+ const cancel=button('Cancel',()=>{if(current())stopJob()});
+ const review={node,chat:j.chat,user:j.user,token,accepted:false,update};
+ let sending=false;
+ function current(){return job===id&&mediaReview===review&&node.isConnected&&chat?.id===j.chat&&chat.leaf===j.user}
+ function update(){
+  const locked=sending||review.accepted||stoppingJob;
+  const text=editor.value.trim(),tooLong=text.length>16000&&Array.from(text).length>16000;
+  editor.readOnly=locked;editor.setAttribute('aria-invalid',!text||tooLong);
+  cancel.disabled=stoppingJob||review.accepted;
+  useOriginal.disabled=locked;generate.disabled=locked||!text||tooLong;
+  const message=stoppingJob?'Stopping…':sending?'Submitting prompt…':tooLong?'Use up to 16,000 characters.':!text?'Enter a prompt or use the original.':'';
+  if(status.textContent!==message)status.textContent=message
+ }
+ async function approve(text){
+  if(!current()||sending||review.accepted||stoppingJob||!text.trim())return;
+  sending=true;error.textContent='';update();
+  try{
+   const result=await post('approve-media',{id,token,text});
+   if(mediaReview!==review||id!==job)return;
+   if(!result?.ok)throw Error('Could not confirm this prompt. Check the current review and try again.');
+   review.accepted=true;node.remove();updateSend()
+  }catch(e){
+   if(mediaReview===review&&id===job&&!stoppingJob)error.textContent=e.message||'Could not submit the prompt. Try again.'
+  }finally{sending=false;update()}
+ }
+ editor.oninput=()=>{error.textContent='';update()};
+ node.append(box('review-heading',icon('write'),title),info);
+ if(typeof warning==='string'&&warning.trim())node.append(el('div','warning review-warning',warning));
+ node.append(comparison,field('Prompt for generation',editor),error,status,box('review-actions',cancel,useOriginal,generate));
+ update();return review
+}
 async function follow(id){
  job=id;updateSend();
  let target,body,label,elapsed,seen=0,lastTeam='';
+ const retired=new Set();
  const started=Date.now();
  while(true){
   let j;
@@ -571,7 +637,21 @@ async function follow(id){
    else if(chat?.id!==j.chat)notify(resultType?'Saved to Creations.':'Reply saved. Open the chat to read it.');
    break
   }
-  if(chat?.id===j.chat&&chat.leaf===j.user){
+  const question=j.promptReview;
+  if(mediaReview&&question?.token!==mediaReview.token){
+   retired.add(mediaReview.token);mediaReview.node.remove();mediaReview=null;updateSend()
+  }
+  if(!mediaReview&&question?.token&&!retired.has(question.token)&&!stoppingJob
+    &&typeof question.original==='string'&&typeof question.proposed==='string'){
+   mediaReview=makePromptReview(id,j);updateSend()
+  }
+  if(chat?.id===j.chat&&chat.leaf===j.user&&mediaReview&&!mediaReview.accepted){
+   if(!mediaReview.node.isConnected){
+    target?.remove();target=null;
+    $('messages').append(mediaReview.node);scrollEnd();
+    if(!modal.open&&document.activeElement===draft&&!draft.value&&!narrow())$('reviewPrompt').focus({preventScroll:true})
+   }
+  }else if(chat?.id===j.chat&&chat.leaf===j.user){
    let stick=view.scrollHeight-view.scrollTop-view.clientHeight<130;
    if(!target?.isConnected){
     target=el('article','turn assistant');label=el('div','meta');
@@ -590,7 +670,8 @@ async function follow(id){
     const seconds=Math.floor((Date.now()-started)/1000);
     elapsed.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
    }else{
-    if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
+    const text=j.text||'';
+    if(text.length!==seen){body.textContent=text;seen=text.length}
     const key=j.team?JSON.stringify(j.team):'';
     if(key!==lastTeam){
      const old=target.querySelector('.agent-report'),report=agentReport(j.team);
@@ -607,17 +688,22 @@ async function follow(id){
 const renderMode=()=>engine.profiles?.active==='unrestricted'?'unrestricted':'normal';
 const durationLabel=n=>n+' s';
 const soundLabel=key=>key==='generated'?'Sound':'Silent';
+const promptModes=[['original','Original'],['enhanced','Enhanced'],['review','Review']];
+const promptChoice=mode=>promptModes.find(([key])=>key===mode)||promptModes[0];
+const promptLabel=mode=>promptChoice(mode)[1];
 const modeLabel=key=>key==='unrestricted'?'Unrestricted':'Normal';
 function hasRenderer(kind,edit=false){
  const options=kind==='video'?engine.media?.videos:engine.media?.images;
  return options?options.some(m=>m.ready&&(!edit||m.edit)):!!engine[edit?'editImage':kind]
 }
 function restoredRender(trace){
- if(trace?.videoEngine)return {video:trace.videoEngine,seconds:trace.videoSeconds,sound:trace.videoSound};
- if(trace?.imageEngine)return {image:trace.imageEngine};
+ // Reusing a prior creation must not bypass a newly enabled review preference.
+ const promptMode=engine.media?.[renderMode()]?.promptMode==='review'?'review':promptChoice(trace?.promptMode)[0];
+ if(trace?.videoEngine)return {video:trace.videoEngine,seconds:trace.videoSeconds,sound:trace.videoSound,promptMode};
+ if(trace?.imageEngine)return {image:trace.imageEngine,promptMode};
  // v0.2 saved the action only. Match the fixed renderers used by server-side retry.
- if(trace?.video)return {video:'fastwan',seconds:5,sound:'silent'};
- if(trace?.picture)return {image:'klein4'};
+ if(trace?.video)return {video:'fastwan',seconds:5,sound:'silent',promptMode};
+ if(trace?.picture)return {image:'klein4',promptMode};
  return null
 }
 function clipOptions(model,choice){
@@ -633,7 +719,8 @@ function renderChoice(kind,override=renderDraft){
  const options=kind==='video'?media.videos:media.images;
  const model=options.find(m=>m.id===prefs[kind]);
  // An offline drive must not silently reroute a draft to a different engine.
- return {model,compatible:!!model?.ready&&(!edit||model.edit),...(kind==='video'?clipOptions(model,prefs):{})}
+ return {model,compatible:!!model?.ready&&(!edit||model.edit),promptMode:promptChoice(prefs.promptMode)[0],
+         ...(kind==='video'?clipOptions(model,prefs):{})}
 }
 function paintRender(){
  const bar=$('renderOptions'),video=!!videoShape;
@@ -646,6 +733,8 @@ function paintRender(){
   button.disabled=job==='starting'||profileLoading
  }
  show('renderModel',choice.compatible?choice.model.name:'Choose model',video?'Video model':'Image model');
+ show('renderPromptMode',promptLabel(choice.promptMode),'Prompt mode');
+ bar.classList.toggle('video-options',video);
  $('renderModel').classList.toggle('warning',!choice.compatible);
  $('renderDuration').hidden=$('renderSound').hidden=!video;
  if(video){
@@ -688,8 +777,18 @@ function renderForm(media,prefs,prefix,{image=true,video=true,edit=false}={}){
   motion.onchange=update;update();
   group.append(box('render-grid',field('Duration',duration),field('Sound',sound)),note)
  }
+ const prompt=select(promptModes,promptChoice(prefs.promptMode)[0]),help=small('');
+ prompt.id=prefix+'PromptMode';help.id=prompt.id+'Help';prompt.setAttribute('aria-describedby',help.id);
+ help.setAttribute('aria-live','polite');
+ prompt.onchange=()=>{help.textContent={
+  original:'Use your words as written.',
+  enhanced:'Let the local chat model expand your prompt and generate immediately. Details may change.',
+  review:'Edit the local model’s suggestion before generating, or keep your original prompt.'
+ }[prompt.value]};
+ prompt.onchange();
+ group.append(box('prompt-choice',field('Prompt mode',prompt),help));
  function read(){
-  const result={};
+  const result={promptMode:prompt.value};
   if(image)result.image=still.value||prefs.image;
   if(video)Object.assign(result,{video:motion.value||prefs.video,seconds:Number(duration.value)||prefs.seconds,sound:sound.value||prefs.sound});
   return result
@@ -702,6 +801,7 @@ function editRender(focus){
  const key=composerKey,profile=renderMode(),isVideo=!!videoShape;
  const current=renderChoice(isVideo?'video':'image');
  const initial=isVideo?{video:current.model?.id,seconds:current.seconds,sound:current.sound}:{image:current.model?.id};
+ initial.promptMode=current.promptMode;
  const form=renderForm(engine.media,initial,'draft',{video:isVideo,image:!isVideo,edit:!isVideo&&hasImage()});
  function apply(options){
   if(key!==composerKey||profile!==renderMode()){notify('The conversation or mode changed. Reopen these options.');return}
@@ -716,6 +816,7 @@ function editRender(focus){
 $('renderModel').onclick=()=>editRender(videoShape?'Video':'Image');
 $('renderDuration').onclick=()=>editRender('Seconds');
 $('renderSound').onclick=()=>editRender('Sound');
+$('renderPromptMode').onclick=()=>editRender('PromptMode');
 function mediaSettings(status){
  const media=status.media;
  if(!media)return [p('Media settings are unavailable. Check your connection and try again.')];
@@ -1472,7 +1573,7 @@ document.addEventListener('keydown',e=>{
  if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}
  if(e.key==='Escape'){
   if(recorder)recorder(true);
-  else if(mediaJob&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')))stopJob();
+  else if((mediaJob||mediaReview)&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')||mediaReview?.node.contains(e.target)))stopJob();
   hideNav()
  }
  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}

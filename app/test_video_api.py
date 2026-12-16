@@ -127,6 +127,113 @@ class MediaAPI(unittest.TestCase):
     def detail(self,job):
         return server.api(self.db,'detail',{'id':job['chat'],'leaf':job.get('reply',job['user'])})['messages']
 
+    def prompt_job(self, **args):
+        d=dict(text='A clock', picture=True)
+        if not args.get('_autoMedia'):d['promptMode']='review'
+        ticket=server.api(self.db,'send',{**d, **args})
+        job=chat.jobs[ticket['job']]
+        def cleanup():
+            job['cancel']=True
+            if chat.lock.acquire(timeout=3):chat.lock.release()
+        self.addCleanup(cleanup)
+        until=time.monotonic()+3
+        while not job.get('promptReview') and not job['done'] and time.monotonic()<until:
+            time.sleep(.005)
+        snapshot=server.api(self.db,'job',{'id':job['id']})
+        self.assertIn('promptReview',snapshot)
+        self.assertFalse(any(k.startswith('_') for k in snapshot))
+        return job,snapshot['promptReview']
+
+    def test_editable_review_requires_one_explicit_approval(self):
+        import media_prompt
+        rewrite=self.patch(media_prompt,'rewrite',return_value='A large clock')
+        item,path=self.upload()
+        job,review=self.prompt_job(files=[item])
+        self.assertEqual((review['original'],review['proposed']),('A clock','A large clock'))
+        self.assertEqual(self.detail(job)[0]['content'],'A clock')
+        approve=dict(id=job['id'],token=review['token'],text='A small clock')
+        for change in (dict(token='stale'),dict(text=' '),dict(text='x'*16001),dict(text=3),
+                       dict(text='nul\x00'),dict(text='\ud800')):
+            with self.assertRaises(ValueError):
+                server.api(self.db,'approve-media',{**approve,**change})
+        self.edit.assert_not_called()
+        self.assertEqual(server.api(self.db,'approve-media',approve),{'ok':True})
+        with self.assertRaises(ValueError):server.api(self.db,'approve-media',approve)
+        with chat.lock:pass
+        self.assertNotIn('error',job)
+        self.assertNotIn('promptReview',job)
+        self.assertEqual(self.edit.call_args.args[0],'A small clock')
+        self.assertEqual(self.edit.call_args.kwargs['source'],path)
+        user,answer=self.detail(job)
+        self.assertEqual(user['content'],'A clock')
+        self.assertNotIn('renderPrompt',user['trace'])
+        self.assertEqual(answer['trace']['renderPrompt'],'A small clock')
+        self.assertEqual(answer['trace']['promptMode'],'review')
+        # Retrying a reviewed request must present a fresh gate.
+        retry,r=self.prompt_job(id=job['chat'],retry=job['user'],promptMode='original')
+        self.assertNotEqual(review['token'],r['token'])
+        server.api(self.db,'stop',dict(id=retry['id']))
+        with chat.lock:pass
+        self.assertIn('stopped',retry['error'])
+        self.assertNotIn('promptReview',retry)
+        self.assertEqual(self.edit.call_count,1)
+        self.assertEqual(rewrite.call_count,2)
+
+    def test_video_review_fallback_cancel_and_timeout(self):
+        import media_prompt
+        self.patch(media_prompt,'rewrite',side_effect=ValueError('bad response'))
+        j,r=self.prompt_job(picture=False,video=True)
+        self.assertIn('warning',r)
+        self.assertEqual(r['proposed'],'A clock')
+        self.video.render.assert_not_called()
+        server.api(self.db,'stop',{'id':j['id']})
+        with self.assertRaises(ValueError):
+            server.api(self.db,'approve-media',dict(id=j['id'],token=r['token'],text='Late'))
+        with chat.lock:pass
+        self.assertIn('stopped',j['error'])
+        with patch.object(media_prompt,'REVIEW_SECONDS',.01):
+            failed=self.send(video=True,promptMode='review',fail=True)
+        self.assertIn('expired',failed['error'])
+        self.assertNotIn('promptReview',failed)
+        self.video.render.assert_not_called()
+        self.assertFalse(chat.lock.locked())
+
+    def test_invalid_prompts_and_bad_rewrites_cannot_start_render(self):
+        import media_prompt
+        with self.assertRaises(ValueError):self.send(picture=True,promptMode=['review'])
+        local=self.patch(media_prompt.online_research,'_local')
+        for bad in ('', 'Not JSON', '{"prompt":""}', '{"prompt":22}', '{"prompt":"ok","tools":[]}'):
+            local.return_value=bad
+            self.assertIn('Nothing was rendered',self.send(picture=True,promptMode='enhanced',fail=True)['error'])
+        self.edit.assert_not_called()
+
+    def test_prompt_modes_on_implicit_video_and_enhanced_image(self):
+        import media_prompt
+        local=self.patch(media_prompt.online_research,'_local',return_value='{"prompt":"A copper clock."}')
+        self.send(picture=True,text='Original wording.')
+        local.assert_not_called()
+        self.assertEqual(self.edit.call_args.args[0],'Original wording.')
+        job=self.send(picture=True,promptMode='enhanced',text='New clock')
+        self.assertEqual(self.edit.call_args.args[0],'A copper clock.')
+        user,answer=self.detail(job)
+        self.assertEqual(user['content'],'New clock')
+        self.assertEqual(answer['trace']['renderPrompt'],'A copper clock.')
+        self.choose.return_value='video'
+        prefs=chat.media_profiles.read(self.db)
+        for settings in prefs.values():settings['promptMode']='review'
+        server.api(self.db,'media',prefs)
+        job,r=self.prompt_job(picture=False,_autoMedia=True)
+        self.assertEqual(r['proposed'],'A copper clock.')
+        self.video.render.assert_not_called()
+        self.assertEqual(json.loads(local.call_args.args[1]),dict(request='A clock',kind='video',
+                         reference=False,selection=False,layout='landscape',seconds=5,sound='silent'))
+        server.api(self.db,'approve-media',dict(id=job['id'],text=r['original'],token=r['token']))
+        with chat.lock:pass
+        self.assertEqual(self.video.render.call_args.args[0],'A clock')
+        self.assertEqual(self.detail(job)[-1]['trace']['promptMode'],'review')
+        self.research.assert_not_called()
+        self.desktop.assert_not_called()
+
     def test_per_profile_defaults_and_retries_in_history(self):
         import audiovisual
         wanted={'normal':('klein4','ltx'),'unrestricted':('klein9','ltx-open')}

@@ -1,6 +1,6 @@
 # Qwen Desk Kit
 
-Run chat, research, image editing, video generation and dictation from one GNOME app. **v0.3.1** lets you choose chat, image and video models independently, generate video with sound, and ask the local chat model to divide a question into two read-only assignments.
+Run chat, research, image editing, video generation and dictation from one GNOME app. **v0.3.2** adds optional local prompt enhancement and review before image and video generation. You can choose chat, image and video models independently, generate video with sound, and delegate two read-only assignments to the local chat model.
 
 ## Install on Debian 13
 
@@ -34,6 +34,18 @@ Select the **bar chart** next to the model for context, branch totals, speed, VR
 ## Create and edit media
 
 Describe what you want in a normal message. With one picture attached, the app uses your prompt to choose between answering a question, editing the picture and making a video. You can also refer to the latest local picture on the current chat branch. For new media without a picture, **+ → Create image** and **+ → Create video** open the creation controls. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
+
+### Choose how to handle prompts
+
+In **Settings → Media**, choose **Prompt mode** for Normal or Unrestricted, then select **Save media defaults**. This applies to new images, edits, videos and animations, including requests recognized from an ordinary message. For one request, choose **Create image** or **Create video**, click the prompt setting below the composer and choose **Use for this draft**.
+
+- **Original** sends your wording directly to the renderer. This is the default.
+- **Enhanced** asks the active local chat model to refine the wording and renders immediately. The model may change details. If it cannot produce a valid draft, the app stops.
+- **Review** shows both versions. Edit the suggestion and select **Generate**, choose **Use original** to render your own words immediately, or select **Cancel**. The app waits up to 15 minutes without rendering and holds the current task slot. If the rewrite fails, you can still edit and approve the original. Retrying a reviewed request requires fresh approval.
+
+The rewriter receives the message and media settings, including whether there is a reference or selection. It has no access to the source image, earlier messages, web search or desktop tools. Your message stays in chat. Expand **Enhanced prompt used** or **Reviewed prompt used** below a result to inspect and copy the wording sent to the renderer.
+
+### Create an image or clip
 
 - **New image** — describe the subject and framing. Choose square, portrait or landscape. For edits, **Match input** follows the proportions of the reference picture.
 - **Edit an image** — attach, paste or drop a PNG, JPEG, WebP or GIF and describe the change. To use a specific earlier result, choose **Add to draft** on the picture or in **Creations**. To limit a change, open the picture, drag a rectangle and choose **Use selection**. The app blends the changed area back into the original and preserves the pixels outside it. To guide an edit without restricting its boundaries, tap the location and choose **Use point**.

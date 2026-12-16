@@ -35,6 +35,30 @@ class Preferences(unittest.TestCase):
             profiles.resolve(self.db,data,{})
             self.assertEqual(data['imageEngine'],image)
 
+    def test_prompt_preferences_and_legacy_settings(self):
+        import json
+        legacy=copy.deepcopy(profiles.DEFAULTS)
+        self.db.execute('INSERT INTO preferences VALUES(?,?)',(profiles.KEY,json.dumps(legacy)))
+        prefs=profiles.read(self.db)
+        self.assertEqual(prefs['normal']['promptMode'],'original')
+        prefs['normal']['promptMode']='enhanced'
+        prefs['unrestricted']['promptMode']='review'
+        profiles.apply(self.db,prefs)
+        self.assertEqual(profiles.read(self.db),prefs)
+        # An older phone saving only duration/sound must not reset the prompt mode.
+        profiles.apply(self.db,legacy)
+        self.assertEqual(profiles.read(self.db),prefs)
+        implicit=dict(_modelProfile='unrestricted',picture=True)
+        profiles.resolve(self.db,implicit,{})
+        self.assertEqual(implicit['promptMode'],'review')
+        override=dict(_modelProfile='unrestricted',video=True,promptMode='original')
+        profiles.resolve(self.db,override,{})
+        self.assertEqual(override['promptMode'],'original')
+        self.assertEqual(profiles.read(self.db),prefs)
+        with self.assertRaises(ValueError):
+            profiles.apply(self.db,dict(prefs,normal=dict(prefs['normal'],promptMode='unknown')))
+        self.assertEqual(profiles.read(self.db),prefs)
+
     def test_select_and_persist_without_affecting_profile_or_access(self):
         self.db.execute("INSERT INTO preferences VALUES('web','true')")
         settings=profiles.read(self.db)
@@ -104,7 +128,7 @@ class Preferences(unittest.TestCase):
     def test_legacy_or_opt_out(self):
         with patch.object(profiles,'supplied',return_value=False):
             for preset in profiles.read(self.db).values():
-                self.assertEqual(preset,dict(image='klein4',video='fastwan',seconds=5,sound='silent'))
+                self.assertEqual(preset,dict(image='klein4',video='fastwan',seconds=5,sound='silent',promptMode='original'))
 
 
 class LocalRender(unittest.TestCase):

@@ -218,7 +218,7 @@ async function exercise(){
           {id:'motion',name:'Motion',ready:true,seconds:[5],sounds:['silent']},
           {id:'alt',name:'Studio',ready:true,seconds:[5,10,20],sounds:['generated','silent']}],
   normal:{image:'one',video:'sound',seconds:10,sound:'generated'},
-  unrestricted:{image:'two',video:'alt',seconds:20,sound:'silent'}
+  unrestricted:{image:'two',video:'alt',seconds:20,sound:'silent',promptMode:'review'}
  };
  engine={...engine,ready:true,profiles:{active:'normal',normal:'main',unrestricted:'alternate'},media:catalog};
  S.caps={documents:[],analysis_packages:[],ocr_languages:[]};
@@ -244,8 +244,12 @@ async function exercise(){
  change('agentSetting','auto');find(content,'Save defaults').click();await wait(15);
  check(S.preferences.agents==='auto','agent defaults saved');
  videoMode();check(!$('renderOptions').hidden&&$('renderModel').textContent.includes('Cinema')&&$('renderDuration').textContent==='10 s'&&$('renderSound').textContent==='Sound','mode video defaults');
+ check($('renderPromptMode').textContent==='Original','no silent rewrite on older installs');
  within($('composerMeta'));within($('renderOptions'));
- $('renderDuration').click();
+ $('renderPromptMode').click();
+ check($('draftPromptMode').options.length===3&&$('draftPromptMode').value==='original','draft prompt selector');
+ change('draftPromptMode','enhanced');
+ check($('draftPromptModeHelp').textContent.includes('immediately'),'enhancement notice');
  check($('draftSeconds').options.length===4&&$('draftSound').value==='generated','available clip options');
  change('draftSeconds','20');change('draftSound','silent');change('draftVideo','alt');
  check($('draftSeconds').value==='20'&&$('draftSound').value==='silent','switching compatible engines preserves unsaved choices');
@@ -256,26 +260,35 @@ async function exercise(){
  switchDraft(savedKey);check($('renderDuration').textContent==='20 s'&&$('renderSound').textContent==='Silent','options survive chat switch');
  draft.value='Tilt up';fit();await send();
  let sentClip=sent.at(-1);
+ check(sentClip.promptMode==='enhanced','video prompt override survives navigation');
  check(sentClip.videoEngine==='sound'&&sentClip.videoSeconds===20&&sentClip.videoSound==='silent'&&!('imageEngine' in sentClip),'video settings payload');
  check(!renderDraft&&!videoShape,'cleared used clip settings');
  await selectMedia('video',{original:{...original,trace:{...original.trace,videoEngine:'motion',videoSeconds:5,videoSound:'silent'}}});
  check($('renderModel').textContent==='Motion'&&$('renderDuration').textContent==='5 s'&&hasImage(),'restore saved clip and image');
  await send('prompt');check(!('videoEngine' in sent.at(-1))&&!('videoSound' in sent.at(-1))&&renderDraft.video==='motion','retry uses server snapshot');
+ check(!('promptMode' in sent.at(-1)),'retry uses saved prompt policy');
  imageMode();$('renderModel').click();
  check($('draftImage').options[2].disabled&&$('draftImage').options[3].disabled,'edit restrictions and missing assets');
- change('draftImage','two');$('applyRender').click();await send();
+ change('draftImage','two');change('draftPromptMode','review');$('applyRender').click();
+ check($('renderPromptMode').textContent==='Review','image prompt label');
+ await send();
+ check(sent.at(-1).promptMode==='review','image prompt override');
  check(sent.at(-1).imageEngine==='two'&&!('videoEngine' in sent.at(-1))&&!('videoSeconds' in sent.at(-1)),'image-specific settings payload');
  engine.profiles.active='unrestricted';videoMode();
+ check($('renderPromptMode').textContent==='Review','other mode prompt default');
  check($('renderModel').textContent==='Studio'&&$('renderDuration').textContent==='20 s'&&$('renderSound').textContent==='Silent','other mode defaults');
  $('attachments').querySelector('.media-chip button').click();
  await settings('Media');within(content);check($('normalImage').value==='one'&&$('unrestrictedImage').value==='two','distinct image defaults');
+ check($('normalPromptMode').value==='original'&&$('unrestrictedPromptMode').value==='review','independent prompt defaults');
  if(innerWidth<=820){
   check(!$('normalImage').offsetWidth&&$('unrestrictedImage').offsetWidth,'mobile defaults open at current mode');
   content.querySelector('.render-tabs [data-mode="normal"]').click();
   check($('normalImage').offsetWidth&&!$('unrestrictedImage').offsetWidth,'switch media settings without switching chat model')
  }
  change('normalVideo','motion');change('unrestrictedSeconds','10');change('unrestrictedSound','generated');
+ change('normalPromptMode','review');change('unrestrictedPromptMode','enhanced');
  $('saveMedia').click();await wait(15);
+ check(defaultsSaved.normal.promptMode==='review'&&defaultsSaved.unrestricted.promptMode==='enhanced','save distinct prompt defaults');
  check(defaultsSaved.normal.video==='motion'&&defaultsSaved.normal.seconds===5&&defaultsSaved.normal.sound==='silent'&&defaultsSaved.unrestricted.seconds===10&&defaultsSaved.unrestricted.sound==='generated','save engine-compatible defaults');
  engine.media.unrestricted.image='missing';
  imageMode();draft.value='A landscape';fit();
@@ -291,6 +304,7 @@ async function exercise(){
  const live=document.querySelector('.agent-report');
  check(live?.textContent.includes('Working')&&live.textContent.includes('120 in')&&!live.querySelector('img'),'live text-only agent report');
  working=false;await pending;
+ check(!('promptMode' in sent.at(-1)),'implicit prompt mode comes from the server');
  check(!('videoSeconds' in sent.at(-1))&&!('imageEngine' in sent.at(-1))&&!('videoSound' in sent.at(-1))&&!('videoEngine' in sent.at(-1)),'automatic routing uses server defaults');
  const report=addTurn({...reply,attachments:[],trace:{team:{...team,status:'complete'}}});
  check(report.querySelector('.agent-report summary').textContent.includes('2 agents')&&report.textContent.includes('Reviewer'),'saved agent activity');
@@ -298,6 +312,11 @@ async function exercise(){
  engine.media.videos.push({id:'fastwan',name:'Earlier video',ready:true,seconds:[5],sounds:['silent']});
  const exported={id:'copy',name:'copy.pdf',mime:'application/pdf',available:true};
  await selectMedia('video',{original:{...original,attachments:[exported,source]}});
+ check($('renderPromptMode').textContent==='Original','legacy prompts never acquire automatic enhancement');
+ const savedPolicy=engine.media.unrestricted.promptMode;
+ engine.media.unrestricted.promptMode='review';
+ check(restoredRender({...original.trace,promptMode:'enhanced'}).promptMode==='review','reusing an older prompt respects review');
+ engine.media.unrestricted.promptMode=savedPolicy;
  check($('renderModel').textContent==='Earlier video'&&$('renderDuration').textContent==='5 s'&&$('renderSound').textContent==='Silent','legacy video settings');
  check(files.length===1&&files[0].id===source.id,'exported document ignored on reuse');
  await send();
@@ -330,6 +349,75 @@ async function exercise(){
  check(await rejected==='Rejected','synthetic rejection');
  switchDraft(branch);post=beforeFailure;
  check(draft.value==='Edited while waiting'&&files[0]?.id==='later','failed requests preserve inactive drafts');
+ // Simulate reconnecting to an active job and a second client changing its review.
+ const reviewPost=post,approvals=[];
+ let reviewState,finishApproval,cancelled=0,reviewPolls=0;
+ const proposal={token:'current',original:'Pan up <tag>',proposed:'Pan up slowly <b>across</b>'};
+ post=async(k,data)=>{
+  if(k==='job'){reviewPolls++;return {...reviewState}}
+  if(k==='approve-media'){
+   approvals.push(data);
+   if(approvals.length===1)throw Error('Approval failed <b>temporarily</b>');
+   if(approvals.length===2)return new Promise(resolve=>finishApproval=resolve);
+   return {ok:true}
+  }
+  if(k==='stop'){cancelled++;reviewState.done=true;return {}}
+  return reviewPost(k,data)
+ };
+ async function until(fn,label){
+  for(let n=0;n<150&&!fn();n++)await wait(15);
+  check(fn(),label)
+ }
+ async function resumeReview(promptReview){
+  reviewState={id:'review-job',chat:'demo',user:'prompt',picture:true,done:false,promptReview,text:''};
+  job=reviewState.id;await openChat('demo','prompt');mediaJob=jobType(reviewState);
+  const pending=follow(job);
+  await until(()=>$('reviewPrompt'),'active review restored');
+  return {pending}
+ }
+ const resumed=await resumeReview(proposal);
+ const editor=$('reviewPrompt'),pane=editor.closest('.prompt-review'),generate=find(pane,'Generate');
+ check(editor.value===proposal.proposed&&pane.querySelector('.review-original p').textContent===proposal.original&&
+       !pane.querySelector('tag,b')&&pane.textContent.includes('15 minutes'),'review includes original and safe editable proposal');
+ within(pane);within(pane.querySelector('.review-actions'));within($('messages'));
+ editor.value='   ';editor.dispatchEvent(new Event('input'));check(generate.disabled,'blank approval rejected');
+ editor.value='x'.repeat(16001);editor.dispatchEvent(new Event('input'));check(generate.disabled,'prompt length limit');
+ editor.value='The edited prompt';editor.dispatchEvent(new Event('input'));
+ const lastPoll=reviewPolls;
+ await until(()=>reviewPolls>lastPoll,'review repolled');
+ check($('reviewPrompt')===editor&&editor.value==='The edited prompt','polling preserves edits');
+ await fresh(false);
+ check(!$('returnToReview').hidden&&!$('reviewPrompt'),'review hidden outside corresponding chat');
+ generate.click();check(!approvals.length,'detached review cannot be accepted');
+ $('returnToReview').click();
+ await until(()=>$('reviewPrompt')===editor,'review returns after navigation');
+ check(editor.value==='The edited prompt'&&$('returnToReview').hidden,'review unaffected by changing chats');
+ generate.click();await wait(20);
+ check(!generate.disabled&&$('reviewPromptError').textContent.includes('<b>')&&!pane.querySelector('b'),'recoverable approval error');
+ generate.click();generate.click();
+ check(approvals.length===2&&approvals[1].id===job&&approvals[1].token==='current'&&approvals[1].text===editor.value&&editor.readOnly,'one approval for two clicks');
+ const nextReview={...proposal,token:'next',proposed:proposal.original,warning:'Unavailable <b>offline</b>'};
+ reviewState.promptReview=nextReview;
+ await until(()=>$('reviewPrompt')&&$('reviewPrompt')!==editor,'replacement challenge');
+ finishApproval({ok:true});await wait(20);
+ const next=$('reviewPrompt').closest('.prompt-review');
+ check(next.querySelector('.review-warning').textContent===nextReview.warning&&!next.querySelector('b'),'warning rendered as plain text');
+ $('reviewPrompt').value='Do not approve this version';find(next,'Use original').click();await wait(20);
+ check(approvals.length===3&&approvals[2].token==='next'&&approvals[2].text===proposal.original&&!$('reviewPrompt'),'original shortcut approves original text');
+ const acceptedPoll=reviewPolls;
+ await until(()=>reviewPolls>acceptedPoll,'polled after approval');
+ check(!$('reviewPrompt')&&document.querySelector('.media-progress')&&approvals.length===3,'old poll does not bring back approval');
+ reviewState.done=true;await resumed.pending;
+ const freshReview=await resumeReview(proposal);
+ const abandon=find($('messages').querySelector('.prompt-review'),'Cancel');abandon.click();abandon.click();
+ await freshReview.pending;
+ check(cancelled===1&&approvals.length===3&&!job&&!$('reviewPrompt'),'cancel without generating');
+ for(const promptMode of ['enhanced','review']){
+  const used=addTurn({...reply,attachments:[],trace:{promptMode,renderPrompt:proposal.proposed}});
+  const details=used.querySelector('.render-prompt');
+  check(details.querySelector('p').textContent===proposal.proposed&&!details.querySelector('b')&&find(details,'Copy prompt'),'inspectable literal sent prompt')
+ }
+ check(!addTurn({...original,trace:{promptMode:'review',renderPrompt:'private'}}).querySelector('.render-prompt'),'original chat message untouched');
  return 'PASS'
 }
 exercise().then(v=>window.result=v).catch(e=>window.result=String(e)+' '+e.stack);

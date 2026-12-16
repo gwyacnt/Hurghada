@@ -56,6 +56,7 @@ logo.svg
 media_input.py
 media_intent.py
 media_profiles.py
+media_prompt.py
 media_render.py
 microphone.py
 mobile.py

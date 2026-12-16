@@ -1,7 +1,7 @@
 """One inference at a time. Save user turns before generation and commit each completed answer."""
 import contextlib, datetime, json, mimetypes, re, secrets, sqlite3, threading, time, uuid
 from pathlib import Path
-import importer, localtools, control, media_profiles
+import importer, localtools, control, media_profiles, media_prompt
 import features as f
 import answering, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
 
@@ -195,6 +195,7 @@ def _media_trace(d):
     if d.get('video'):
         flags.update(videoEngine=d['videoEngine'],videoSeconds=d['videoSeconds'],videoSound=d['videoSound'])
     if d.get('picture'):flags['imageEngine']=d['imageEngine']
+    if flags:flags['promptMode']=d.get('promptMode','original')
     if d.get('_mediaSource'):flags['sourceImage']=True
     if d.get('editRegion') is not None:flags['editRegion']=d['editRegion']
     return flags
@@ -547,6 +548,8 @@ def run(job,d):
             outputs=[]
             latest=None
             media_options={'source':d['_mediaSource']} if d.get('_mediaSource') else {}
+            if d.get('video') or d.get('picture'):
+                prompt=media_prompt.prepare(d,job)
             if d.get('video'):
                 import video
                 if job.get('cancel'):raise InterruptedError()
@@ -554,10 +557,10 @@ def run(job,d):
                 clip=f.GENERATED/('Video-'+secrets.token_hex(16)+'.mp4')
                 pending_media=(clip,clip.with_suffix('.jpg'))
                 if d['videoEngine']=='fastwan':
-                    rendered=video.render(d['text'],d['videoShape'],clip,notify,job,**media_options)
+                    rendered=video.render(prompt,d['videoShape'],clip,notify,job,**media_options)
                 else:
                     import audiovisual
-                    rendered=audiovisual.render(d['text'],d['videoShape'],clip,notify,job,
+                    rendered=audiovisual.render(prompt,d['videoShape'],clip,notify,job,
                             engine=d['videoEngine'],seconds=d['videoSeconds'],sound=d['videoSound'],**media_options)
                 if job.get('cancel'):raise InterruptedError()
                 if rendered!=clip or not all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in pending_media):
@@ -571,7 +574,7 @@ def run(job,d):
                 if 'pictureShape' in d:media_options['shape']=d['pictureShape']
                 if d.get('editRegion') is not None:media_options['region']=d['editRegion']
                 if d['imageEngine']=='klein9':media_options['engine']='klein9'
-                outputs.append(f.generate(d['text'],notify,job,**media_options))
+                outputs.append(f.generate(prompt,notify,job,**media_options))
                 pending_media=(outputs[0],)
                 model=(media_profiles.IMAGE_NAMES['klein9'] if d['imageEngine']=='klein9' else
                        f.IMAGE_EDIT_NAME if d.get('_mediaSource') else f.image_model_name())
@@ -675,6 +678,7 @@ def run(job,d):
             trace={'modelProfile':d.get('_modelProfile','normal'),'effort':job.get('effort'),'usage':job.get('usage'),'windowed':job.get('windowed',False),'recall':job.get('recall',False),'truncated':job.get('truncated',False),'seconds':round(time.monotonic()-started,2),'first':job.get('first'),'tools':job['tools'],'model':model}
             if d.get('video') or d.get('picture'):
                 trace.update(_media_trace(d))
+                if trace['promptMode']!='original':trace['renderPrompt']=prompt
                 if job.get('restartWarning'):
                     answer+=' The chat model could not restart. Open Model settings and choose Start model.'
                     trace['restartWarning']=True

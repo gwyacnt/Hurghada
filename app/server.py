@@ -208,6 +208,11 @@ def api(c,key,d):
         if d.get('desktopDraft'):
             with control.sending_draft(d):return chat.begin(c,d)
         return chat.begin(c,d)
+    if key=='approve-media':
+        import media_prompt
+        j=chat.jobs.get(d['id'])
+        if not j:raise ValueError('This review is no longer active.')
+        return media_prompt.approve(j,d)
     if key in ['job','stop']:
         j=chat.jobs.get(d['id'])
         if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')

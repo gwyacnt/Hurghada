@@ -61,6 +61,7 @@
           <p>Import your ChatGPT data export to restore the messages before continuing.</p>
           <button class="primary" id="missing">Import history</button>
         </section>
+        <button type="button" id="returnToReview" hidden><i data-icon="write"></i>Return to prompt review<i data-icon="arrow"></i></button>
         <form id="composer">
           <div id="attachments"></div>
           <textarea id="draft" rows="1" dir="auto" placeholder="Message Local AI" aria-label="Message Local AI"></textarea>
@@ -96,6 +97,7 @@
             <button type="button" id="renderModel" aria-haspopup="dialog"><i data-icon="sliders"></i><span></span><i data-icon="down"></i></button>
             <button type="button" id="renderDuration" aria-haspopup="dialog"><i data-icon="timer"></i><span></span><i data-icon="down"></i></button>
             <button type="button" id="renderSound" aria-haspopup="dialog"><i data-icon="volume"></i><span></span><i data-icon="down"></i></button>
+            <button type="button" id="renderPromptMode" aria-haspopup="dialog"><i data-icon="write"></i><span></span><i data-icon="down"></i></button>
           </div>
           <div id="composerOptions" role="group" aria-label="Chat options">
             <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>

@@ -4,6 +4,7 @@ import os
 import shutil
 
 import features as f
+import media_prompt
 import media_render
 from studio_assets import ASSETS
 
@@ -50,7 +51,7 @@ def supplied(model):
 
 
 def defaults():
-    result={mode:dict(d) for mode,d in DEFAULTS.items()}
+    result={mode:dict(d,promptMode='original') for mode,d in DEFAULTS.items()}
     for mode,d in result.items():
         if d['image']=='klein9' and not supplied('klein9'):d['image']='klein4'
         if not supplied(d['video']):
@@ -58,8 +59,8 @@ def defaults():
     return result
 
 
-def validate(value):
-    if not isinstance(value,dict) or set(value)!=set(FIELDS):
+def validate(value, prior='original'):
+    if not isinstance(value,dict) or set(value)-{'promptMode'}!=set(FIELDS):
         raise ValueError('Choose an image and video model, length and sound setting.')
     image,video,seconds,sound=(value[k] for k in FIELDS)
     if type(image) is not str or image not in IMAGE_NAMES or type(video) is not str or video not in VIDEO_NAMES:
@@ -68,7 +69,7 @@ def validate(value):
         raise ValueError('Choose an available duration and sound setting.')
     if video=='fastwan' and (seconds!=5 or sound!='silent'):
         raise ValueError('FastWan only creates five-second silent clips. Select an LTX model for longer clips or sound.')
-    return dict(value)
+    return dict(value,promptMode=media_prompt.mode(value.get('promptMode',prior)))
 
 
 def read(c):
@@ -93,7 +94,7 @@ def apply(c,values):
     before=read(c)
     updated={}
     for mode in MODES:
-        item=validate(values.get(mode))
+        item=validate(values.get(mode),before[mode]['promptMode'])
         for field in ('image','video'):
             choice=item[field]
             if choice!=before[mode][field] and not installed(choice):
@@ -134,6 +135,14 @@ def guidance(c,mode):
 
 def resolve(c,d,original):
     choices=read(c)[d['_modelProfile']]
+    # A review must be approved again even if profile preferences have changed.
+    selected=choices['promptMode']
+    if d.get('retry'):
+        if original.get('promptMode')=='review' or selected=='review':selected='review'
+        else:selected=original.get('promptMode','original')
+    else:
+        selected=d.get('promptMode',selected)
+    d['promptMode']=media_prompt.mode(selected)
     # A retry reproduces the saved action. A legacy v0.2 action had a fixed
     # renderer, so it remains reproducible after updating the application.
     if d.get('video'):
