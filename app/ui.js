@@ -1,6 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={
+ shield:'M12 3 4 6v5c0 5 4 8.5 8 10 4-1.5 8-5 8-10V6zM8.5 11.5l2.5 2.4 4.5-5',
+ unlock:'M7 10V7a5 5 0 0 1 9.7-1.7M5 10h14v11H5zM12 14v3',
  check:'M5 12l4 4L19 6',
  panel:'M3 4h18v16H3zM9 4v16',write:'M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M17 3l4 4-10 10-5 1 1-5zM15 5l4 4',
  files:'M3 7l4 13M10 4v16M15 4h5v16h-5z',search:'M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0',down:'M6 9l6 6 6-6',plus:'M5 12h14M12 5v14',archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
@@ -42,6 +44,11 @@ $('shade').onclick=hideNav;
 $('collapse').onclick=()=>{hideNav();if(!narrow())document.body.classList.add('collapsed')};
 $('fold').onclick=()=>{$('projects').hidden=!$('projects').hidden;$('fold').setAttribute('aria-expanded',!$('projects').hidden)};
 const accessLabels={off:'Isolated',ask:'Review commands',full:'Full access'};
+// Only opaque native approvals are held with unsent drafts. Never send a mode as authority.
+const pendingAccess=new Map();
+function desktopTarget(){
+ return chat?.id?{id:chat.id}:{draft:true,project:project||null,desktopDraft:pendingAccess.get(composerKey)||''}
+}
 let accessVersion=0;
 function updateDesktopFlag(){
  const flag=$('desktopFlag');
@@ -51,23 +58,23 @@ function updateDesktopFlag(){
  flag.setAttribute('aria-label',flag.title)
 }
 async function desktopStatus(){
- const version=++accessVersion,id=chat?.id;
+ const version=++accessVersion,key=composerKey;
  if(!S.desktop||isMissing){$('desktopFlag')?.remove();return}
  let flag=$('desktopFlag');
  if(!flag){
-  flag=button('Desktop access',()=>settings('Desktop'),'','code');
-  flag.id='desktopFlag';flag.setAttribute('aria-haspopup','dialog');$('title').after(flag)
+  flag=button('Desktop access',()=>settings('Desktop'),'','shield');
+  flag.id='desktopFlag';flag.setAttribute('aria-haspopup','dialog');$('composerOptions').prepend(flag)
  }
  try{
-  const access=await post('desktop',{id});
-  if(version!==accessVersion||id!==chat?.id||!flag.isConnected)return;
+  const access=await post('desktop',desktopTarget());
+  if(version!==accessVersion||key!==composerKey||!flag.isConnected)return;
   flag.dataset.mode=access.mode;
   flag.dataset.scope=access.override?'This chat':'Desktop default';
-  flag.replaceChildren(icon('code'),document.createTextNode(accessLabels[access.mode]||'Desktop access'));
+  flag.replaceChildren(icon(access.mode==='full'?'unlock':'shield'),document.createTextNode(accessLabels[access.mode]||'Desktop access'),icon('down'));
   updateDesktopFlag()
  }catch{
   if(version!==accessVersion||!flag.isConnected)return;
-  flag.replaceChildren(icon('code'),document.createTextNode('Check access'));
+  flag.replaceChildren(icon('shield'),document.createTextNode('Check access'),icon('down'));
   flag.removeAttribute('data-mode');flag.removeAttribute('data-scope');updateDesktopFlag()
  }
 }
@@ -124,7 +131,7 @@ function switchDraft(key,carry=false){
 }
 function idleLayout(empty,missingTitle=false){
  isMissing=missingTitle;$('desktopFlag')?.remove();
- document.body.classList.toggle('empty',empty);$('greet').hidden=!empty||missingTitle;$('placeholder').hidden=!missingTitle;$('composer').hidden=missingTitle;$('resume').hidden=!empty||missingTitle;$('footnote').hidden=missingTitle;
+ document.body.classList.toggle('empty',empty);$('greet').hidden=!empty||missingTitle;$('placeholder').hidden=!missingTitle;$('composer').hidden=missingTitle;$('resume').hidden=!empty||missingTitle;$('composerMeta').hidden=missingTitle;
  $('jump').hidden=true;$('title').replaceChildren();$('scope').replaceChildren();$('messages').replaceChildren();$('resume').replaceChildren();
  if(empty&&!missingTitle){
    let o=activeProject();
@@ -209,6 +216,8 @@ function addTurn(m){
  const web=m.trace?.web;
  if(!isUser&&web){
   const messages={
+   offers:'Checked '+(web.opened||0)+' product pages · '+(web.offers||0)+' offers shown'+(web.photos?' · '+web.photos+' listing photos analyzed locally':''),
+   no_offers:'No comparable live offers could be confirmed. Check availability with the seller.',
    reviewed:'Qwen checked the draft against excerpts from multiple sites.',
    limited:'Qwen reviewed the draft. Its page citations point to one site.',
    snippets:'Only search snippets were available. Check the original pages.',
@@ -263,9 +272,10 @@ function updateSend(){
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
  $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  updateDesktopFlag();
- const setting=S.preferences?.web||'off';
+ const setting=S.preferences?.web||'on';
  $('webLabel').textContent=({auto:'Web auto',on:'Web on',off:'Web off'})[setting];
  $('webMode').classList.toggle('enabled',setting!=='off');
+ $('webMode').setAttribute('aria-label',$('webLabel').textContent+' · Change web search');
  $('webMode').disabled=busy||picture;
  $('footnote').textContent=picture?'Image generation pauses Qwen, then restarts it.':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
  draft.placeholder=picture?'Describe an image to create':'Message Local AI'
@@ -306,9 +316,11 @@ async function send(retry=null,continuation=null){
  if(!reuse&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
  if(!reuse&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
  const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
+ const draftKey=composerKey,desktopDraft=S.desktop&&!chat?pendingAccess.get(draftKey):undefined;
  job='starting';updateSend();
  try{
-  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,web:S.preferences.web||'off',sources:reuse?null:sources,picture,retry,continue:continuation});
+  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode,tools,web:S.preferences.web||'on',sources:reuse?null:sources,picture,retry,continue:continuation});
+  if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
   job=resp.job;
   if(version===composerVersion){
    if(!reuse){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
@@ -364,13 +376,13 @@ function library(scoped=false){
  dialog('Files',p(fmt(S.stats.files)+' indexed files. Use + to add a file to your draft.'),q,box('line',box('stretch',pr),box('stretch',kind)),out);q.focus();find()
 }
 $('library').onclick=()=>library(!!project);
-const webInfo='Auto lets the local model turn factual questions into short public searches. On also tries less obvious requests. Queries may contain words from your message. Search providers can include DuckDuckGo, Wikipedia, Stack Exchange and Mwmbl. The app visits public result pages and checks drafts locally. Turn search off for sensitive work.';
+const webInfo='Web is on by default for new and existing chats. Auto focuses on factual questions. Off disables automatic searches. Search providers and stores receive public search terms and see your IP address. Product searches may include the item, region, memory type and capacity. To check compatibility, Local AI can open the manufacturer page for your motherboard model.';
 $('webMode').onclick=()=>{
  const options=box('radio-row');
  for(const [k,label] of [['off','Off'],['auto','Auto'],['on','On']]){
   options.append(button(label,async()=>{await setPrefs({web:k});close();draft.focus()},S.preferences.web===k?'selected':''))
  }
- dialog('Web search',options,p(webInfo),small('Applies across chats. Files, memory and transcripts stay out of query planning. Research runs separately from desktop commands. Automatic search pauses for attachments. Researched replies cannot use local tools.'),button('Enter a search manually',webPanel,'row','globe'))
+ dialog('Web search',options,p(webInfo),small('Applies across chats. Local AI can inspect your PC first and then search. The full hardware report, files and saved notes stay local. Web pages and ads cannot issue desktop commands.'),button('Enter a search manually',webPanel,'row','globe'))
 };
 function webPanel(){
  let q=input('','Enter a public search query'),out=box('stack');
@@ -410,15 +422,15 @@ $('exportFile').onchange=async e=>{
  }catch(e){dialog('Import failed',p(e.message),button('Try another file',()=>$('exportFile').click(),'primary'))}
 };
 async function pythonPanel(){
- const id=chat?.id,access=S.desktop?await post('desktop',{id}):{mode:'off'};
- if(id!==chat?.id)return;
+ const target=desktopTarget(),key=composerKey,access=S.desktop?await post('desktop',target):{mode:'off'};
+ if(key!==composerKey)return;
  const direct=access.mode!=='off';
  let code=input('print(sum(range(1, 101)))','Python source',8);code.className='code';code.spellcheck=false;
  const out=el('pre','code','Output appears here.');
  const description=direct?'This script runs on your PC with your files and network available. '+(access.mode==='full'?'Full access runs it immediately.':'You will review the command first.'):'Offline Python has no access to your home folder.';
  const run=button(direct?'Run on this PC':'Run in sandbox',async()=>{
   run.disabled=true;out.textContent='Running…';
-  try{out.textContent=(await post('python',{id,execution:access.mode,code:code.value})).output||'(No output)'}
+  try{out.textContent=(await post('python',{...target,execution:access.mode,code:code.value})).output||'(No output)'}
   catch(e){out.textContent=e.message}finally{run.disabled=false}
  },'primary','code');
  dialog(direct?'Python on this PC':'Python sandbox',p(description),code,run,out)
@@ -489,7 +501,16 @@ async function settings(tab='Model'){
   }
  }
  if(tab==='Desktop'&&S.desktop){
-  const id=chat?.id,access=await post('desktop',{id});
+  const id=chat?.id,key=composerKey,target=desktopTarget();
+  let access;
+  try{access=await post('desktop',target)}
+  catch(e){
+   if(!target.desktopDraft||!e.message.includes('has expired'))throw e;
+   dialog('Desktop access',p(e.message),button('Choose access again',()=>{
+    pendingAccess.delete(key);desktopStatus();settings('Desktop')
+   },'primary'));return
+  }
+  if(key!==composerKey||ver!==settingsVersion)return;
   const scope=select([['chat','This chat'],['default','Desktop default']],'chat');
   scope.id='desktopScope';
   const note=small(''),levels=el('fieldset','access-options');
@@ -510,22 +531,23 @@ async function settings(tab='Model'){
    const global=scope.value==='default';
    for(const option of levels.querySelectorAll('input'))option.checked=option.value===(global?access.defaultMode:access.mode);
    note.textContent=global?'Applies to new and existing chats without their own setting.'+(access.override?' This chat keeps its own setting.':''):
-    (id?(access.override?'This chat has its own setting.':'This chat follows the desktop default.'):'Applying a setting here starts a new chat.')+' Desktop default · '+accessLabels[access.defaultMode];
+    (id?(access.override?'This chat has its own setting.':'This chat follows the desktop default.'):'Your choice stays with this draft and saves when you send the first message.')+' Desktop default · '+accessLabels[access.defaultMode];
    apply.textContent=global?'Save desktop default':'Apply to this chat';
-   reset.hidden=global||!id||!access.override
+   reset.hidden=global||!access.override
   }
   async function save(value){
-   if(id!==chat?.id){await settings('Desktop');return}
+   if(key!==composerKey){await settings('Desktop');return}
    const global=scope.value==='default';
    scope.disabled=levels.disabled=apply.disabled=reset.disabled=true;
    try{
-    const response=await post('desktop',global?{id,defaultMode:value}:{id,project,mode:value});
-    if(!global&&!id&&response.id&&!chat&&apply.isConnected&&modal.open){
-     await openChat(response.id,null,true);await sidebar()
+    const response=await post('desktop',{...target,...(global?{defaultMode:value}:{mode:value})});
+    if(!id){
+     if(response.desktopDraft)pendingAccess.set(key,response.desktopDraft);
+     else pendingAccess.delete(key)
     }
     await desktopStatus();
     if(ver===settingsVersion&&apply.isConnected&&modal.open){
-     close();notify(global?'Desktop default saved.':value==='default'?'This chat now follows the desktop default.':'Chat access saved.')
+     close();draft.focus();notify(global?'Desktop default saved.':value==='default'?'This chat now follows the desktop default.':id?'Chat access saved.':'Access set for this draft.')
     }
    }finally{scope.disabled=levels.disabled=apply.disabled=reset.disabled=false}
   }

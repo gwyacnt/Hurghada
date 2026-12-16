@@ -1,5 +1,5 @@
 """Desktop-only host tools with persistent, user-selected access. Never accepts or stores passwords."""
-import os, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading
+import contextlib, os, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading
 from pathlib import Path
 from urllib.parse import urlparse,unquote
 if __name__!='__main__':import features as f
@@ -7,6 +7,50 @@ HOME=Path.home()
 PERMISSION_LOCK=threading.Lock()
 REVISION=0
 MODES=('off','ask','full')
+_DRAFT_LOCK=threading.RLock()
+_DRAFTS={}
+
+class _Draft:
+    """A pending native approval, held only for the lifetime of this desktop."""
+    def __init__(self,project):
+        self.token=secrets.token_urlsafe(32)
+        self.project=project
+        self.mode=None
+
+def draft(d,*,new=False):
+    if d.get('_desktop') is not True or d.get('id'):
+        raise ValueError('Draft access is only available for a new desktop chat.')
+    token=d.get('desktopDraft')
+    project=d.get('project') or None
+    if project and (not isinstance(project,str) or len(project)>512):
+        raise ValueError('Choose an available project for this draft.')
+    if not token and new:return _Draft(project)
+    with _DRAFT_LOCK:
+        item=_DRAFTS.get(token) if isinstance(token,str) else None
+        if not item or item.project!=project:
+            raise ValueError('This draft access setting has expired. Choose access again.')
+        return item
+
+def clear_drafts():
+    with _DRAFT_LOCK:_DRAFTS.clear()
+
+@contextlib.contextmanager
+def sending_draft(d):
+    # Keep the choice available for a failed send. Consume only after commit.
+    with _DRAFT_LOCK:
+        item=draft(d)
+        d['_approvedDraft']=item
+        try:
+            yield
+            _DRAFTS.pop(item.token,None)
+        finally:
+            d.pop('_approvedDraft',None)
+
+def apply_draft(c,cid,d):
+    item=d.pop('_approvedDraft',None)
+    if not isinstance(item,_Draft) or item is not draft(d) or item.mode not in MODES:
+        raise ValueError('Choose access for this draft again.')
+    c.execute('INSERT INTO desktop_override VALUES(?,?)',(cid,item.mode))
 
 def invalidate():
     # Closing the desktop or changing access cancels outstanding authorizations.
@@ -20,7 +64,13 @@ def revision():
 def state(c,cid):
     default=c.execute('SELECT mode FROM desktop_default WHERE id=1').fetchone()
     default=default[0] if default else 'off'
-    row=c.execute('SELECT mode FROM desktop_override WHERE chat_id=?',(cid,)).fetchone() if cid else None
+    if isinstance(cid,_Draft):
+        with _DRAFT_LOCK:
+            if cid.mode and _DRAFTS.get(cid.token) is not cid:
+                raise ValueError('This draft access setting has expired. Choose access again.')
+            row=(cid.mode,) if cid.mode else None
+    else:
+        row=c.execute('SELECT mode FROM desktop_override WHERE chat_id=?',(cid,)).fetchone() if cid else None
     return {'mode':row[0] if row else default,'defaultMode':default,'override':bool(row),
             'terminal':bool(shutil.which('gnome-terminal') and shutil.which('sudo'))}
 
@@ -37,15 +87,31 @@ def configure(c,cid,d,*,create=None):
     current=state(c,cid)
     if choice=='full' and (current['defaultMode']!='full' if global_choice else current['mode']!='full' or not current['override']):
         scope='all desktop chats that use the default' if global_choice else 'this desktop chat'
+        persistence=('This applies to the draft now and is saved with the first message. '
+                     if isinstance(cid,_Draft) and not global_choice else
+                     'This choice survives restarts until you change it in Settings → Desktop. ')
         message=('Enable Full access for '+scope+'?\n\n'
                  'The assistant can run commands and Python on this PC without further app approval. '
                  'It can read, modify or delete your files, use credentials available to your account, '
                  'open apps and access the network. Only use this with trusted content.\n\n'
-                 'This choice survives restarts until you change it in Settings → Desktop. '
+                 +persistence+
                  'Linux permissions and sudo authentication still apply. Phone and scheduled requests cannot run desktop commands.')
         if not confirm('Local AI · Full access',message,'Enable Full access'):
             raise ValueError('Full access was not enabled.')
     if revision()!=before:raise ValueError('Desktop settings changed. Please retry.')
+    if isinstance(cid,_Draft) and not global_choice:
+        with _DRAFT_LOCK:
+            if revision()!=before:raise ValueError('Desktop settings changed. Please retry.')
+            state(c,cid)
+            if choice=='default':
+                _DRAFTS.pop(cid.token,None)
+                cid.mode=None
+            else:
+                cid.mode=choice
+                _DRAFTS[cid.token]=cid
+                if len(_DRAFTS)>128:_DRAFTS.pop(next(iter(_DRAFTS)))
+            invalidate()
+            return state(c,cid)
     with c:
         if create:create()
         if global_choice:

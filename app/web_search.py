@@ -17,6 +17,7 @@ from urllib3.exceptions import HTTPError
 from evidence import _clean, _public_url
 
 _DDG = 'https://html.duckduckgo.com/html/'
+_LITE = 'https://lite.duckduckgo.com/lite/'
 _MWMBL = 'https://api.mwmbl.org/api/v2/search/'
 _WIKI = 'https://en.wikipedia.org/w/rest.php/v1/search/page'
 _STACK = 'https://api.stackexchange.com/2.3/search/excerpts'
@@ -50,7 +51,7 @@ def _get(endpoint, params, deadline):
             return b''
     # Preparing the request directly avoids netrc, ambient proxy configuration, and cookie jars.
     headers = {'User-Agent': 'LocalAI/1.0 (desktop research tool)', 'Accept-Encoding': 'identity',
-               'Accept': 'text/html' if endpoint == _DDG else 'application/json'}
+               'Accept': 'text/html' if endpoint in (_DDG, _LITE) else 'application/json'}
     req = requests.Request('GET', endpoint, params=params, headers=headers).prepare()
     with contextlib.closing(requests.adapters.HTTPAdapter(max_retries=0)) as adapter:
         with adapter.send(req, stream=True, verify=True, proxies={},
@@ -90,6 +91,20 @@ def _direct_link(href):
 
 def _rows(endpoint, body, site='stackoverflow'):
     """Yield title, URL and snippet triples. Keep only organic results."""
+    if endpoint == _LITE:
+        doc = BeautifulSoup(body.decode('utf-8', 'replace'), 'html.parser')
+        for link in doc.select('a.result-link[href]')[:24]:
+            tr = link.find_parent('tr')
+            following = tr.find_next_sibling('tr') if tr else None
+            snippet = following.select_one('.result-snippet') if following else None
+            if not snippet or tr.select_one('.badge--ad, .result-sponsored, .ad-label'):
+                continue
+            try:
+                url = _direct_link(link['href'])
+            except (TypeError, ValueError):
+                continue
+            yield link.get_text(' ', strip=True), url, snippet.get_text(' ', strip=True)
+        return
     if endpoint == _DDG:
         doc = BeautifulSoup(body.decode('utf-8', 'replace'), 'html.parser')
         for row in doc.select('.result:not(.result--ad)')[:24]:
@@ -307,8 +322,10 @@ def _rank(rows, words, limit, query=''):
             continue
         if {'hours', 'opening'} <= wanted and not (hits - {'hours', 'opening', 'times'}):
             continue
-        if time_sensitive and words and words[0] not in hits:
-            continue
+        if time_sensitive:
+            anchors = wanted - {'latest','stable','current','release','version','today','currently','newest','price','official'}
+            if anchors and not (anchors & hits):
+                continue
         authority = host.endswith(('.gov', '.edu', '.gov.uk', '.ac.uk', '.int')) or host.startswith(('docs.', 'developer.', 'manual.'))
         score = (len(hits) + 0.45 * len(wanted & title_words)) / max(1, len(wanted))
         score += 0.38 * authority + 0.72 / (pos + 1)
@@ -357,8 +374,11 @@ def _lookup(query, limit, deadline, result):
                 subject = query
             providers.append((_WIKI, {'q': subject, 'limit': 8}))
         providers.append((_MWMBL, {'q': query}))
+        providers.insert(1, (_LITE, {'q': query}))
     rows, docs = [], []
     for index, (endpoint, params) in enumerate(providers):
+        if endpoint == _LITE and len(result) >= min(limit, 2):
+            break
         remaining = deadline - time.monotonic()
         if remaining <= 0.05:
             break

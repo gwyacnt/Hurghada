@@ -28,7 +28,7 @@ class ResearchTests(unittest.TestCase):
         self.lookup=stack.enter_context(patch.object(web.web_search,'search',return_value=[dict(PAGE,kind='search'),dict(OTHER,kind='search')]))
         self.fetch=stack.enter_context(patch.object(web.web_pages,'fetch_page',side_effect=lambda url,q,timeout:PAGE if url==PAGE['url'] else OTHER))
         chat.init();self.c=stack.enter_context(closing(chat.connect()))
-        self.assertEqual(chat.preferences(self.c)['web'],'off')
+        self.assertEqual(chat.preferences(self.c)['web'],'on')
         server.api(self.c,'preferences',{'web':'auto','memory':'private saved memo'})
         with self.c:
             self.c.execute("INSERT INTO chats VALUES('a','Sample',NULL,1,1,'local',NULL)")

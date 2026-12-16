@@ -24,10 +24,19 @@ body{-webkit-font-smoothing:antialiased;font-synthesis:none;letter-spacing:-.006
 input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .chip{margin-right:4px}small{line-height:1.5}
 @media(max-width:600px){#modelName{max-width:155px}main{padding-top:env(safe-area-inset-top)}#bottom{padding-bottom:max(12px,env(safe-area-inset-bottom))}#sidebar{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}.item{min-height:42px}.controls button{min-height:40px}.actions .icon{min-height:35px;min-width:34px}.turn.user .actions{opacity:.9}.actions{gap:4px}.heading button{min-height:36px}#tabs{flex-wrap:wrap}#tabs button{padding:4px 6px}.dialog{width:96vw}#hint{max-width:100px}}
 #tabs{flex-wrap:wrap;gap:2px}#tabs button{padding-inline:8px}
-#desktopFlag{flex:none;font-size:13px;border:1px solid var(--border);border-radius:18px;min-height:32px;padding:5px 10px;gap:6px;color:var(--sub)}
-#desktopFlag svg{height:14px;width:14px}
-#desktopFlag[data-mode=full]{color:var(--danger);border-color:currentColor}
-#desktopFlag.paused{border-style:dashed;color:var(--dim)}
+#composerMeta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:6px 5px 0}
+#composerOptions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:100%}
+#composerOptions button{font-size:13px;font-weight:500;line-height:1.3;letter-spacing:-.1px;min-height:32px;border-radius:12px;padding:5px 9px;gap:6px;white-space:nowrap;color:var(--dim)}
+#composerOptions button:hover:not(:disabled){background:var(--hover);color:var(--ink)}
+#composerOptions i,#composerOptions svg{width:16px;height:16px;flex:none}
+#composerOptions button>i:last-child,#composerOptions button>i:last-child :is(i,svg){width:13px;height:13px}
+#composerOptions button>i:last-child{opacity:.76;margin-inline-start:-2px}
+#composerOptions #desktopFlag[data-mode=full]{color:var(--danger)}
+#composerOptions #desktopFlag.paused{color:var(--dim);text-decoration:underline dashed;text-underline-offset:3px}
+#composerOptions #webMode.enabled{color:#92c6ff;background:#4d9af514}
+#composerOptions #webMode.enabled:hover:not(:disabled){background:#4d9af525}
+[data-theme=light] #composerOptions #webMode.enabled{color:#165b9e}
+#composerMeta #footnote{padding:0 6px;min-height:0;line-height:1.45;text-align:right;font-size:11.5px}
 #content .access-options{min-width:0;padding:0;border:0;margin-inline:0;display:grid;gap:6px}
 .access-options legend{font-weight:550;margin-bottom:6px;padding:0}
 .access-option{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--border);cursor:pointer}
@@ -37,7 +46,15 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .ch
 .access-actions button{white-space:normal}
 .system-readings{min-width:0;max-width:100%;font-size:13px}
 .system-readings .code{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;color:var(--sub);font-size:13px}
-@media(max-width:600px){#desktopFlag{font-size:12px;padding:4px 8px}#desktopFlag i{display:none}#desktopFlag+#model{padding-inline:6px;gap:4px}}
+@media(max-width:620px),(min-width:851px) and (max-width:950px){
+ #composerMeta{margin:5px 1px 0;gap:2px 6px}
+ #composerOptions button{min-height:38px;font-size:12.5px;padding-inline:8px;gap:5px}
+ #composerMeta #footnote{text-align:center;width:100%;font-size:11.5px}
+}
+@media(max-width:345px){
+ #composerOptions{gap:0}
+ #composerOptions button{font-size:12px;padding-inline:5px;gap:4px}
+}
 
 .body .local-process{margin:1rem 0 1.15rem;display:flex;justify-content:center;max-width:100%;padding:0}
 .body svg.local-flowchart{width:100%;height:auto;max-width:340px;display:block;color:var(--ink);font-family:inherit}
@@ -56,12 +73,9 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .ch
 .cutoff button:hover{background:var(--hover)}
 @media(max-width:550px){.ref-links{grid-template-columns:1fr}.ref-link{padding:9px 10px}.body svg.local-flowchart{max-width:290px}}
 
-.controls #webMode{font-size:14px;white-space:nowrap;gap:6px}
-#webMode.enabled{background:rgba(78,154,245,.14);color:#89c5ff}
-[data-theme=light] #webMode.enabled{color:#165b9e}
 .web-state{font-size:13px;color:var(--dim);line-height:1.55;margin-top:12px}
 .ref-details p{overflow-wrap:anywhere;line-height:1.5}
-@media(max-width:480px){.controls #webMode,.controls #tools{padding:5px 7px;font-size:13px}.controls #hint{min-width:0}}
+@media(max-width:480px){.controls #tools{padding:5px 7px;font-size:13px}.controls #hint{min-width:0}}
 @media(max-width:358px){.controls #tools i{display:none}.controls{gap:1px}}
 /* Dictation */
 .voice-buttons,.voice-meta,.voice-track,#voiceWave,#voiceProblem{display:flex;align-items:center}
@@ -94,4 +108,4 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .ch
 #micTest:hover:not(:disabled){background:var(--active)}
 .voice-meter{height:7px;margin:14px 0;border-radius:8px;background:var(--border);overflow:hidden}
 .voice-fill{width:0;height:100%;border-radius:inherit;background:#10a37f;transition:width 80ms linear}
-@media(max-width:385px){.controls{gap:1px}.controls #tools i{display:none}#micSettings{min-width:22px}.controls #webMode,.controls #tools{padding-inline:4px}}
+@media(max-width:385px){.controls{gap:1px}.controls #tools i{display:none}#micSettings{min-width:22px}.controls #tools{padding-inline:4px}}

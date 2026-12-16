@@ -108,11 +108,15 @@ def api(c,key,d):
     if key=='desktop':
         if d.get('_desktop') is not True:raise ValueError('Desktop access can only be granted on the PC.')
         cid=d.get('id')
+        if d.get('draft') is True or d.get('desktopDraft'):
+            pending=control.draft(d,new=True)
+            settings=control.configure(c,pending,d)
+            return dict(settings,desktopDraft=pending.token if settings['override'] else '')
         if cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
         if not cid and 'mode' in d and 'defaultMode' not in d:
             cid=chat.uid()
             def create():
-                c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'Desktop session',d.get('project') or None,time.time(),time.time()))
+                c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'New chat',d.get('project') or None,time.time(),time.time()))
             return dict(control.configure(c,cid,d,create=create),id=cid)
         return control.configure(c,cid,d)
     if key=='models':return options()
@@ -186,7 +190,11 @@ def api(c,key,d):
         rows=evidence.normalize_sources(f.research(d.get('q','')))
         if not rows:raise ValueError('Search returned no usable HTTPS links. Try another query.')
         return rows
-    if key=='send':return chat.begin(c,d)
+    if key=='send':
+        d.pop('_approvedDraft',None)
+        if d.get('desktopDraft'):
+            with control.sending_draft(d):return chat.begin(c,d)
+        return chat.begin(c,d)
     if key in ['job','stop']:
         j=chat.jobs.get(d['id'])
         if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')
@@ -207,7 +215,8 @@ def api(c,key,d):
         if execution!='off':
             if d.get('_desktop') is not True:raise ValueError('Direct Python is available only on the PC.')
             cid=d.get('id')
-            if cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
+            if d.get('desktopDraft'):cid=control.draft(d)
+            elif cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
             ticket=(execution,control.revision())
             if execution not in ('ask','full') or control.state(c,cid)['mode']!=execution:
                 raise ValueError('Desktop access changed. Reopen Python to check the current setting.')
@@ -292,6 +301,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()
                 dictation.close()
                 control.invalidate()
+                control.clear_drafts()
                 return self.send({'ok':True})
             if key=='login':
                 if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()

@@ -67,14 +67,22 @@ class PublicSearch(unittest.TestCase):
         self.assertNotIn('<b>', rows[0]['text'])
         self.assertEqual(backend.call_count, 1)
 
+    def test_html_fallback_uses_organic_results_only(self):
+        page=b"""<table><tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcatalog.example.org%2Fitem">Travel adapter</a></td></tr>
+        <tr><td class="result-snippet">European travel adapter comparison</td></tr>
+        <tr><td><a class="result-link" href="https://invalid.example.org">Missing excerpt</a></td></tr></table>"""
+        with patch.object(w, '_get', side_effect=lambda url,*a:page if url==w._LITE else b''):
+            rows=w.search('travel adapter')
+        self.assertEqual([x['url'] for x in rows],['https://catalog.example.org/item'])
+
     def test_providers_and_types(self):
         wiki = {'pages': [{'key': 'Blue_whale', 'title': 'Blue whale',
                            'excerpt': 'A <span class="searchmatch">blue whale</span> is a marine mammal.'}, None]}
         extra = api({'url': 'https://marine.example.edu/blue', 'title': 'Blue whale range', 'content': 'Blue whale data.'},
                     {'url': 'https://marine.example.edu/red', 'title': 'Cedar', 'content': 'Forest.'}, {})
-        with patch.object(w, '_get', side_effect=[b'', json.dumps(wiki).encode(), extra]) as get:
+        with patch.object(w, '_get', side_effect=[b'',b'', json.dumps(wiki).encode(), extra]) as get:
             result = w.search('blue whale')
-        self.assertEqual([x.args[0] for x in get.call_args_list], [w._DDG, w._WIKI, w._MWMBL])
+        self.assertEqual([x.args[0] for x in get.call_args_list], [w._DDG, w._LITE, w._WIKI, w._MWMBL])
         self.assertEqual(len(result), 2)
         self.assertIn('https://en.wikipedia.org/wiki/Blue_whale', [r['url'] for r in result])
         for r in result:
@@ -84,9 +92,9 @@ class PublicSearch(unittest.TestCase):
     def test_technical_routing_and_backoff(self):
         for tech, host in [('Python', 'stackoverflow.com'), ('Linux', 'unix.stackexchange.com')]:
             data = dict(backoff=12, items=[dict(title=f'{tech} examples', excerpt='one &amp; two', question_id=123)])
-            with patch.object(w, '_get', side_effect=[b'', json.dumps(data).encode(), b'']) as get:
+            with patch.object(w, '_get', side_effect=[b'', b'', json.dumps(data).encode(), b'']) as get:
                 rows = w.search(tech)
-            self.assertEqual(get.call_args_list[1].args[0], w._STACK)
+            self.assertEqual(get.call_args_list[2].args[0], w._STACK)
             self.assertEqual(urlsplit(rows[0]['url']).hostname, host)
             self.assertEqual(rows[0]['text'], 'one & two')
             self.assertGreater(w._COOLDOWN[w._STACK], time.monotonic())
@@ -178,10 +186,10 @@ class PublicSearch(unittest.TestCase):
                  'https://docs.python.org/library/other.html?highlight=collection.merge_items']
         answers = json.dumps({'items': [dict(question_id=701, score=15,
                              body=''.join(f'<a href="{u}">Source</a>' for u in links))]}).encode()
-        with patch.object(w, '_get', side_effect=[b'', questions, answers, b'']) as get:
+        with patch.object(w, '_get', side_effect=[b'', b'', questions, answers, b'']) as get:
             result = w.search('Is collection.merge_items available in Python 3.14?')
-        self.assertEqual(get.call_args_list[1].args[1]['q'], 'collection.merge_items')
-        self.assertEqual(get.call_args_list[2].args[0], w._ANSWERS + '701/answers')
+        self.assertEqual(get.call_args_list[2].args[1]['q'], 'collection.merge_items')
+        self.assertEqual(get.call_args_list[3].args[0], w._ANSWERS + '701/answers')
         self.assertEqual([row['url'] for row in result], [target])
         self.assertIn('citation', result[0]['text'])
         self.assertEqual(w._symbol('Which Python version introduced the samplemodule module?'), 'samplemodule')

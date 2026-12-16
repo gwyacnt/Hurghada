@@ -18,7 +18,7 @@ SRC = PKG.parent / "app"
 DEPENDENCIES = """python3-venv python3-bs4 python3-requests python3-pil python3-markdown-it
 python3-cryptography python3-gi gir1.2-webkit2-4.1 python3-gi-cairo cmake ninja-build
 bubblewrap libseccomp2 espeak-ng poppler-utils poppler-data fonts-dejavu-core git curl gnome-terminal
-librsvg2-common libgtk-3-bin libglib2.0-bin pulseaudio-utils
+librsvg2-common libgtk-3-bin libglib2.0-bin pulseaudio-utils iso-codes
 zenity build-essential mesa-vulkan-drivers libvulkan1 zstd libgomp1 libjpeg62-turbo
 libpng16-16t64 libwebp7 libtiff6 libopenjp2-7 libarchive13t64 libgif7 desktop-file-utils
 ca-certificates iproute2 libcurl4t64 openssl""".split()

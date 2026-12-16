@@ -80,7 +80,6 @@
           <div class="controls">
             <button type="button" class="icon" id="add" data-icon="plus" title="Attach files" aria-label="Attach files"></button>
             <button type="button" id="tools"><i data-icon="sliders"></i>Tools</button>
-            <button type="button" id="webMode" title="Web search" aria-label="Web search options"><i data-icon="globe"></i><span id="webLabel">Web off</span></button>
             <div class="push" id="hint" role="status"></div>
             <div class="voice-buttons">
               <button type="button" id="mic" class="icon" data-icon="mic" title="Dictate (Ctrl+Shift+D)" aria-label="Dictate" hidden></button>
@@ -89,7 +88,12 @@
             <button id="send" class="icon" aria-label="Send message" title="Send message" data-icon="up" disabled></button>
           </div>
         </form>
-        <div id="footnote"></div>
+        <div id="composerMeta">
+          <div id="composerOptions" role="group" aria-label="Chat options">
+            <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>
+          </div>
+          <div id="footnote"></div>
+        </div>
         <section id="resume"></section>
       </div>
     </div>
