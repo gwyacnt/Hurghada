@@ -184,7 +184,7 @@ def terminal_review(path,full=False):
                               stdout=output,stderr=subprocess.STDOUT,cwd=HOME,timeout=150)
         output.seek(0)
         (path.parent/'result').write_bytes(('Exit '+str(result.returncode)+'\n').encode()+output.read(10000))
-def screenshot():
+def _share_screen():
     from gi.repository import Gio,GLib
     bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
     loop=GLib.MainLoop()
@@ -207,7 +207,43 @@ def screenshot():
         if GLib.MainContext.default().find_source_by_id(timer):GLib.source_remove(timer)
     file=urlparse(reply.get('uri',''))
     if file.scheme!='file' or file.netloc not in ('','localhost'):raise ValueError('No screenshot was shared.')
-    return f.local_image(Path(unquote(file.path)))
+    return Path(unquote(file.path))
+
+def screenshot():
+    return f.local_image(_share_screen())
+
+def capture_draft(c):
+    """Only the signed-in desktop client can ask the OS for an interactive capture."""
+    from PIL import Image, ImageOps
+    import base64, io, time
+    try:
+        source=_share_screen()
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError('Screen capture is unavailable. You can paste a screenshot into your message.') from exc
+    token=secrets.token_hex(16)
+    path=f.DATA/'uploads'/token
+    created=False
+    try:
+        with Image.open(source, formats=('JPEG','PNG','WEBP')) as im:
+            if im.width*im.height>40_000_000:raise ValueError('Choose a smaller area to capture.')
+            with path.open('xb') as dest:
+                created=True
+                frame=ImageOps.exif_transpose(im).convert('RGB')
+                frame.info.clear()
+                frame.save(dest,format='PNG')
+            frame.thumbnail((1280,1280),Image.Resampling.LANCZOS)
+            with io.BytesIO() as data:
+                frame.save(data,format='JPEG',quality=85)
+                preview=base64.b64encode(data.getvalue()).decode('ascii')
+        size=path.stat().st_size
+        with c:c.execute('INSERT INTO pending VALUES(?,?,?,?,?,?)',
+                         (token,'Screenshot.png',str(path),'image/png',size,time.time()))
+    except Exception:
+        if created:path.unlink(missing_ok=True)
+        raise
+    return {'id':token,'name':'Screenshot.png','kind':'upload','size':size,'mime':'image/png','preview':preview}
 
 def native_python(code,files):
     """Prepare a visible script that runs with the signed-in user's ordinary permissions."""

@@ -1,5 +1,33 @@
 #!/bin/bash
+# Keep all application setup in the desktop account, even on a minimal Debian install.
 set -euo pipefail
 umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd -- "$(dirname -- "$0")"
+if [[ ! -x /usr/bin/python3 ]] || ! /usr/bin/python3 -BI -c 'import argparse, platform, tempfile, zipfile' 2>/dev/null; then
+    for option in "$@"; do
+        case "$option" in
+            --check) echo 'Missing Debian package: python3. Run ./setup to install prerequisites.' >&2; exit 1 ;;
+            -h|--help)
+                echo 'Usage: ./setup [--skip-gemma] [--skip-video] [--skip-voice] [--skip-images] [--check | --stage-only | --plan]'
+                echo 'A normal install first installs Python 3 through apt. Full help is available after installing python3.'
+                exit 0 ;;
+        esac
+    done
+    if (( EUID == 0 )); then echo 'Run setup as your desktop user.' >&2; exit 1; fi
+    # shellcheck source=/dev/null
+    source /etc/os-release
+    if [[ ${ID:-} != debian || ${VERSION_ID:-} != 13 || $(uname -m) != x86_64 ]]; then
+        echo 'This release requires Debian 13 x86-64.' >&2
+        exit 1
+    fi
+    echo 'Installing the system Python interpreter before checking desktop dependencies.'
+    # A fresh Debian install with a root password may not have sudo yet.
+    if [[ -x /usr/bin/sudo ]]; then
+        /usr/bin/sudo /usr/bin/apt-get update
+        /usr/bin/sudo /usr/bin/apt-get install --no-install-recommends --no-remove python3 ca-certificates
+    else
+        /usr/bin/su -s /bin/sh -c '/usr/bin/apt-get update && /usr/bin/apt-get install --no-install-recommends --no-remove python3 ca-certificates' root
+    fi
+fi
 exec /usr/bin/python3 -B -I packaging/install.py "$@"

@@ -22,6 +22,7 @@
     <nav>
       <button id="new" class="row"><i data-icon="write"></i>New chat<kbd>Ctrl K</kbd></button>
       <button id="library" class="row"><i data-icon="files"></i>Files</button>
+      <button id="creations" class="row" aria-haspopup="dialog"><i data-icon="image"></i>Creations</button>
       <label class="search"><i data-icon="search"></i><input id="query" type="search" placeholder="Search chats" aria-label="Search chats"></label>
     </nav>
     <div id="list">
@@ -80,7 +81,7 @@
             </div>
           </div>
           <div class="controls">
-            <button type="button" class="icon" id="add" data-icon="plus" title="Attach files" aria-label="Attach files"></button>
+            <button type="button" class="icon" id="add" data-icon="plus" title="Attach files or create media" aria-label="Attach files or create media" aria-haspopup="dialog"></button>
             <button type="button" id="tools"><i data-icon="sliders"></i>Tools</button>
             <div class="push" id="hint" role="status"></div>
             <div class="voice-buttons">

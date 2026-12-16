@@ -1,38 +1,52 @@
 # Qwen Desk Kit
 
-Run a local Qwen chat workspace from a single GNOME launcher. This project connects Strata, existing open-source tools, private conversation imports and a small Android companion. It does not host your chats. The desktop entry is named **Local AI**. This independent project is unaffiliated with OpenAI, the LocalAI inference project or the upstream authors.
+Run local chat, research, image editing, video generation and dictation from one GNOME app. Qwen Desk Kit installs existing open-source runtimes and models and connects them to a private desktop workspace. See [credits and model terms](CREDITS.md) before installing.
 
 ## Install on Debian 13
 
-This preview targets Debian 13 x86-64, GNOME, systemd user services, Python 3.13 and an AMD GPU supported by Strata HIP. The tested host used a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Use an ordinary desktop account with access to the AMD render and compute devices. Close any other large model before setup.
+This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **152 GB free** for a fresh default install and temporary conversion files. Close other large models first.
+
+[Download the source ZIP](https://github.com/gwyacnt/qwen-desk-kit/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Run one command as your desktop user.
 
 ```sh
-git clone https://github.com/gwyacnt/qwen-desk-kit.git
-cd qwen-desk-kit
-./setup
+bash setup
 ```
 
-Open **Local AI** in GNOME. The first launch loads Qwen4 35B A3B with High reasoning by default. Change it in **Settings and tools > Model > Qwen4 reasoning**. Off, Low and High are available. The response footer shows native input and output tokens including tool loops, when reported by the engine. Use `gtk-launch org.localai.Workspace` to open the app from a terminal.
+With a Git checkout, `./setup` and `./.setup` run the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It also checks playback, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
 
-The setup command checks Debian packages and GPU permissions, installs the signed Strata runtime, runs its launch planner and downloads the selected weights and CPU vision projector. It also builds Whisper, prepares local speech and OCR, installs a private Python tool environment and downloads SD Turbo for images. It tests the tools before registering the launcher. Allow time for large downloads. Run the same command to reuse verified files after an interruption.
+You need an internet connection during setup and administrator access for missing system packages. Debian may ask for your password and confirmation. A user without access to the GPU devices may need an administrator to grant access and a fresh login. Setup leaves accounts and device permissions alone. Keep your models, credentials and chat databases outside the source checkout.
 
-### Choose a model for each mode
+Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. The app uses one resident chat model across all chats and the paired phone. Switch below the composer. Change the two assignments in **Settings and tools → Model → Apply models**.
 
-The switch below the message box selects **Normal** or **Unrestricted**. Set both choices under **Settings and tools → Model**, then select **Apply models**. An active reply must finish before switching. Your desktop and paired phone share one inference service. The mode controls the chat model only. Access to commands, web research, microphone input and SD Turbo image generation has separate controls. Individual models can still decline requests. There is no built-in video renderer.
+| Default | Installed by the normal setup command |
+| --- | --- |
+| Normal | Qwen4 35B A3B IQ3 at High effort, Strata HIP, 16,384 tokens |
+| Unrestricted | [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) BF16, CPU and Vulkan, 16,384 tokens |
+| Images in both modes | FLUX.2 Klein 4B and its reference-image editor. SD Turbo is a compatibility fallback for text-only creation. |
+| Videos in both modes | FastWan 2.2 5B, Wan VAE, UMT5 and local H.264 playback |
+| Inputs and tools | Whisper Base, FFmpeg and FFprobe, OCR, document tools, speech synthesis and screen capture through the desktop portal |
 
-Select the **bar chart** beside the model name for the loaded model, context window, last measured draft, conversation token totals, GPU and system RAM, and speed when available. The context meter is per request. Total tokens can exceed one window because of repeated calls, tools and review passes. Older replies may lack counters. The model service and hardware figures include other activity.
+Web search and local tools are on by default. Local media rendering needs no online service. Switching models preserves the current web, microphone and desktop settings. Each chat model can decline requests. Desktop access has its own controls. Setup saves the verified [Android companion](PHONE.md) in the installation’s `android` directory. Account imports, phone pairing and system shutdown permissions are separate user choices. The installer cannot copy another installation’s personal settings, fonts, keys or conversations.
 
-To add [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) to the default Qwen install, use this command on a supported PC after reviewing the [upstream terms](CREDITS.md).
+Select the **bar chart** next to the model for context, branch totals, speed, VRAM and RAM. Change Qwen4 reasoning between Off, Low and High in Model settings. The Gemma installer converts the original BF16 checkpoint on the CPU and compares all 11,959,730,224 source values before removing the redundant download. Its conversion needs up to 55 GB of the space estimate above.
 
-```sh
-./setup --with-gemma
-```
+## Create and edit media
 
-This optional path downloads the original 23.92 GB BF16 checkpoint and verifies the checksum. It prepares the language model and projector locally with the pinned llama.cpp converter. It compares all 11,959,730,224 source values before removing the redundant download. Allow **55 GB extra free space** during setup and approximately 24 GB afterward. Close other models first. The default launcher uses Vulkan device 0 with a CPU/GPU split, one slot and a 16,384-token window. The 16 GB AMD GPU and 32 GB RAM configuration is the tested target. Select the add-on only after setup completes. Model files, credentials, private evaluation inputs and third-party binaries are excluded from this repository.
+Ask for a picture or clip in a normal message. The active local model distinguishes requests to render something from questions about media. If it misunderstands, use **+ → Create image** or **+ → Create video** for a direct render. The buttons work without a separate chat-model prompt. To discuss a prompt without triggering a render, type it in an ordinary draft and choose **+ → Send as chat** or press **Ctrl + Enter**. Progress and Stop appear in the chat. Large renders briefly unload the active model to free GPU memory and then restart it.
+
+- **New image** — describe the subject and framing. Choose Auto, square, portrait or landscape.
+- **Edit an image** — attach, paste or drop a PNG, JPEG, WebP or GIF and describe the change. Use **Edit image** on a prior result to keep working from it. Open the image and drag a rectangle to edit only that area. The app blends the changed area back into the original and preserves the pixels outside it. A single click adds a location to the prompt and lets the model change the whole image.
+- **New video** — describe a scene and movement. A render creates 81 frames at 16 fps, about five seconds of silent MP4. Landscape is 832 × 480, portrait is 480 × 832 and square is 640 × 640.
+- **Animate an image** — attach one picture or choose **Animate image** on a previous result. The first frame conditions the video model. Choose a matching shape to minimize center cropping. An animated GIF supplies its first frame only.
+- **Creations** — view previously generated images and clips, return to their source chats, save a copy or reuse a prompt. Originals stay intact and retries create a new branch.
+- **Ask about a recording** — attach an audio or video file to a regular message. The app samples up to two still frames and transcribes up to the first three minutes of speech from one new recording. It reports what it used. It cannot establish continuous motion between those samples. Command tools are unavailable while the model reads a recording. You can give commands in the next message.
+- **Take a screenshot** — in the desktop attachment menu, choose the area in the system dialog. The capture stays in your draft until you send it.
+
+Generation accepts one reference picture up to 40 megapixels. The upload limit is 128 MiB per file. Outputs stay in the private `data/generated` directory. Only authenticated clients can retrieve them. A mobile client uses the PC for rendering. The source models and hashes are listed in [the asset manifest](app/video_assets.py).
 
 **Optional profiles on another drive.** The model picker also recognizes preconfigured Qwen4 IQ4 and Inkling 2 Mini runtimes. The installer does not fetch these experimental profiles. If you have prepared one with Strata, keep its launcher at `bin/strata` and its matching private run plan under `config/iq4-run.json` or `config/inkling-run.json` within the runtime directory. The plan must use the model name in the corresponding client profile, localhost on port 18766, one slot and a 16,384-token context. Use only a trusted runtime you own with directory mode 0700. Link its directory at `engine/config/iq4-runtime` or `engine/config/inkling-runtime` inside the installation. Keep the drive mounted while selected. Switch back to a model on your system drive before unmounting. IQ4 uses the Qwen4 effort setting. Inkling uses medium effort. See [measurements and limitations](BENCHMARKS.md).
 
-**Storage and terms.** Allow about 70 GB free for Qwen4, 110 GB for Gyro-S or 165 GB for both, plus space for your own data. The installer stores both downloaded weights and Strata’s separate prepared model files. The planner’s download number alone understates disk use. Review [the upstream terms](CREDITS.md), particularly [SD Turbo's model terms](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md). Use `--skip-images` to omit that download. Setup asks via apt for missing Debian packages and uses your account for the rest. Never run the whole installer with sudo. Launch through GNOME so the service supplies its per-installation key. Do not start a parallel server using the standalone scripts generated by Strata.
+**Storage and terms.** Qwen4, Gyro-S and both together have base estimates of 70, 110 and 165 GB. The complete default adds about 55 GB for Gemma setup, 9 GB for FLUX and 18 GB for FastWan. The base estimate includes room for SD Turbo, tools and Strata’s prepared files. Review [the upstream terms](CREDITS.md), including [SD Turbo’s model terms](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md). Run setup as your desktop user. Launch from GNOME so the service supplies its per-installation key.
 
 | Command | Result |
 | --- | --- |
@@ -41,7 +55,10 @@ This optional path downloads the original 23.92 GB BF16 checkpoint and verifies 
 | `./setup --model qwen4` | Qwen4 35B A3B UD-IQ3_XXS, about 29.6 GB downloaded and 44 GiB installed with vision and prepared files. |
 | `./setup --model gyro` | Qwen3.8 Flash Next Gyro-S, about 59.4 GB downloaded and 81 GiB installed with vision and prepared files. |
 | `./setup --model both --phone --import-codex --import-zip /path/to/export.zip` | Install both profiles, import the selected histories and start interactive Android pairing. |
-| `./setup --skip-images --skip-voice` | Omit image generation and speech recognition. Text, document creation, OCR and read-aloud stay available. |
+| `./setup --skip-gemma` | Skip the second chat model on a smaller install. |
+| `./setup --skip-images` | Skip both image model downloads. The shared renderer is installed when video is enabled. |
+| `./setup --skip-video` | Skip video model downloads. Keep FFmpeg for attachment analysis. |
+| `./setup --skip-voice` | Skip Whisper. Keep document tools, OCR and read-aloud. |
 | `./setup --model llama` | Reuse an existing LM Studio Vulkan 2.23.1 backend, Qwen3.6 27B Q4_K_M and matching BF16 projector at the exact paths in [fallback.sh](app/fallback.sh). No LM Studio download. |
 
 Use `./setup --help` for additional options. You can set `--prefix` to a separate private, space-free installation path. The default is `$HOME/.local/share/qwen-desk-kit`. Commands below assume that directory. The source checkout stays separate from personal data. Setup preserves unrelated launchers and services.
@@ -84,9 +101,9 @@ Qwen4 now defaults to **High** reasoning. The model can use up to 4,096 reasonin
 
 Chat and inference listen on authenticated IPv4 loopback ports 18765 and 18766. The optional [phone gateway](PHONE.md) uses pinned HTTPS on the PC's Tailscale address at port 18767. Never publish your data directory, phone pairing file, relay profile, logs, API keys or signing materials. Local file permissions protect data from other ordinary accounts. Use disk encryption and private backups for protection at rest.
 
-Isolated Python and file preview workers use Bubblewrap and seccomp with no network. The desktop can extract text, recognize English, Dutch and Arabic scans, run Python, and create PDF, DOCX, XLSX and PPTX files. SD Turbo pauses the language model and restores it afterward. Automatic research uses the current question and can reuse the previous public search phrase for follow-ups. It does not send files, chat transcripts or saved memory to search providers. Query text can include words or names you typed. The default search services are DuckDuckGo, Mwmbl and Bing. Any configured provider may receive the search terms. An immediate reply to a clarification can use the earlier public request. A named public project can lead to a direct documentation check. The model sees only the retrieved text as evidence. Those services and visited sites see the PC’s public network address. No paid search key is required. Search can be unavailable or rate-limited. Turn **Web off** to keep automatic requests local.
+Isolated Python and file preview workers use Bubblewrap and seccomp with no network. The desktop can extract text, recognize English, Dutch and Arabic scans, run Python, and create PDF, DOCX, XLSX and PPTX files. Image and video rendering pause the language model and restore it afterward. Automatic research uses the current question and can reuse the previous public search phrase for follow-ups. It does not send files, chat transcripts or saved memory to search providers. Query text can include words or names you typed. The default search services are DuckDuckGo, Mwmbl and Bing. Any configured provider may receive the search terms. An immediate reply to a clarification can use the earlier public request. A named public project can lead to a direct documentation check. The model sees only the retrieved text as evidence. Those services and visited sites see the PC’s public network address. No paid search key is required. Search can be unavailable or rate-limited. Turn **Web off** to keep automatic requests local.
 
-Automatic research skips host-only questions, new attachments, image generation and scheduled runs. While answering from web evidence, the model has no desktop command tools. The PC fetches public links, related references and selected source images. An opened page can still be outdated or misleading. No account login is used. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
+Automatic research skips host-only questions, new attachments, image and video generation and scheduled runs. While answering from web evidence, the model has no desktop command tools. The PC fetches public links, related references and selected source images. An opened page can still be outdated or misleading. No account login is used. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
 
 ### Desktop access
 
@@ -104,11 +121,24 @@ Enable local tools in **Tools** for chat requests. In either direct mode, ask ab
 
 ## Performance
 
-On the test PC, Qwen4 Low passed 32 of 33 cases at a 2.29-second median, compared with 33 of 33 and 6.86 seconds through the GPT-6.1 Sol medium CLI. The latter includes network and fresh client startup time. The two Strata profiles and runtime occupy about 129 GiB. Qwen4 uses direct SSD reads on this 32 GB host. Strata recommends more host memory for speed. See the [comparison and reproduction steps](BENCHMARKS.md). Results describe one desktop and a small, single-run test set. Different models, tools, cooling and workloads can change the outcome.
+Qwen4 High passed 32 of 33 matched tasks at a median of 3.18 seconds on the test PC. Gemma passed 23 at 17.76 seconds. GPT-6.1 Sol Medium passed 33 at 6.86 seconds, including CLI startup and networking. These small samples do not predict the accuracy of new answers. See [benchmark details](BENCHMARKS.md).
+
+### Local media
+
+One request per cell on the test PC, from pressing Send until the result was saved. Both chat profiles use FLUX.2 Klein for still images and FastWan for video. Each column used different scenes and shapes. Timings include routing and freeing GPU memory.
+
+| Task | Normal | Unrestricted |
+| --- | ---: | ---: |
+| New image | 29 s | 19 s |
+| Image edit | 39 s | 41 s |
+| Text to video | 122 s | 129 s |
+| Image to video | 176 s | 128 s |
+
+The chat engine took another 11–31 seconds to become ready. All four silent clips decoded to 81 distinct frames at 16 fps. These checks cover generation, playback and seeking. A model can still miss a requested detail or shift colors when animating a photo.
 
 ## Maintenance and removal
 
-Close the app and let running work finish before updating. For an upgrade, remove the old integration first, check out the reviewed version, and repeat setup with the same options. Retain the private data directory, which includes the live SQLite database. Make a consistent backup with the SQLite backup API before moving data. Do not rely on copying only the database while the service is running.
+Close the app and let running work finish before updating. For an upgrade, check out the reviewed version and repeat setup. Matching launcher and service files are reused. Setup stops if it encounters conflicting integration files. Retain the private data directory, which includes the live SQLite database. Make a consistent backup with the SQLite backup API before moving data. Do not rely on copying only the database while the service is running.
 
 ```sh
 cd "$HOME/.local/share/qwen-desk-kit"

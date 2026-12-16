@@ -1,4 +1,4 @@
-"""Optional, local BF16 conversion. No third-party model code or shared Python environment."""
+"""Local BF16 conversion. No third-party model code or shared Python environment."""
 from __future__ import annotations
 
 import fcntl
@@ -43,6 +43,13 @@ MODEL = "gemma-4-12B-it-uncensored-BF16.gguf"
 PROJECTOR = "mmproj-BF16.gguf"
 REQUIRED = {"llama-server", "libggml-vulkan.so", "libllama-server-impl.so", "libllama.so", "libmtmd.so"}
 MARKER = ".gemma-verified.json"
+# Exact outputs of the original desktop build, before it used inventory markers.
+# Only this pair and its pinned server distribution may be adopted unmarked.
+_ORIGINAL = {
+    MODEL: "c6559028d2a98f994865103b8721cd06bebedf5b0ad4b7e7b2379341361c6a4c",
+    PROJECTOR: "137581a4533544e5f7f153986a88909c6dc051ab71ffc9163d777c3be07042a8",
+}
+_ORIGINAL_RUNTIME = "b3128335029133234246511147070587ed63d3707a8563062526776a05fa1587"
 
 
 def require(ok, message):
@@ -84,10 +91,15 @@ def download(path, sha, url, fetch):
     safe(path)
 
 
-def inventory(path):
+def inventory(path, *, linked_weights=False):
     result = {}
     for item in path.iterdir():
-        safe(item)
+        if linked_weights and item.name in _ORIGINAL and item.is_symlink():
+            require(item.is_file() and item.lstat().st_uid == os.getuid(),
+                    "model drive unavailable or unsafe link for " + item.name)
+            safe(item.resolve(strict=True))
+        else:
+            safe(item)
         if item.name != MARKER:
             result[item.name] = digest(item)
     return result
@@ -103,7 +115,29 @@ def prepared(path, pin, needed):
     safe(marker)
     record = json.loads(marker.read_text())
     require(record.get("pin") == pin and needed <= record.get("files", {}).keys()
-            and record["files"] == inventory(path), "existing files changed in " + path.name)
+            and record["files"] == inventory(path, linked_weights=pin == REV), "existing files changed in " + path.name)
+    return True
+
+
+def original_install(dest, runtime):
+    """Verify a mounted first-release installation without writing to either folder."""
+    if not os.path.lexists(dest) or os.path.lexists(dest/MARKER):
+        return False
+    safe(dest, True)
+    require({p.name for p in dest.iterdir()} == set(_ORIGINAL) and runtime.is_dir(),
+            "keeping unrecognized model directory")
+    safe(runtime, True)
+    require(inventory(dest, linked_weights=True) == _ORIGINAL, "existing model files differ. Keeping them unchanged")
+    # This release used hard links for the versioned library aliases. Never
+    # write to them. Validate the complete mapping of filenames to digests.
+    hashes = {}
+    for path in runtime.iterdir():
+        st = path.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022,
+                "unsafe runtime entry: " + path.name)
+        hashes[path.name] = digest(path)
+    require(hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest() == _ORIGINAL_RUNTIME
+            and os.access(runtime/"llama-server", os.X_OK), "unrecognized original Vulkan runtime")
     return True
 
 
@@ -296,7 +330,7 @@ def convert(cache, build, output, run, fetch):
 
 
 def install(root, run, fetch):
-    """Add the optional model without selecting it or touching the default profile."""
+    """Add the model without selecting it or touching the default profile."""
     require(root.is_absolute() and root.resolve() == root, "expected a resolved installation path")
     safe(root, True)
     require(not root.stat().st_mode & 0o077, "use a private installation directory")
@@ -304,6 +338,9 @@ def install(root, run, fetch):
     models = folder(engine/"models")
     dest = models/"gemma4-12b"
     runtime = engine/"llama-vulkan"
+    if original_install(dest, runtime):
+        print("Verified existing TrevorJS BF16 weights, projector and Vulkan runtime.", flush=True)
+        return
     cache = folder(folder(root/"cache")/"gemma-bf16-v1")
     fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -359,7 +396,7 @@ def install(root, run, fetch):
 
 if __name__ == "__main__":
     if len(sys.argv) != 5 or sys.argv[1] != "--verify":
-        raise SystemExit("Use ./setup --with-gemma to install this add-on.")
+        raise SystemExit("Use ./setup to install Gemma.")
     repo, source, output = map(Path, sys.argv[2:])
     check_tree(repo)
     sys.path.insert(0, str(repo/"gguf-py"))

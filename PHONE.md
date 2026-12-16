@@ -4,9 +4,9 @@ The Android companion opens your existing workspace on your PC. It does not keep
 
 ## Start with the PC on
 
-1. On Debian, run `./setup --phone` during installation. It verifies the [signed Android APK](https://github.com/gwyacnt/qwen-desk-kit/releases/download/v0.1.0/LocalAI.apk) and, when needed, offers to install the [official Tailscale Debian package](https://pkgs.tailscale.com/stable/#debian-trixie). For an existing installation, use **Settings and tools > Phone > Connect Tailscale**. Complete the local terminal prompts. First-time Tailscale sign-in may open a browser. Keep the PC service and phone on the same private tailnet.
+1. Desktop setup saves the signed APK under `android/LocalAI.apk`. To pair, run `./setup --phone` on Debian. It verifies the [signed Android APK](https://github.com/gwyacnt/qwen-desk-kit/releases/download/v0.2.0/LocalAI.apk) and, when needed, offers to install the [official Tailscale Debian package](https://pkgs.tailscale.com/stable/#debian-trixie). For an existing installation, use **Settings and tools > Phone > Connect Tailscale**. Complete the local terminal prompts. First-time Tailscale sign-in may open a browser. Keep the PC service and phone on the same private tailnet.
 2. On Android 10 or later, install Tailscale and sign in. Restrict tailnet access to devices you trust. Allow the phone to reach TCP 18767 on the PC and, if used, TCP 18768 on the relay. Do not forward these ports through your router.
-3. Install Local AI from the APK. Its SHA-256 is `7192012f1e818b99aa499438d8c25048ae4d683d8164cb338f55c001a074e2ac`. See [Android source, permissions and build](app/android/README.md).
+3. Install Local AI from the APK. Its SHA-256 is `a03e83353ad2d3f50d0924f1db1343382eb5ef84c21342b032e6c223a946b359`. See [Android source, permissions and build](app/android/README.md).
 4. When Phone settings show that the private gateway is ready, choose **Save private pairing file**. Transfer that file privately to the phone. In Local AI, choose **Open pairing file**, review the addresses, save and select **Connect**. Delete extra copies. The saved pairing is encrypted using Android Keystore.
 5. Check that the sidebar loads and send a short prompt. Upload a test file and save a reply. This verifies the active PC connection separately from wake and shutdown.
 

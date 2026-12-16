@@ -195,7 +195,38 @@ def profile():
     p=PROFILES/'Claude-memory.txt'
     return p.read_text()[:6000] if p.exists() else ''
 
-def generate(prompt,notify,job):
+from video_assets import IMAGE_EDIT_NAME
+
+def image_ready(edit=False):
+    import media_render
+    return media_render.installed() or (not edit and
+        all((PICTURES/name).is_file() for name in ('sd-cli','sd_turbo.safetensors')))
+
+def image_model_name():
+    import media_render
+    return IMAGE_EDIT_NAME if media_render.installed() else 'SD-Turbo'
+
+def edit_region(region,source,shape):
+    """Validate normalized left, top, right, bottom edges before saving or rendering."""
+    if source is None or shape!='auto':
+        raise ValueError('Select one source image and use automatic sizing to edit a region.')
+    if (type(region) is not list or len(region)!=4 or
+            any(type(x) not in (int,float) or not 0<=x<=1 for x in region) or
+            region[0]>=region[2] or region[1]>=region[3]):
+        raise ValueError('Select a nonempty rectangle within the image.')
+    return [float(x) for x in region]
+
+def generate(prompt,notify,job,source=None,shape='auto',region=None):
+    import media_render
+    if region is not None:
+        return media_render.image(prompt,notify,job,source,shape,region=edit_region(region,source,shape))
+    if source is not None or media_render.installed():
+        return media_render.image(prompt,notify,job,source,shape)
+    if shape not in ('auto', 'square'):
+        raise ValueError('Install the image editor to use a different aspect ratio.')
+    return _legacy_image(prompt,notify,job)
+
+def _legacy_image(prompt,notify,job):
     if not (PICTURES/'sd_turbo.safetensors').exists() or not (PICTURES/'sd-cli').exists():
         raise ValueError('The local image model is not ready.')
     unit='local-ai-engine'

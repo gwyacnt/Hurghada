@@ -1,6 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={
+ region:'M9 4h6M9 20h6M4 9v6M20 9v6M2 2h4v4H2zM18 2h4v4h-4zM2 18h4v4H2zM18 18h4v4h-4z',
+ screen:'M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M7 8h10v8H7z',
+ video:'M4 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 10l6-4v12l-6-4',
  shield:'M12 3 4 6v5c0 5 4 8.5 8 10 4-1.5 8-5 8-10V6zM8.5 11.5l2.5 2.4 4.5-5',
  unlock:'M7 10V7a5 5 0 0 1 9.7-1.7M5 10h14v11H5zM12 14v3',
  check:'M5 12l4 4L19 6',
@@ -29,6 +32,14 @@ const date=(v,full=false)=>v?new Date(v*1000).toLocaleString(undefined,full?{dat
 const size=b=>b>1048576?(b/1048576).toFixed(1)+' MiB':b>1024?Math.round(b/1024)+' KiB':(b||0)+' B';
 const fmt=n=>n.toLocaleString();
 let profileLoading=false,refreshSequence=0;
+const mediaShapes=[['landscape','Landscape'],['portrait','Portrait'],['square','Square']];
+const shapeOf=trace=>mediaShapes.find(([key])=>key===trace?.videoShape)?.[0]||'landscape';
+let videoShape='',pictureShape='',mediaJob='',stoppingJob=false;
+let editSelection=null;
+const jobType=info=>info?.video?'video':info?.picture?'image':'';
+const imageShape=()=>pictureShape&&pictureShape!=='auto'?pictureShape:hasImage()?'auto':'square';
+const imageModel=()=>hasImage()?(engine.editImageModel||'Image editor'):(engine.pictureModel||'Image generator');
+const mediaReady=()=>!!mediaJob||!!videoShape&&!!engine.video||picture&&!!(hasImage()?engine.editImage:engine.picture);
 let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=false,job='',currentAudio=null,recorder=null,toastTimer,queryCounter=0,detailCounter=0,mode='general',tools=true,isMissing=false;
 const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
@@ -37,6 +48,7 @@ async function post(k,data={},name){const raw=data instanceof Blob||data instanc
 function dialog(title,...nodes){stopInputTest();if(recorder)recorder(true);$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
 function close(){modal.close()}
 $('close').onclick=close;
+modal.addEventListener('close',()=>{for(const player of content.querySelectorAll('video'))player.pause()});
 modal.addEventListener('click',e=>{if(e.target===modal){let r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
 function narrow(){return matchMedia('(max-width:850px)').matches}
 function hideNav(){document.body.classList.remove('open')}
@@ -114,18 +126,20 @@ function editChat(){
 }
 let composerKey='',composerVersion=0,uploadsInFlight=0,voicePending=false;
 const drafts=new Map();
+const localPreviews=new WeakMap();
 function switchDraft(key,carry=false){
  if(composerKey===key){fit();chips();return}
  if(recorder)recorder(true);
  voiceMessage();
  if(!carry&&composerKey){
-  if(draft.value||files.length||sources||picture)drafts.set(composerKey,{text:draft.value,files:[...files],sources,picture,mode,tools});
+  if(draft.value||files.length||sources||picture||videoShape)drafts.set(composerKey,{text:draft.value,files:[...files],sources,picture,pictureShape,videoShape,editSelection,mode,tools});
   else drafts.delete(composerKey)
  }
  composerKey=key;composerVersion++;
  if(!carry){
   const old=drafts.get(key);
-  draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';picture=!!old?.picture;mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
+  editSelection=old?.editSelection||null;
+  draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';videoShape=old?.videoShape||'';picture=!videoShape&&!!old?.picture;pictureShape=old?.pictureShape||'';mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
   drafts.delete(key)
  }
  fit();chips()
@@ -138,7 +152,7 @@ function idleLayout(empty,missingTitle=false){
    let o=activeProject();
    $('greet').querySelector('h1').textContent=o?o.name:'What’s on your mind?';
    if(o)$('scope').append(button(fmt(o.files)+' files',()=>library(true),'','files'),button('Project settings',()=>editProject(o),'','settings'),button('Leave project',()=>scope(''),'','x'));
-   $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'','image'))
+   $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'','image'),button('Create video',()=>videoMode(),'','video'))
  }
  updateSend();desktopStatus();hideNav()
 }
@@ -149,15 +163,41 @@ function scrollEnd(){view.scrollTop=view.scrollHeight;$('jump').hidden=true}
 view.onscroll=()=>{$('jump').hidden=view.scrollHeight-view.scrollTop-view.clientHeight<140};$('jump').onclick=scrollEnd;
 function fileURL(a,kind='',image=false){return '/file?id='+encodeURIComponent(a.id)+'&kind='+kind+(image?'&image=1':'')}
 function dl(a,kind=''){let link=el('a','chip');link.href=fileURL(a,kind);link.title='Save '+a.name;link.append(icon('download'),el('span','',a.name));return link}
-function showFiles(node,assets){
+function videoCard(a,m){
+ const src=fileURL(a,'attachment'),player=el('video','video-player');
+ player.controls=true;player.playsInline=true;player.preload='none';
+ player.setAttribute('aria-label',a.name||'Video preview');
+ const fallback=small('Playback unavailable here. Save the MP4 to watch it in a video player.');
+ fallback.hidden=true;
+ player.addEventListener('error',()=>{fallback.hidden=false});
+ if(m?.trace?.video){player.dataset.shape=shapeOf(m.trace);player.poster=src+'&poster=1'}
+ player.src=src+'&video=1';
+ const save=dl(a,'attachment');
+ save.querySelector('span').textContent='Save MP4';
+ const actions=box('line video-actions',save);
+ const original=m?.trace?.video&&chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
+ if(original?.content)actions.append(button('Reuse prompt',()=>videoMode(original),'','write'));
+ actions.append(button('Ask about video',async()=>{
+  if(isMissing)await fresh(false);
+  if(addFile(chatFile(a))){close();hideNav();draft.focus()}
+ },'','plus'));
+ return box('video-card',player,fallback,actions)
+}
+function showFiles(node,assets,m){
  const h=box('filechips');
  for(let a of assets){
   if(!a.available){h.append(el('span','chip warning',a.name+' · unavailable'));continue}
-  if(['image/png','image/jpeg','image/webp','image/gif'].includes(a.mime)){
-   let img=el('img','preview');img.loading='lazy';img.src=fileURL(a,'',true);img.alt=a.name;node.append(img)
-  }
+  if(a.mime==='video/mp4'){node.append(videoCard(a,m));continue}
   let link=dl(a);if(a.source==='codex-name-match'){link.append(small('Possible match'));link.title='Inferred from the original name and date. Verify before using.'}
-  h.append(link,action('plus','Add to draft',()=>{addFile({id:a.id,name:a.name,kind:'attachment'});draft.focus()}))
+  const file=chatFile(a),add=action('plus','Add to draft',()=>{addFile(file);draft.focus()});
+  if(['image/png','image/jpeg','image/webp','image/gif'].includes(a.mime)){
+   const img=el('img','preview');img.loading='lazy';img.src=fileURL(a,'',true);img.alt=a.name;
+   const actions=box('line image-actions',link,add);
+   if(isImage(file))actions.append(...imageChoices(file));
+   const preview=button('',()=>previewImage(file),'open-image');
+   preview.append(img);preview.setAttribute('aria-label','View image, select an area or mark an edit location');
+   node.append(box('image-card',preview,actions))
+  }else h.append(link,add)
  }
  if(h.childNodes.length)node.append(h)
 }
@@ -208,15 +248,21 @@ function addTurn(m){
  if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
  n.append(body);
+ if(!isUser&&Array.isArray(m.trace?.mediaNotes)){
+  for(const note of m.trace.mediaNotes)if(typeof note==='string'&&note.trim())n.append(el('div','statusline media-note',note))
+ }
  if(S.desktop&&m.role==='assistant'&&typeof m.trace?.systemInfo==='string'&&m.trace.systemInfo.trim()){
   const readings=el('details','ref-details system-readings');
   readings.append(el('summary','','System readings'),el('pre','code',m.trace.systemInfo));
   n.append(readings)
  }
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
- if(m.attachments?.length)showFiles(n,m.attachments);
+ if(m.attachments?.length)showFiles(n,m.attachments,m);
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
- if(isUser)actions.append(action('retry','Generate another answer',()=>send(m.id)));
+ if(isUser){
+  if(m.trace?.video||m.trace?.picture)actions.append(button('Edit prompt',()=>selectMedia(m.trace.video?'video':'picture',{original:m}),'','write'));
+  actions.append(action('retry',m.trace?.video?'Generate another video':m.trace?.picture?'Generate another image':'Generate another answer',()=>send(m.id)))
+ }
  const web=m.trace?.web;
  if(!isUser&&web){
   const messages={
@@ -270,7 +316,8 @@ async function openChat(id,leaf=null,keep=false){
  }
  if(chat.conversation_files?.length){let a=box('statusline','Conversation files');showFiles(a,chat.conversation_files);frag.append(a)}
  for(let m of chat.messages)frag.append(addTurn(m));
- if(chat.messages.at(-1)?.role==='user'&&!job)frag.append(box('statusline','This message has no saved answer on this branch. ',button('Get an answer',()=>send(chat.leaf),'click')));
+ const last=chat.messages.at(-1);
+ if(last?.role==='user'&&!job)frag.append(box('statusline',last.trace?.video?'No video was saved on this branch. ':'This message has no saved answer on this branch. ',button(last.trace?.video?'Create video':'Get an answer',()=>send(chat.leaf),'click')));
  if(chat.coverage&&['recent','partial'].includes(chat.coverage.status)){let note=box('statusline','Recent history only · earlier turns or attachments may be missing. ',button('Import full export',()=>historyPanel(),'click'));frag.prepend(note)}
  $('messages').append(frag);scrollEnd();requestAnimationFrame(scrollEnd);if(!modal.open)draft.focus()
 }
@@ -278,29 +325,105 @@ function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrol
 function updateSend(){
  let busy=!!job;
  $('mic').disabled=busy||voicePending||!!recorder;
- $('send').disabled=profileLoading||!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
- $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
- $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
+ $('send').disabled=profileLoading||job==='starting'||stoppingJob||!busy&&(!draft.value.trim()&&(!files.length||picture||!!videoShape)||!!recorder||uploadsInFlight>0||voicePending);
+ $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');
+ $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?videoLabel():picture?imageLabel():'Send message';
+ $('send').setAttribute('aria-label',$('send').title);
+ $('hint').textContent=stoppingJob?'Stopping…':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape?'FastWan 2.2':picture?imageModel():!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
+ $('composerOptions').hidden=!!videoShape||picture;
+ $('composerMeta').classList.toggle('media-meta',!!videoShape||picture);
+ if(!profileLoading)$('progress').hidden=!engine.name||!!engine.ready||mediaReady();
  updateDesktopFlag();
  const setting=S.preferences?.web||'on';
  $('webLabel').textContent=({auto:'Web auto',on:'Web on',off:'Web off'})[setting];
  $('webMode').classList.toggle('enabled',setting!=='off');
  $('webMode').setAttribute('aria-label',$('webLabel').textContent+' · Change web search');
- $('webMode').disabled=busy||picture;
+ $('webMode').disabled=busy||picture||!!videoShape;
  paintProfile();
- $('footnote').textContent=picture?'Image generation pauses the chat model, then restarts it.':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
- draft.placeholder=picture?'Describe an image to create':'Message Local AI'
+ $('footnote').textContent=videoShape?'5 seconds · Silent MP4 · Web and tools off':picture?'Local image generation · Web and tools off':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
+ draft.placeholder=videoShape?(files.length?'Describe how the image should move':'Describe the scene and how it moves'):picture?(files.length?'Describe what to change in the image':'Describe an image to create'):'Message Local AI'
+ if(activeArea()){
+  draft.placeholder='Describe the change inside the selected area';
+  $('footnote').textContent='Only the selected area will change · Original size';
+  if(!busy)$('send').title='Edit selected area';
+  $('send').setAttribute('aria-label',$('send').title)
+ }
 }
-function addFile(a){if(files.length>=8)throw Error('Attach up to eight files at once.');if(!files.some(f=>f.id===a.id&&f.kind===a.kind))files.push(a);chips()}
+function chatFile(a){return {kind:'attachment',id:a.id,name:a.name,mime:a.mime}}
+function isImage(a){return /^image\/(png|jpeg|webp|gif)$/i.test(a.mime||a.type||'')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'')}
+function hasImage(){return files.length===1&&isImage(files[0])}
+function validArea(rect){
+ return Array.isArray(rect)&&rect.length===4&&rect.every(n=>Number.isFinite(n)&&n>=0&&n<=1)&&rect[0]<rect[2]&&rect[1]<rect[3]
+}
+function activeArea(source=files[0]){
+ if(!editSelection||!picture||videoShape||!hasImage()||!source)return null;
+ const {id,kind,rect}=editSelection;
+ return [files[0],source].every(a=>a.id===id&&a.kind===kind)?rect:null
+}
+function loadPreview(source,img){
+ if(source.kind!=='upload'){img.src=fileURL(source,source.kind,true);return}
+ const reader=new FileReader();
+ reader.onload=()=>{img.src=reader.result};
+ reader.onerror=()=>notify('The preview could not be opened.');
+ reader.readAsDataURL(localPreviews.get(source))
+}
+function imageLabel(){return hasImage()?'Edit image':'Create image'}
+function videoLabel(){return hasImage()?'Animate image':'Create video'}
+function imageChoices(source){
+ return [button('Edit image',()=>selectMedia('picture',{source}),'','image'),button('Animate image',()=>selectMedia('video',{source}),'','video')]
+}
+function validMediaFiles(items){
+ if(items.length>1||items.some(a=>!isImage(a))){notify('Use one reference image or a text prompt alone.');return false}
+ return true
+}
+function mediaSelected(){
+ if(!picture&&!videoShape)return false;
+ notify('Remove the '+(videoShape?videoLabel():imageLabel())+' chip to return to chat.');return true
+}
+function addFile(a){
+ if(files.some(f=>f.id===a.id&&f.kind===a.kind))return true;
+ if((picture||videoShape)&&!validMediaFiles([...files,a]))return false;
+ if(files.length>=8)throw Error('Attach up to eight files at once.');
+ files.push(a);chips();return true
+}
 function chips(){
  const area=$('attachments');area.replaceChildren();
+ if(!activeArea())editSelection=null;
  function chip(label,k,remove){let n=el('span','chip');n.append(icon(k),el('span','',label),action('x','Remove',()=>{remove();chips()}));area.append(n)}
- for(let a of files)chip(a.name,'file',()=>files=files.filter(f=>f!==a));
+ for(let a of files){
+  chip(a.name,isImage(a)?'image':'file',()=>files=files.filter(f=>f!==a));
+  if(isImage(a)&&(a.kind!=='upload'||localPreviews.has(a))){
+   const current=area.lastChild,preview=action('image','Preview image or select an edit area',()=>previewImage(a));
+   const blob=localPreviews.get(a);
+   if(blob&&(!(blob instanceof File)||blob.size<2*1024*1024)){
+    const thumb=el('img','draft-thumbnail');thumb.alt='';loadPreview(a,thumb);
+    preview.replaceChildren(thumb)
+   }
+   current.firstChild.replaceWith(preview)
+   if(picture&&!activeArea())area.append(button('Select area',()=>previewImage(a),'select-area','region'))
+  }
+ }
  if(sources)chip('Web results','globe',()=>sources='');
- if(picture)chip('Create image','image',()=>picture=false);
+ if(hasImage()&&!picture&&!videoShape&&!sources)area.append(box('line image-options',...imageChoices(files[0])));
+ if(picture||videoShape){
+  const label=picture?imageLabel():videoLabel(),options=picture&&hasImage()?[['auto','Match input'],...mediaShapes]:mediaShapes;
+  const shape=select(options,picture?imageShape():videoShape);shape.id=picture?'pictureShape':'videoShape';
+  shape.setAttribute('aria-label',picture?'Image layout':'Video layout');
+  shape.onchange=()=>{if(picture)pictureShape=shape.value;else videoShape=shape.value};
+  const remove=action('x','Remove '+label,()=>{videoShape='';pictureShape='';picture=false;chips();draft.focus()});
+  if(activeArea()){
+   shape.hidden=true;shape.disabled=true;
+   const inspect=button('Selected area',()=>previewImage(files[0]),'area-preview','region');
+   inspect.title='View or adjust the selected area';
+   const clear=button('Clear',()=>{editSelection=null;chips();draft.focus()},'area-clear');
+   clear.setAttribute('aria-label','Clear selected area and edit the whole image');
+   area.append(box('chip media-chip region-mode',inspect,clear,shape,remove))
+  }else area.append(box('chip media-chip',icon(picture?'image':'video'),el('span','',label),shape,remove))
+ }
  updateSend()
 }
 async function upload(fs){
+ if((picture||videoShape)&&!validMediaFiles([...files,...fs]))return;
  const version=composerVersion;uploadsInFlight++;updateSend();
  try{
   for(const file of fs){
@@ -309,64 +432,310 @@ async function upload(fs){
    $('hint').textContent='Attaching…';
    const item=await post('upload',file,file.name);
    if(version!==composerVersion){notify('The conversation changed. Select the file again to attach it here.');return}
+   if(/^image\/(png|jpeg|webp|gif)$/i.test(file.type)&&file.size<=16*1024*1024)localPreviews.set(item,file);
    addFile(item)
   }
   draft.focus()
  }finally{uploadsInFlight--;updateSend()}
 }
 $('uploads').onchange=async e=>{let selected=Array.from(e.target.files);e.target.value='';await upload(selected)};
-$('add').onclick=()=>$('uploads').click();
+async function takeScreenshot(){
+ if(!S.desktop||uploadsInFlight)return;
+ if((picture||videoShape)&&files.length){notify('Remove the current reference image first.');return}
+ if(files.length>=8){notify('Attach up to eight files at once.');return}
+ const version=composerVersion;
+ close();uploadsInFlight++;updateSend();$('hint').textContent='Choose a screenshot…';
+ try{
+  const item=await post('screenshot',{});
+  const encoded=item.preview;delete item.preview;
+  if(version!==composerVersion){notify('The conversation changed. Take a new screenshot to attach it here.');return}
+  if(typeof encoded==='string'&&encoded.startsWith('/9j/')&&encoded.length<=8*1024*1024){
+   try{
+    const raw=atob(encoded),bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    localPreviews.set(item,new Blob([bytes],{type:'image/jpeg'}))
+   }catch{notify('Screenshot attached. The preview could not be decoded.')}
+  }
+  if(addFile(item))draft.focus()
+ }catch(e){notify(e.message||'Could not capture the screen. Paste a screenshot into your draft instead.')}
+ finally{uploadsInFlight--;updateSend()}
+}
+function mediaChoices(){
+ const media=!!videoShape||picture;
+ const attach=button(media?'Attach a reference image':'Attach files',()=>{
+  if(media&&files.length){notify('Remove the current reference image first.');return}
+  const picker=$('uploads');picker.multiple=!media;picker.accept=media?'image/png,image/jpeg,image/webp,image/gif':'';
+  close();picker.click()
+ },'row','plus');
+ const image=button(imageLabel(),imageMode,'row','image');
+ const video=button(videoLabel(),()=>videoMode(),'row','video');
+ video.append(small('5 s · Silent'));
+ const choices=[attach];
+ if(S.desktop)choices.push(button('Take screenshot',takeScreenshot,'row','screen'));
+ choices.push(image,video,button('Creations',creations,'row','files'));
+ if(!media&&draft.value.trim()&&!job){
+  const chatOnly=button('Send as chat',()=>{close();send(null,null,true)},'row','write');
+  chatOnly.append(small('Ctrl + Enter'));choices.push(chatOnly)
+ }
+ return choices
+}
+$('add').onclick=()=>dialog('Add to chat',box('stack',...mediaChoices()));
 for(let ev of ['dragover','drop'])document.body.addEventListener(ev,e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();if(ev==='drop'&&!modal.open)upload(Array.from(e.dataTransfer.files))}});
 draft.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();upload(Array.from(e.clipboardData.files))}};
 draft.oninput=fit;
-draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!job)send()}};
-$('composer').onsubmit=e=>{e.preventDefault();if(job&&job!=='starting')post('stop',{id:job});else if(!job)send()};
-async function send(retry=null,continuation=null){
+draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!job)send(null,null,e.ctrlKey||e.metaKey)}};
+async function stopJob(){
+ if(!job||job==='starting'||stoppingJob)return;
+ const id=job;stoppingJob=true;updateSend();
+ try{await post('stop',{id})}catch(e){if(id===job){stoppingJob=false;updateSend();notify(e.message)}}
+}
+$('composer').onsubmit=e=>{e.preventDefault();if(job)stopJob();else send()};
+function clearJob(){job='';mediaJob='';stoppingJob=false;updateSend()}
+async function send(retry=null,continuation=null,textOnly=false){
  const reuse=retry||continuation;
  if(profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
- if(!reuse&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
- if(!reuse&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
+ // A retry belongs to the saved user turn. Never include a different draft in its request.
+ const original=retry&&chat?.messages.find(m=>m.id===retry&&m.role==='user');
+ if(retry&&!original){notify('Reopen the original message to try again.');return}
+ const shape=reuse?(original?.trace?.video?shapeOf(original.trace):''):videoShape;
+ const image=!shape&&(reuse?!!original?.trace?.picture:picture),media=!!shape||image;
+ if(shape&&!engine.video){notify('The local video generator is unavailable. Your draft is unchanged.');return}
+ if(!reuse&&media){
+  if(!draft.value.trim()){notify('Describe what to create first.');return}
+  if(!canCreate(image?'picture':'video',files))return
+ }
  const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
  const draftKey=composerKey,desktopDraft=S.desktop&&!chat?pendingAccess.get(draftKey):undefined;
- job='starting';updateSend();
+ const editRegion=image&&!reuse?activeArea():null;
+ const layout=editRegion?'auto':image?(reuse?original.trace.pictureShape||'auto':imageShape()):'auto';
+ job='starting';mediaJob=shape?'video':image?'image':'';updateSend();
  try{
-  let resp=await post('send',{expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode,tools,web:S.preferences.web||'on',sources:reuse?null:sources,picture,retry,continue:continuation});
+  let resp=await post('send',{textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.trim(),files:reuse?[]:files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,continue:continuation});
   if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
-  job=resp.job;
+  job=resp.job;mediaJob=jobType(resp)||mediaJob;updateSend();
   if(version===composerVersion){
-   if(!reuse){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
+   if(!reuse){if(draft.value===submitted){draft.value='';if(image){picture=false;pictureShape=''}if(shape&&videoShape===shape)videoShape=''}files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';chips();fit()}
    await openChat(resp.chat,resp.user,true)
+   mediaJob=jobType(chat?.messages.find(m=>m.id===resp.user)?.trace)||mediaJob
   }
   await sidebar();await follow(resp.job)
- }catch(e){job='';updateSend();throw e}
+ }catch(e){clearJob();throw e}
 }
 async function follow(id){
  job=id;updateSend();
- let target,body,label,seen=0;
+ let target,body,label,elapsed,seen=0;
+ const started=Date.now();
  while(true){
   let j;
-  try{j=await post('job',{id})}catch(e){job='';updateSend();throw e}
+  try{j=await post('job',{id})}catch(e){clearJob();throw e}
+  if(jobType(j)&&!mediaJob){mediaJob=jobType(j);target?.remove();target=null;updateSend()}
   if(j.done){
-   job='';updateSend();
+   const resultType=mediaJob;
+   clearJob();
    if(chat?.id===j.chat&&chat.leaf===j.user){await openChat(j.chat,j.reply||j.user,true)}
    await sidebar();S.stats=(await post('state')).stats;
    if(j.error)notify(j.error);
-   else if(chat?.id!==j.chat)notify('Reply saved. Open the chat to read it.');
+   else if(chat?.id!==j.chat)notify(resultType?'Saved to Creations.':'Reply saved. Open the chat to read it.');
    break
   }
   if(chat?.id===j.chat&&chat.leaf===j.user){
    let stick=view.scrollHeight-view.scrollTop-view.clientHeight<130;
    if(!target?.isConnected){
-    body=el('div','body plain');body.dir='auto';label=el('div','meta');target=el('article','turn assistant');target.append(label,body);$('messages').append(target);stick=true
+    target=el('article','turn assistant');label=el('div','meta');
+    if(mediaJob){
+     const progress=el('progress');progress.setAttribute('aria-label','Creating '+mediaJob);
+     label.setAttribute('role','status');elapsed=el('span','video-elapsed');
+     target.append(box('media-progress',box('line',icon(mediaJob),label,elapsed),progress))
+    }else{
+     body=el('div','body plain');body.dir='auto';target.append(label,body)
+    }
+    $('messages').append(target);stick=true
    }
-   label.textContent=j.stage+'…';if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
+   const status=stoppingJob?'Stopping…':(j.stage||(mediaJob?'Creating '+mediaJob:'Generating'))+'…';
+   if(label.textContent!==status)label.textContent=status;
+   if(mediaJob){
+    const seconds=Math.floor((Date.now()-started)/1000);
+    elapsed.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+   }else if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
    if(stick)scrollEnd()
   }
-  await wait(240);
+  await wait(mediaJob?700:240);
  }
 }
-function chooseMode(k){mode=k;picture=false;chips();draft.focus()}
-function imageMode(){if(!engine.picture){notify('The local image generator is still being installed.');return}picture=true;chips();draft.focus()}
+function chooseMode(k){if(mediaSelected())return;mode=k;close();chips();draft.focus()}
+function canCreate(kind,items){
+ if(sources){notify('Remove web results first.');return false}
+ if(uploadsInFlight){notify('Wait for the upload to finish.');return false}
+ if(!validMediaFiles(items))return false;
+ const edit=kind==='picture'&&items.length;
+ if(!engine[edit?'editImage':kind]){notify(edit?'The local image editor is unavailable.':'The local '+(kind==='video'?'video':'image')+' generator is unavailable.');return false}
+ return true
+}
+function imageMode(){selectMedia('picture')}
+function videoMode(original){selectMedia('video',{original})}
+async function selectMedia(kind,{original,source,guidance,region}={}){
+ if(isMissing)await fresh(false);
+ const key=composerKey,refs=original?.attachments||[];
+ if(refs.some(a=>!a.available)||original?.trace?.sourceImage&&!refs.length){notify('The original reference image is unavailable.');return}
+ const items=original?refs.map(chatFile):source?[source]:files;
+ if(!canCreate(kind,items))return;
+ const rect=kind!=='picture'?null:original?original.trace?.editRegion:source?region:activeArea();
+ if(rect!=null&&(!validArea(rect)||items.length!==1)){notify('Select a new edit area on the original image.');return}
+ const replacing=files.some(a=>!items.some(b=>a.kind===b.kind&&a.id===b.id));
+ function apply(){
+  if(key!==composerKey||!canCreate(kind,items))return;
+  if(original)draft.value=original.content;
+  if(guidance)draft.value=guidance+' '+draft.value;
+  files=items;picture=kind==='picture';
+  editSelection=rect?{id:items[0].id,kind:items[0].kind,rect:[...rect]}:null;
+  pictureShape=rect?'auto':picture&&original?original.trace.pictureShape||'':'';
+  videoShape=picture?'':original?shapeOf(original.trace):videoShape||'landscape';
+  close();hideNav();chips();fit();draft.focus();
+  if(guidance)draft.setSelectionRange(draft.value.length,draft.value.length)
+ }
+ if(replacing||original&&draft.value.trim()&&draft.value!==original.content){
+  dialog(original?'Replace your draft?':'Replace attached files?',p(original?'Load the saved prompt and its original inputs for editing.':'Use this image as the only attachment. Your text will stay in the draft.'),box('line',button('Keep draft',close),button('Replace',apply,'primary')))
+ }else apply()
+}
+function previewImage(source,back,extra=[]){
+ const img=el('img'),marker=el('span','edit-marker'),surface=button('',null,'edit-surface');
+ img.alt=source.name;img.draggable=false;marker.hidden=true;
+ loadPreview(source,img);
+ const regionBox=el('span','edit-region');
+ surface.append(img,marker,regionBox);
+ surface.setAttribute('aria-label','Tap to mark a point or drag to select an area. Move with arrow keys. Use Shift and arrows to select or resize.');
+ let x=50,y=50,guidance='',region=activeArea(source),drag=null;
+ const hint=small('');hint.setAttribute('role','status');
+ const edit=button('Edit image',()=>selectMedia('picture',{source,guidance,region}),'primary','write');
+ const clear=button('Clear point',()=>{region=null;guidance='';paint();surface.focus()});
+ function outline(rect){
+  regionBox.hidden=!rect;
+  if(!rect)return;
+  const [l,t,r,b]=rect;
+  Object.assign(regionBox.style,{left:l*100+'%',top:t*100+'%',width:(r-l)*100+'%',height:(b-t)*100+'%'})
+ }
+ function paint(){
+  outline(region);
+  marker.hidden=!guidance;clear.hidden=!region&&!guidance;
+  clear.textContent=region?'Clear area':'Clear point';
+  edit.lastChild.textContent=region?'Edit selected area':guidance?'Edit here':'Edit image';
+  hint.textContent=region?'Only the outlined area will change. Drag again to redraw it.':guidance?guidance+' This point guides the edit. Drag to limit changes to an area.':'Drag a rectangle to edit only that area. Tap a point to guide a whole-image edit.'
+ }
+ function mark(left,top){
+  const percent=n=>Math.max(0,Math.min(100,Math.round(n)));
+  x=percent(left);y=percent(top);region=null;
+  marker.style.left=x+'%';marker.style.top=y+'%';
+  const area=(y<34?'upper ':y>66?'lower ':'')+(x<34?'left':x>66?'right':'center');
+  guidance='Focus the edit on the '+area+' ('+x+'% from the left, '+y+'% from the top).';
+  paint()
+ }
+ const clamp=n=>Math.max(0,Math.min(1,n));
+ function dragRect(e){
+  const {startX,startY,bounds}=drag;
+  const left=clamp((e.clientX-bounds.left)/bounds.width),top=clamp((e.clientY-bounds.top)/bounds.height);
+  return [Math.min(startX,left),Math.min(startY,top),Math.max(startX,left),Math.max(startY,top)]
+ }
+ surface.onpointerdown=e=>{
+  if(drag||e.button!==0||!e.isPrimary)return;
+  const bounds=img.getBoundingClientRect();
+  if(!bounds.width||!bounds.height)return;
+  drag={id:e.pointerId,bounds,startX:clamp((e.clientX-bounds.left)/bounds.width),startY:clamp((e.clientY-bounds.top)/bounds.height)};
+  try{surface.setPointerCapture(e.pointerId)}catch{}
+ };
+ surface.onpointermove=e=>{
+  if(e.pointerId!==drag?.id)return;
+  const rect=dragRect(e);
+  if(validArea(rect)){marker.hidden=true;outline(rect)}
+ };
+ surface.onpointerup=e=>{
+  if(e.pointerId!==drag?.id)return;
+  const rect=dragRect(e),{bounds,startX,startY}=drag;drag=null;
+  const width=(rect[2]-rect[0])*bounds.width,height=(rect[3]-rect[1])*bounds.height;
+  if(Math.max(width,height)<5)mark(100*startX,100*startY);
+  else if(validArea(rect)){
+   guidance='';region=rect;paint()
+  }else{
+   paint();hint.textContent='Drag diagonally to select an area.'
+  }
+ };
+ surface.onpointercancel=surface.onlostpointercapture=e=>{
+  if(e.pointerId===drag?.id){drag=null;paint()}
+ };
+ surface.onclick=e=>{
+  // The pointer handler already processed real clicks, including touch taps.
+  if(!e.detail&&!e.pointerType&&!region)mark(x,y)
+ };
+ surface.onkeydown=e=>{
+  const step={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,-5],ArrowDown:[0,5]}[e.key];
+  if(!step||drag)return;
+  e.preventDefault();
+  if(!region&&!e.shiftKey){mark(x+step[0],y+step[1]);return}
+  const dx=step[0]/100,dy=step[1]/100;
+  const [l,t,r,b]=region||[clamp(x/100-.15),clamp(y/100-.15),clamp(x/100+.15),clamp(y/100+.15)];
+  if(e.shiftKey)region=[l,t,Math.min(1,Math.max(l+.02,r+dx)),Math.min(1,Math.max(t+.02,b+dy))];
+  else{
+   const moveX=Math.max(-l,Math.min(dx,1-r)),moveY=Math.max(-t,Math.min(dy,1-b));
+   region=[l+moveX,t+moveY,r+moveX,b+moveY]
+  }
+  guidance='';paint()
+ };
+ paint();
+ const bar=box('line preview-actions',edit,button('Animate image',()=>selectMedia('video',{source}),'','video'),clear);
+ if(source.kind!=='upload'){
+  const save=dl(source,source.kind);save.querySelector('span').textContent='Save image';bar.append(save)
+ }
+ if(back)bar.prepend(button('Gallery',back,'','files'));
+ dialog('Image preview',box('image-stage',surface),hint,bar,...extra)
+}
+function creations(){
+ hideNav();
+ const grid=box('creation-grid'),more=button('Show more',load,'');
+ const busy=small('Loading…');busy.setAttribute('role','status');
+ const panel=box('creation-browser',grid,busy,more);
+ let offset=0;
+ function show(scroll=0){
+  dialog('Creations',panel);content.scrollTop=scroll
+ }
+ function preview(a){
+  const scroll=content.scrollTop,back=()=>show(scroll);
+  const context=box('line',small(date(a.created,true)),button('Open chat',async()=>{close();await openChat(a.chat,a.message_id||null)},'','branch'));
+  if(a.prompt)context.append(button('Copy prompt',()=>copyText(a.prompt),'','copy'));
+  const extra=[context];if(a.prompt)extra.push(el('p','creation-prompt',a.prompt));
+  if(a.mime==='video/mp4'){
+   const card=videoCard(a,{trace:{video:true,videoShape:a.videoShape}});
+   card.querySelector('.video-actions').prepend(button('Gallery',back,'','files'));
+   dialog('Video preview',card,...extra)
+  }else previewImage(chatFile(a),back,extra)
+ }
+ function tile(a){
+  const video=a.mime==='video/mp4',name=video?'Video':'Image';
+  const thumb=button('',()=>preview(a),'creation-thumb');
+  const img=el('img');img.loading='lazy';img.alt='';
+  img.onerror=()=>{img.replaceWith(small('Open '+name.toLowerCase()))};
+  img.src=fileURL(a,'attachment',!video)+(video?'&poster=1':'');
+  thumb.setAttribute('aria-label','Open '+name.toLowerCase()+' · '+(a.prompt||a.name));
+  thumb.append(img,box('creation-tag',icon(video?'video':'image'),name));
+  const save=dl(a,'attachment');save.setAttribute('aria-label',save.title);save.querySelector('span').remove();
+  const actions=box('line',small(date(a.created)),save);
+  if(!video){
+   const source=chatFile(a);
+   actions.append(action('write','Edit image',()=>selectMedia('picture',{source})),action('video','Animate image',()=>selectMedia('video',{source})))
+  }
+  return box('creation-tile',thumb,el('div','creation-caption',a.prompt||a.name),actions)
+ }
+ async function load(){
+  more.hidden=true;busy.hidden=false;busy.textContent='Loading…';
+  try{
+   const r=await post('creations',{offset,limit:30});
+   for(const a of r.items)if(a.available)grid.append(tile(a));
+   offset+=r.items.length;more.hidden=!r.more||!r.items.length;more.textContent='Show more';
+   busy.hidden=!!grid.childElementCount;
+   if(!busy.hidden)busy.textContent='The images and videos you create will appear here.'
+  }catch{busy.textContent='Could not load creations.';more.textContent='Try again';more.hidden=false}
+ }
+ show();load()
+}
+$('creations').onclick=creations;
 function libKey(k){return ({library:'Library',work:'Work',source:'Source code','project-file':'Project files','codex-file':'Codex','openwebui':'Open WebUI'})[k]||k}
 function library(scoped=false){
  let q=input('','Search filenames and text'),kind=select([['','All types'],...['library','source','project-file','work','openwebui','codex-file'].map(k=>[k,libKey(k)])],''),pr=select([['','All projects'],...S.projects.map(o=>[o.id,o.name])],scoped?project:'');
@@ -379,7 +748,7 @@ function library(scoped=false){
    let desc=box('',label,small([libKey(f.kind),size(f.size),f.status].filter(Boolean).join(' · ')));
    if(f.snippet)desc.append(el('div','excerpt',f.snippet));
    let a=el('a','chip');a.href=fileURL(f,'file');a.title='Save a copy';a.append(icon('download'));
-   let b=action('plus','Attach to draft',async()=>{if(isMissing)await fresh();addFile({id:f.id,kind:'file',name:f.name});close();draft.focus()});
+   let b=action('plus','Attach to draft',async()=>{if(isMissing)await fresh();if(addFile({id:f.id,kind:'file',name:f.name,mime:f.mime})){close();draft.focus()}});
    out.append(box('result',desc,a,b))
   }
  }
@@ -396,6 +765,7 @@ $('webMode').onclick=()=>{
  dialog('Web search',options,p(webInfo),small('Applies across chats. Local AI can inspect your PC first and then search. The full hardware report, files and saved notes stay local. Web pages and ads cannot issue desktop commands.'),button('Enter a search manually',webPanel,'row','globe'))
 };
 function webPanel(){
+ if(mediaSelected())return;
  let q=input('','Enter a public search query'),out=box('stack');
  let run=button('Search',async()=>{
   if(!q.value.trim())return;
@@ -405,7 +775,7 @@ function webPanel(){
    let attach=button('Add results to draft',()=>{
     sources=r;
     if(!draft.value.trim())draft.value='Summarize these search results about '+q.value.trim()+' and cite the sources.';
-    picture=false;mode='research';close();chips();fit();draft.focus()
+    mode='research';close();chips();fit();draft.focus()
    },'primary','plus');
    out.append(attach);
    for(let a of r){let link=el('a','',a.title);link.href=a.url;link.rel='noreferrer';out.append(box('result',box('',link,small(a.text))))}
@@ -448,9 +818,9 @@ async function pythonPanel(){
 }
 function toolPanel(){
  const modes=box('radio-row');
- for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>{chooseMode(k);close()},mode===k?'selected':''));
+ for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>chooseMode(k),mode===k?'selected':''));
  let enabled=input();enabled.type='checkbox';enabled.checked=tools;enabled.onchange=()=>{tools=enabled.checked;updateSend()};
- dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small(S.desktop?'Review commands and Full access run code on this PC. Choose Isolated for offline Python. The Python panel follows the same access setting.':'On the phone, Python runs in an offline sandbox. Desktop commands are unavailable.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
+ dialog('Tools and skills',box('stack',...mediaChoices()),modes,box('line',enabled,'Allow local tools in this chat'),small(S.desktop?'Review commands and Full access run code on this PC. Choose Isolated for offline Python. The Python panel follows the same access setting.':'On the phone, Python runs in an offline sandbox. Desktop commands are unavailable.'),box('stack',button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
 }
 $('tools').onclick=toolPanel;
 function paintProfile(){
@@ -486,7 +856,7 @@ async function refresh(){
  $('model').title=engine.ready?'Local model ready':'Open model settings';
  $('mic').hidden=!engine.voice;
  setIcon($('micSettings'),engine.voice?'down':'mic');
- $('progress').hidden=!!engine.ready;
+ $('progress').hidden=!!engine.ready||mediaReady();
  $('progressText').textContent=engine.running?'Loading the model…':engine.name==='Disconnected'?'Connection interrupted. Press Ctrl+R to reconnect.':'The model is stopped. Start it in Settings.';
  return engine
 }
@@ -521,7 +891,7 @@ async function settings(tab='Model'){
    nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),
      field('Active mode',active),field('Normal model',normal),field('Unrestricted model',unrestricted),
      small('Switching changes the chat model on this PC and phone. One model runs at a time.'),
-     small('Unrestricted keeps the same permissions, web access and image generator. The selected model can still decline requests.'),
+     small('Both modes include image editing and video generation. Changing the chat model preserves desktop permissions and web access.'),
      box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. The model receives recent messages and bounded excerpts.'))];
    nodes.push(field('Appearance',theme));
    if(['qwen4','iq4'].includes(r.selected)){
@@ -531,7 +901,7 @@ async function settings(tab='Model'){
    }
    if(r.selected==='inkling')nodes.push(small('Medium reasoning. The external model drive needs to stay mounted.'));
    if(r.selected==='iq4')nodes.push(small('The external model drive needs to stay mounted.'));
-   if(r.selected==='gemma')nodes.push(small('Gemma 4 runs locally in BF16 with GPU and system RAM. It can write image and video prompts. Rendering uses a separate model.'));
+   if(r.selected==='gemma')nodes.push(small('Gemma 4 uses GPU and system RAM. The app can pause it during a render and load it again afterward.'));
    else if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));
  }
@@ -543,7 +913,7 @@ async function settings(tab='Model'){
  if(tab==='Tools'){
   let kind=select(Object.entries(S.modes),S.preferences.mode),voice=select([['en','English'],['nl','Dutch'],['ar','Arabic'],['de','German'],['fr','French'],['es','Spanish'],['it','Italian'],['pt','Portuguese']],S.preferences.voice);
   let on=input();on.type='checkbox';on.checked=S.preferences.tools;
-  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?'SD-Turbo, 512 × 512':'Generator not ready'))),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
+  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?engine.pictureModel||'Ready':'Generator not ready')),p('Image editing · '+(engine.editImage?engine.editImageModel||'Ready':'Editor not ready')),p('Video · '+(engine.video?'FastWan 2.2, 5-second silent MP4':'Generator not ready'))),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
  }
  if(tab==='Workflows'){
   let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];
@@ -858,7 +1228,17 @@ $('cancelDictation').onclick=()=>recorder?.(true);
 $('micSettings').onclick=$('voiceConfigure').onclick=()=>settings('Dictation');
 $('clearVoiceError').onclick=()=>voiceMessage();
 window.addEventListener('pagehide',()=>{stopInputTest();if(recorder)recorder(true)});
-document.addEventListener('keydown',e=>{if(modal.open)return;if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}if(e.key==='Escape'){hideNav();if(recorder)recorder(true)}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}});
+document.addEventListener('keydown',e=>{
+ if(modal.open||e.isComposing)return;
+ if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}
+ if(e.key==='Escape'){
+  if(recorder)recorder(true);
+  else if(mediaJob&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')))stopJob();
+  hideNav()
+ }
+ if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}
+ if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}
+});
 async function loadDesktopFonts(){
  if(!S.desktop||!window.FontFace||!document.fonts)return;
  async function load(name,weight,italic=false){
@@ -877,7 +1257,7 @@ async function boot(){
  if(proof)await post('login',{proof});
  await state();window.ChatStats?.install(post,()=>chat);const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
  document.body.dataset.ready='true';
- if(S.active){let j=await post('job',{id:S.active});await openChat(j.chat,j.user);follow(j.id)}
+ if(S.active){let j=await post('job',{id:S.active});job=j.id;await openChat(j.chat,j.user);mediaJob=jobType(j)||jobType(chat?.messages.find(m=>m.id===j.user)?.trace);follow(j.id)}
  setInterval(refresh,8000);setInterval(desktopStatus,60000)
 }
 boot().catch(e=>{document.body.dataset.ready='failed';$('modelName').textContent='Offline';$('progress').hidden=false;$('progressText').textContent=e.message;notify('Reopen Local AI from the application menu or press Ctrl+R.')});

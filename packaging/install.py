@@ -2,11 +2,13 @@
 from __future__ import annotations
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,13 +17,18 @@ import zipfile
 
 PKG = Path(__file__).resolve().parent
 SRC = PKG.parent / "app"
-DEPENDENCIES = """python3-venv python3-bs4 python3-requests python3-pil python3-markdown-it
+DEPENDENCIES = """python3 python3-venv python3-bs4 python3-requests python3-pil python3-markdown-it
 python3-cryptography python3-gi gir1.2-webkit2-4.1 python3-gi-cairo cmake ninja-build
 bubblewrap libseccomp2 espeak-ng poppler-utils poppler-data fonts-dejavu-core git curl gnome-terminal
 librsvg2-common libgtk-3-bin libglib2.0-bin pulseaudio-utils
 zenity build-essential mesa-vulkan-drivers libvulkan1 zstd libgomp1 libjpeg62-turbo
 libpng16-16t64 libwebp7 libtiff6 libopenjp2-7 libarchive13t64 libgif7 desktop-file-utils
-ca-certificates iproute2 libcurl4t64 openssl""".split()
+ca-certificates iproute2 libcurl4t64 openssl libatomic1 libnuma1 libdrm-amdgpu1 libstdc++6
+systemd libpam-systemd dbus-user-session sudo util-linux gzip tar xz-utils tzdata
+fontconfig fonts-liberation fonts-noto-core fonts-noto-color-emoji ffmpeg
+gir1.2-gtk-3.0 gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk""".split()
+VIDEO_DEPENDENCIES = """gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base
+gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-gl""".split()
 WHISPER = "c331e9ca30b539cb5104150cabd654b6d6cd011c"
 WHISPER_MODEL = ("60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
  "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin")
@@ -34,33 +41,96 @@ INTEGRATION = ("local-ai.service", "local-ai-engine.service", "org.localai.Works
 def run(*cmd, cwd=None, **options):
     subprocess.run([str(s) for s in cmd],check=True,cwd=cwd,**options)
 
-def check_system(install):
+def installed_packages():
+    # Native binaries are required even when a foreign architecture is enabled.
+    rows = subprocess.check_output(["/usr/bin/dpkg-query", "-W",
+        "-f=${Package} ${Architecture} ${db:Status-Status}\\n"], text=True)
+    return {name for name, arch, state in (line.split() for line in rows.splitlines())
+            if arch in ("amd64", "all") and state == "installed"}
+
+def missing_packages(installed, video):
+    packages = DEPENDENCIES + (VIDEO_DEPENDENCIES if video else [])
+    if not installed.intersection({"pipewire-pulse", "pulseaudio"}):
+        packages.append("pipewire-audio")
+    # The GTK fallback alone does not provide the screenshot portal.
+    if "gnome" in os.environ.get("XDG_CURRENT_DESKTOP","").lower() or not installed.intersection({
+            "xdg-desktop-portal-kde","xdg-desktop-portal-wlr","xdg-desktop-portal-hyprland"}):
+        packages.append("xdg-desktop-portal-gnome")
+    if not Path("/dev/kfd").exists():
+        packages.append("firmware-amd-graphics")
+    return [name for name in packages if name not in installed]
+
+def install_packages(missing):
+    # Only apt runs as root. The su fallback never interpolates user arguments.
+    update = ["/usr/bin/apt-get", "update"]
+    install = ["/usr/bin/apt-get", "install", "--no-install-recommends", "--no-remove", *missing]
+    if Path("/usr/bin/sudo").exists():
+        run("/usr/bin/sudo", *update)
+        run("/usr/bin/sudo", *install)
+    else:
+        run("/usr/bin/su", "-s", "/bin/sh", "-c",
+            shlex.join(update) + " && " + shlex.join(install), "root")
+
+def check_video(*, playback=True):
+    # Exercise the actual encoder and container probe without creating a video file.
+    clip = subprocess.check_output(["/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+        "-i", "color=s=32x32", "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"], timeout=20)
+    codec = subprocess.check_output(["/usr/bin/ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name", "-of", "csv=p=0", "pipe:0"], input=clip, timeout=20)
+    if codec.strip()!=b"h264": raise SystemExit("FFmpeg could not produce an H.264 MP4.")
+    if not playback:return
+    with tempfile.TemporaryDirectory() as td:
+        run("/usr/bin/python3", "-BI", "-c", """
+import gi
+gi.require_version('Gst', '1.0')
+from gi.repository import Gst
+Gst.init(None)
+missing = [x for x in ('playbin', 'qtdemux', 'h264parse', 'avdec_h264', 'videoconvert') if not Gst.ElementFactory.find(x)]
+if missing: raise SystemExit('Missing GStreamer playback elements: ' + ', '.join(missing))
+""", env=dict(os.environ, GST_REGISTRY=str(Path(td)/"registry.bin")), timeout=45)
+
+def check_system(install, video=True):
     if os.getuid()==0:raise SystemExit("Run setup as your desktop user. Only system packages require sudo.")
-    if platform.machine()!="x86_64" or sys.version_info[:2]!=(3,13) or platform.freedesktop_os_release().get("VERSION_ID")!="13":
+    distro = platform.freedesktop_os_release()
+    if (platform.machine()!="x86_64" or sys.version_info[:2]!=(3,13)
+            or distro.get("ID")!="debian" or distro.get("VERSION_ID")!="13"):
         raise SystemExit("This release targets Debian 13 x86-64 with /usr/bin/python3.13.")
-    missing=[]
-    for name in DEPENDENCIES:
-        p = subprocess.run(["dpkg-query","-W","-f=${db:Status-Status}\\n",name],capture_output=True)
-        if b"installed" not in p.stdout.splitlines():missing.append(name)
+    missing = missing_packages(installed_packages(), video)
     if missing:
         if not install: raise SystemExit("Missing Debian packages: "+" ".join(missing)+"\nRun ./setup to review apt's proposed changes.")
-        run("sudo","apt-get","install","--no-install-recommends",*missing)
+        install_packages(missing)
+        remaining = missing_packages(installed_packages(), video)
+        if remaining: raise SystemExit("Missing after apt installation: "+" ".join(remaining))
     if not os.access("/dev/kfd",os.R_OK|os.W_OK) or not any(os.access(p,os.R_OK|os.W_OK) for p in Path("/dev/dri").glob("renderD*")):
         raise SystemExit("No access to AMD compute and render devices. Review your render/video groups, sign in again and retry.")
-    run("/usr/bin/python3","-I","-c","import requests, bs4, PIL, markdown_it, cryptography, gi; gi.require_version('WebKit2','4.1'); from gi.repository import WebKit2, Gtk")
+    run("/usr/bin/python3","-BI","-c","import requests, bs4, PIL, markdown_it, cryptography, gi; gi.require_version('Gtk','3.0'); gi.require_version('WebKit2','4.1'); from gi.repository import WebKit2, Gtk")
+    check_video(playback=video)
     print("System dependencies and AMD device access OK.",flush=True)
 
 def digest(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
+def checked_file(path, sha):
+    """Linked weights may be read from a mounted drive, never replaced or written."""
+    if path.is_symlink():
+        if (not path.is_file() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o022
+                or digest(path)!=sha):
+            raise SystemExit(f"Cannot verify linked {path.name}. Check the model drive and permissions. The link was kept.")
+        return True
+    return path.is_file() and digest(path)==sha
+
 def fetch(path,sha,url):
-    if path.exists() and digest(path)==sha:return
+    if checked_file(path,sha):return
     tmp=path.with_name(path.name+".part")
+    if tmp.is_symlink() or tmp.exists() and (not tmp.is_file() or tmp.stat().st_nlink!=1):
+        raise SystemExit("Unsafe partial download: "+tmp.name)
     for attempt in range(2):
         try:
             run("curl","-q","-fL","--proto","=https","--proto-redir","=https","--connect-timeout","20","--retry","4",
                 "--speed-time","100","--speed-limit","1024","-C","-","-o",tmp,url)
         except subprocess.CalledProcessError as e:
+            if tmp.is_file() and digest(tmp)==sha:tmp.replace(path);return
             if e.returncode not in (33, 36) or attempt:raise
         else:
             if digest(tmp)==sha:tmp.replace(path);return
@@ -86,14 +156,62 @@ def remove_obsolete(root, manifest):
                 and path.stat().st_size <= 200_000 and digest(path) in _RETIRED):
             path.unlink()
 
-def stage(root):
+def integration_path(name):
+    return Path.home()/(".config/systemd/user" if name.endswith(".service") else ".local/share/applications")/name
+
+def legacy_install(root):
+    """Recognize the original private layout only with all three installed templates."""
+    if root.name!="LocalAI" or root.is_symlink() or not root.is_dir():return False
+    for path in (root,root/"engine",root/"data"):
+        if (path.is_symlink() or not path.is_dir() or path.stat().st_uid!=os.getuid()
+                or path.stat().st_mode & 0o077):return False
+    for path in (root/"data/web.key",root/"data/engine.key",root/"data/local.sqlite"):
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid()
+                or path.stat().st_mode & 0o077 or path.stat().st_size<32):return False
+    for name in INTEGRATION:
+        expected=(SRC/name).read_text().replace("@APP_DIR@",str(root)).encode()
+        for path in (root/name,integration_path(name)):
+            if (path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid()
+                    or path.stat().st_mode & 0o022 or path.read_bytes()!=expected):return False
+    return True
+
+def prefix_for(prefix):
+    if prefix is not None:return prefix.expanduser().resolve()
+    base=(Path.home()/".local/share/qwen-desk-kit").resolve()
+    child=base/"LocalAI"
+    if not (base/".qwen-desk-kit").exists() and legacy_install(child):return child
+    return base
+
+def check_prefix(root):
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+",str(root)):raise SystemExit("Choose an installation path without whitespace or shell characters.")
     if root.is_relative_to(PKG.parent) or PKG.parent.is_relative_to(root):raise SystemExit("Use a separate, private installation directory outside the source checkout.")
     marker=root/".qwen-desk-kit"
-    if root.exists() and any(root.iterdir()) and not marker.is_file():raise SystemExit("This directory contains other files. Select an empty --prefix.")
+    if marker.is_symlink() or marker.exists() and (not marker.is_file() or marker.read_bytes()!=b"1\n"):
+        raise SystemExit("Unrecognized installation marker. Keeping this directory unchanged.")
+    if root.exists() and any(root.iterdir()) and not marker.is_file() and not legacy_install(root):
+        raise SystemExit("This directory contains other files. Select an empty --prefix.")
+    if root.exists() and (root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077):
+        raise SystemExit("Choose a private directory you own with mode 0700.")
+    for name in ("data","data/generated","data/uploads","data/imported","cache","engine","engine/config",
+                 "engine/runtime","engine/logs","engine/cache","engine/models","engine/share","voice","pictures","tools-venv"):
+        path=root/name
+        if path.is_symlink() or path.exists() and (not path.is_dir() or path.stat().st_uid!=os.getuid() or path.stat().st_mode & 0o022):
+            raise SystemExit("Unsafe installation directory: "+name)
+
+# ZIP extractors can discard every Unix permission bit. Restore only
+# executable entry points that are part of the reviewed source manifest.
+LAUNCHERS = frozenset("""
+android/build.sh desktop.py engine/bench.py engine/bin/strata engine/gemma-start.sh
+engine/llama-start.sh engine/select.sh engine/staging/bootstrap.sh engine/staging/prepare.sh
+engine/start.sh engine/strata-start.sh fallback.sh integration.py phone-access.sh
+""".split())
+
+def stage(root):
+    check_prefix(root)
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
-    if root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077:raise SystemExit("Choose a private directory you own with mode 0700.")
-    marker.write_text("1\n")
+    marker=root/".qwen-desk-kit"
+    if not marker.exists():
+        with marker.open("x") as f:f.write("1\n")
     for name in ("data/generated","data/uploads","data/imported","cache","engine/runtime","engine/logs","voice","pictures"):
         (root/name).mkdir(parents=True,exist_ok=True)
     for name in ("web.key","engine.key"):
@@ -112,11 +230,12 @@ def stage(root):
         if rel in INTEGRATION:text=text.replace("@APP_DIR@",str(root))
         with tempfile.NamedTemporaryFile(mode="w",dir=dest.parent,delete=False) as f:
             f.write(text)
-        tmp=Path(f.name);tmp.chmod(0o700 if p.stat().st_mode&0o100 else 0o600);tmp.replace(dest)
+        tmp=Path(f.name);tmp.chmod(0o700 if rel in LAUNCHERS else 0o600);tmp.replace(dest)
     remove_obsolete(root, manifest)
     run("desktop-file-validate",root/INTEGRATION[-1])
     run("systemd-analyze","--user","verify",root/INTEGRATION[0],root/INTEGRATION[1])
-    run("/usr/bin/python3","-B","-c","import chat;chat.init()",cwd=root)
+    if not (root/"data/local.sqlite").exists():
+        run("/usr/bin/python3","-B","-c","import chat;chat.init()",cwd=root)
 
 def tools(root):
     env=root/"tools-venv"
@@ -146,19 +265,25 @@ def voice(root):
     fetch(dst/"ggml-base.bin",*WHISPER_MODEL)
     run(dst/"whisper-cli","--help",stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
-def images(root):
+def image_runtime(root):
     dst=root/"pictures"
     archive=root/"cache/sd-cli.zip"
     fetch(archive,*SD_CLI)
-    with zipfile.ZipFile(archive) as z:
+    with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=dst) as td:
         for i in z.infolist():
             name=Path(i.filename).name
             if name=="sd-cli" or ".so" in name or name.startswith("LICENSE"):
-                p=dst/name
-                with p.open("wb") as out,z.open(i) as data:shutil.copyfileobj(data,out)
+                if (dst/name).is_symlink():raise SystemExit("Keeping linked runtime file: "+name)
+                p=Path(td)/name
+                with p.open("xb") as out,z.open(i) as data:shutil.copyfileobj(data,out)
                 p.chmod(0o700 if name=="sd-cli" else 0o600)
+        if not (Path(td)/"sd-cli").is_file():raise SystemExit("Missing sd-cli in the verified runtime.")
+        for p in Path(td).iterdir():p.replace(dst/p.name)
     run(dst/"sd-cli","--help",env=dict(os.environ,LD_LIBRARY_PATH=str(dst)),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    fetch(dst/"sd_turbo.safetensors",*SD_MODEL)
+
+def images(root):
+    image_runtime(root)
+    fetch(root/"pictures/sd_turbo.safetensors",*SD_MODEL)
 
 
 def setup_gemma(root):
@@ -170,12 +295,22 @@ def setup_gemma(root):
         sys.path.pop(0)
     gemma.install(root,run,fetch)
 
-def setup_phone(root):
-    # Only the explicit --phone path downloads the public APK or offers a VPN package.
+def setup_video(root, *, images, video):
+    sys.path.insert(0,str(PKG))
+    try:
+        import video as media
+    finally:
+        sys.path.pop(0)
+    media.install(root,images=images,video=video)
+
+def companion(root):
+    # This is a signed client with no keys. Downloading it never starts a gateway.
     apk=root/"android/LocalAI.apk"
-    fetch(apk,"7192012f1e818b99aa499438d8c25048ae4d683d8164cb338f55c001a074e2ac",
-          "https://github.com/gwyacnt/qwen-desk-kit/releases/download/v0.1.0/LocalAI.apk")
+    fetch(apk,"a03e83353ad2d3f50d0924f1db1343382eb5ef84c21342b032e6c223a946b359",
+          "https://github.com/gwyacnt/qwen-desk-kit/releases/download/v0.2.0/LocalAI.apk")
     print("Verified companion APK:",apk)
+
+def setup_phone(root):
     if not shutil.which("tailscale"):
         print("Phone access requires Tailscale. Its Debian repository, signing key and service will be installed system-wide.")
         if input("Add the official Tailscale repository and install Tailscale? [y/N] ").strip().lower()!="y":
@@ -200,7 +335,7 @@ def setup_phone(root):
 def check_integration(root,staging):
     # Refuse unrelated installations. Check the NEW templates before replacing the old ones.
     for name in INTEGRATION:
-        target=Path.home()/(".config/systemd/user" if name.endswith(".service") else ".local/share/applications")/name
+        target=integration_path(name)
         if not (target.exists() or target.is_symlink()):continue
         original=root/name
         expected=(SRC/name).read_text().replace("@APP_DIR@",str(root)).encode()
@@ -212,12 +347,49 @@ def check_integration(root,staging):
             raise SystemExit("Integration changed. Close Local AI and run python3 "+str(root/"integration.py")+" remove before updating.")
         if staging:raise SystemExit("Use a separate, empty --prefix for staging or planning.")
 
+# The first desktop release could place just the finished weights on a second
+# volume. Never let a preparer write through those links or replace them.
+_QWEN_PROFILE = "qwen4-35b-a3b-ud-iq3_xxs"
+_QWEN_FILES = {
+    "models/qwen4-35b-a3b/trunk40-UD-IQ3_XXS.gguf": "65a93afc97bbe7e478f096e3528b52aa1e3719d4641347bfb87dc5354cb2b775",
+    "models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "models/qwen4-35b-a3b/mmproj-BF16.gguf": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+    "packs/"+_QWEN_PROFILE+"/dense.bin": "c7b4e47c870237806d035cc0829ffa8ecf56684c44ebcfb0f91f3c2effbcae5a",
+}
+
+def linked_qwen(root):
+    engine=root/"engine"
+    models=engine/"models"
+    for folder in (models/"models",models/"packs",models/"models/qwen4-35b-a3b",models/"packs"/_QWEN_PROFILE):
+        if folder.is_symlink():raise SystemExit("Keeping linked model directory unchanged: "+folder.name)
+    dirs={models/Path(name).parent for name in _QWEN_FILES}
+    links={str(p.relative_to(models)) for d in dirs for p in d.glob("*") if p.is_symlink()}
+    if not links:return False
+    print("Checking existing Qwen4 weights on the model drive.",flush=True)
+    if not links<=_QWEN_FILES.keys() or not all(checked_file(models/name,sha) for name,sha in _QWEN_FILES.items()):
+        raise SystemExit("Incomplete linked Qwen4 installation. Preserving the existing model files.")
+    for name in ("qwen4.json","config/qwen4-run.json"):
+        path=engine/name
+        if path.is_symlink() or not path.is_file():raise SystemExit("Missing local profile for linked Qwen4 weights.")
+    client=json.loads((engine/"qwen4.json").read_bytes())
+    plan=json.loads((engine/"config/qwen4-run.json").read_bytes())
+    args=plan.get("args",[])
+    if not (client.get("context")==16384 and client.get("model")==_QWEN_PROFILE==plan.get("model_name")
+            and plan.get("host")=="127.0.0.1" and plan.get("port")==18766 and plan.get("offline") is True
+            and plan.get("backend")=="hip" and not plan.get("mcp_servers") and not plan.get("before_load")
+            and "--max-context" in args and args[args.index("--max-context")+1:][:1]==["16384"]):
+        raise SystemExit("Unexpected linked Qwen4 configuration. Existing files were kept.")
+    return True
+
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prefix",type=Path,default=Path.home()/".local/share/qwen-desk-kit")
-    parser.add_argument("--model",choices=["gyro","qwen4","both","llama"],default="qwen4")
-    parser.add_argument("--with-gemma",action="store_true",help="also install TrevorJS Gemma 4 12B BF16 and its projector for Vulkan (55 GB extra during setup)")
-    parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and its runtime")
+    parser=argparse.ArgumentParser(prog="./setup",description=__doc__,allow_abbrev=False)
+    parser.add_argument("--prefix",type=Path,help="private installation directory (default: ~/.local/share/qwen-desk-kit)")
+    parser.add_argument("--model",choices=["gyro","qwen4","both","llama"],help="primary model (default: Qwen4 High, keeps current selection on upgrade). 'both' also fetches Gyro.")
+    gemma=parser.add_mutually_exclusive_group()
+    gemma.add_argument("--with-gemma",action="store_true",help="include TrevorJS Gemma 4 12B BF16 and projector (the default)")
+    gemma.add_argument("--skip-gemma",action="store_true",help="omit Gemma and the CPU conversion (55 GB of temporary space)")
+    parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and FLUX.2 Klein image weights")
+    parser.add_argument("--skip-video",action="store_true",help="omit video generation weights and playback plugins, keeping FFmpeg for media input")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
     parser.add_argument("--phone",action="store_true",help="open Tailscale pairing and optional wake setup in this terminal")
     parser.add_argument("--import-codex",action="store_true",help="import indexed local Codex chats from this account")
@@ -227,37 +399,54 @@ def main():
     mode.add_argument("--plan",action="store_true",help="stage application and signed engines, show plans without fetching weights or integrating")
     mode.add_argument("--stage-only",action="store_true",help="prepare and test a private copy without downloading chat models or registering services")
     a=parser.parse_args()
-    root=a.prefix.expanduser().resolve()
-    check_system(not a.check)
-    if a.check:return
+    if a.check:
+        check_system(False,video=not a.skip_video)
+        return
+    root=prefix_for(a.prefix)
+    primary=a.model or "qwen4"
+    models=("qwen4","gyro") if primary=="both" else (primary,)
     if a.import_zip and not a.import_zip.expanduser().is_file():parser.error("Export file does not exist.")
+    check_prefix(root)
     check_integration(root,a.stage_only or a.plan)
+    check_system(True,video=not a.skip_video)
+    reuse=not (a.plan or a.stage_only) and "qwen4" in models and linked_qwen(root)
+    selection=root/"engine/config.json"
+    keep_selection=a.model is None and selection.is_symlink() and selection.is_file()
+    if keep_selection and os.readlink(selection) not in {"qwen4.json","gyro.json","gemma.json","iq4.json","inkling.json","llama.json"}:
+        raise SystemExit("Unrecognized model selection. Existing configuration kept.")
     stage(root)
-    recommended={"qwen4":70,"gyro":110,"both":165,"llama":10}[a.model]
-    if a.with_gemma:
+    recommended={"qwen4":70,"gyro":110,"both":165,"llama":10}[primary]
+    if not a.skip_gemma and not a.stage_only:
         recommended+=55
-        print("Gemma add-on: TrevorJS 12B original BF16, Google processor metadata, CPU conversion and llama.cpp Vulkan. The default model stays unchanged.")
+        print("Including TrevorJS Gemma 4 12B BF16 with its vision projector and Vulkan backend (16,384 tokens).")
+    if not a.skip_images:recommended+=9
+    if not a.skip_video:recommended+=18
     free=shutil.disk_usage(root).free/1e9
-    print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.")
+    print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.",flush=True)
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
         print("Space is below the fresh-install estimate. The model planner reports download size only.",flush=True)
-    models=("qwen4","gyro") if a.model=="both" else (a.model,)
-    if not a.stage_only and a.model!="llama":
-        run(root/"engine/staging/bootstrap.sh",a.model)
-        for model in models:
+    prepare=[model for model in models if model!="llama" and not (reuse and model=="qwen4")]
+    if prepare and not a.stage_only:
+        run(root/"engine/staging/bootstrap.sh","both" if len(prepare)>1 else prepare[0])
+        for model in prepare:
             run(root/"engine/staging/prepare.sh",model,env=dict(os.environ,STRATA_PLAN_ONLY="1" if a.plan else "0"))
     if a.plan:return
-    if a.with_gemma and not a.stage_only:setup_gemma(root)
+    if reuse:run(root/"engine/strata-start.sh","qwen4","--plan",stdout=subprocess.DEVNULL)
+    if not a.skip_gemma and not a.stage_only:setup_gemma(root)
     tools(root)
     if not a.skip_voice:voice(root)
     if not a.skip_images:images(root)
+    elif not a.skip_video:image_runtime(root)
+    if not a.skip_images or not a.skip_video:
+        setup_video(root,images=not a.skip_images,video=not a.skip_video)
     run("/usr/bin/python3","-B","-m","unittest","discover","-q",cwd=root)
     if a.stage_only:
         print("Staged and tested. No desktop services registered.")
         return
+    companion(root)
     if a.import_zip:run("/usr/bin/python3","-B",root/"sync_history.py","--apply","--export",a.import_zip.expanduser().resolve())
     if a.import_codex:run("/usr/bin/python3","-B",root/"sync_history.py","--codex","--apply")
-    run(root/"engine/select.sh",models[0])
+    if not keep_selection:run(root/"engine/select.sh",models[0])
     run("/usr/bin/python3","-B",root/"integration.py","restore")
     run("systemctl","--user","restart","local-ai.service")
     if a.phone:setup_phone(root)

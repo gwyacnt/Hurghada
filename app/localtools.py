@@ -61,7 +61,7 @@ def capabilities() -> dict:
 
 
 @contextlib.contextmanager
-def _filter():
+def _filter(*, media_threads=False):
     """Export a native seccomp policy to an anonymous FD for bwrap."""
     lib = ctypes.CDLL(_LIBDIR + "/libseccomp.so.2")
     ptr, string, uint, integer = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint, ctypes.c_int
@@ -86,7 +86,20 @@ def _filter():
             sethostname setdomainname syslog quotactl fanotify_init memfd_create""".split()
         for name in blocked:
             number = lib.seccomp_syscall_resolve_name(name.encode())
-            if number < 0 or lib.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, number, 0):
+            if number < 0:raise RuntimeError("Unknown syscall " + name)
+            if media_threads and name == "clone":
+                # FFmpeg uses an I/O thread even with one codec thread. Allow only
+                # CLONE_THREAD, never a separate process. clone3 has indirect flags,
+                # so return ENOSYS there and let libc use the checked clone syscall.
+                class Comparison(ctypes.Structure):
+                    _fields_ = [("arg",uint),("op",integer),("mask",ctypes.c_uint64),("value",ctypes.c_uint64)]
+                no_thread = Comparison(0, 7, 0x00010000, 0)  # SCMP_CMP_MASKED_EQ
+                lib.seccomp_rule_add_array.argtypes = [ptr, uint, integer, uint, ctypes.POINTER(Comparison)]
+                result = lib.seccomp_rule_add_array(ctx, 0x50000 | errno.EPERM, number, 1, ctypes.byref(no_thread))
+            else:
+                error = errno.ENOSYS if media_threads and name == "clone3" else errno.EPERM
+                result = lib.seccomp_rule_add(ctx, 0x50000 | error, number, 0)
+            if result:
                 raise RuntimeError("Unable to install syscall restriction for " + name)
         with os.fdopen(os.memfd_create("sandbox-policy"), "w+b") as output:
             if lib.seccomp_export_bpf(ctx, output.fileno()):
@@ -115,8 +128,9 @@ def _sandbox(mode, stdin=b"", files=None, *, args=(), timeout=12, max_output=102
         raise RuntimeError("Both tool workers are busy. Please retry.")
     try:
         with contextlib.ExitStack() as stack:
-            policy = stack.enter_context(_filter())
+            policy = stack.enter_context(_filter(media_threads=mode=="ffmpeg"))
             fds = [policy]
+            media_fd = None
             limit = max(max_output, 512 * 1024)
             cmd = ["/usr/bin/prlimit", "--as=1073741824", f"--cpu={max(1, int(timeout)-1)}",
                    "--nofile=192", "--core=0", f"--fsize={limit}", "--",
@@ -150,6 +164,14 @@ def _sandbox(mode, stdin=b"", files=None, *, args=(), timeout=12, max_output=102
             elif mode == "voice":
                 mounts["/usr/bin/espeak-ng"] = "/usr/bin/espeak-ng"
                 program = ["/usr/bin/espeak-ng", "--stdout", "--stdin", "-b", "1", "-v"]
+            elif mode in ("ffprobe", "ffmpeg"):
+                if not files or list(files) != ["source"] or stdin:
+                    raise ValueError("Choose one local media input")
+                binary = "/usr/bin/" + mode
+                mounts[binary] = binary
+                # Debian's BLAS/LAPACK linker alternatives live outside the sandbox.
+                env["LD_LIBRARY_PATH"] = ":".join(_LIBDIR + "/" + sub for sub in ("blas", "lapack", "pulseaudio"))
+                program = [binary]
             elif mode == "pdftext":
                 mounts["/usr/bin/pdftotext"] = "/usr/bin/pdftotext"
                 mounts["/usr/share/poppler"] = "/usr/share/poppler"
@@ -178,6 +200,10 @@ def _sandbox(mode, stdin=b"", files=None, *, args=(), timeout=12, max_output=102
                 total += length
                 if total > _LIMIT:
                     raise ValueError("Combined attachment size exceeds 128 MiB")
+                if mode in ("ffprobe", "ffmpeg"):
+                    # Preserve seekability for MP4 without exposing a path or enabling the file protocol.
+                    media_fd = fd
+                    continue
                 fds.append(fd)
                 cmd += ["--ro-bind-fd", str(fd), "/input/" + name]
             cmd += ["--remount-ro", "/", "--", *program, *args]
@@ -185,7 +211,8 @@ def _sandbox(mode, stdin=b"", files=None, *, args=(), timeout=12, max_output=102
             out = stack.enter_context(os.fdopen(os.memfd_create("output"), "w+b"))
             err = stack.enter_context(os.fdopen(os.memfd_create("errors"), "w+b"))
             try:
-                result = subprocess.run(cmd, input=stdin, stdout=out, stderr=err, timeout=timeout,
+                result = subprocess.run(cmd, input=stdin if media_fd is None else None, stdin=media_fd,
+                                        stdout=out, stderr=err, timeout=timeout,
                                         pass_fds=fds, env={"PATH": "/usr/bin", "LANG": "C.UTF-8"})
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"Local tool exceeded {timeout:g} seconds") from None

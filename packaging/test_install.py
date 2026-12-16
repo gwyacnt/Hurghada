@@ -12,17 +12,32 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 import gemma
 import install
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask,os.umask(0o077))
         stack=self.stack=contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.home=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.place=self.home/"trial"
         stack.enter_context(patch.object(Path,"home",return_value=self.home))
         self.run=stack.enter_context(patch.object(install,"run"))
+    def test_source_zip_with_no_executable_bits(self):
+        src=self.home/'extracted source'
+        for name in (install.PKG/'manifest.txt').read_text().splitlines():
+            target=src/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes((install.SRC/name).read_bytes())
+            target.chmod(0o600)
+        with patch.object(install,'SRC',src):
+            install.stage(self.place)
+        for name in install.LAUNCHERS:
+            self.assertTrue(os.access(self.place/name,os.X_OK),name)
+        self.assertFalse(os.access(self.place/'ui.js',os.X_OK))
+
     def test_scoped_install(self):
         install.stage(self.place)
         key=self.place/"data/web.key"
@@ -96,22 +111,326 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(set(Path(name).parts)&{"data","logs","cache","__pycache__","tools-venv","private","work"})
             self.assertNotIn(path.suffix,{".key",".pem",".apk",".sqlite",".db",".bin",".gguf",".p12"})
 
-    def test_gemma_flag_is_opt_in(self):
-        for flags,expected in (([],False),(["--with-gemma","--check"],False),
-                               (["--with-gemma","--stage-only"],False),(["--with-gemma","--plan"],False),
-                               (["--with-gemma"],True)):
-            with self.subTest(flags=flags), contextlib.ExitStack() as stack:
-                args=["setup","--model","llama","--skip-images","--skip-voice","--prefix",str(self.place),*flags]
-                stack.enter_context(patch.object(sys,"argv",args))
-                stack.enter_context(patch.object(install,"check_system"))
-                stack.enter_context(patch.object(install,"tools"))
-                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-                add=stack.enter_context(patch.object(gemma,"install"))
-                install.main()
-                self.assertEqual(add.called,expected)
-                if expected:
-                    add.assert_called_once_with(self.place,install.run,install.fetch)
-                    self.run.assert_any_call(self.place/"engine/select.sh","llama")
+    def invoke(self, *args):
+        self.run.reset_mock()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys,"argv",["setup",*args]))
+            calls={name:stack.enter_context(patch.object(install,name)) for name in
+                   ("check_system","stage","tools","voice","images","image_runtime","setup_video","setup_phone","companion")}
+            calls["gemma"]=stack.enter_context(patch.object(gemma,"install"))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(patch.object(install.shutil,"disk_usage",return_value=Mock(free=200_000_000_000)))
+            install.main()
+            return calls
+
+    def test_bare_setup_installs_every_desktop_feature(self):
+        calls=self.invoke()
+        root=self.home/".local/share/qwen-desk-kit"
+        calls["check_system"].assert_called_once_with(True,video=True)
+        calls["gemma"].assert_called_once_with(root,install.run,install.fetch)
+        for name in ("tools","voice","images","stage"):calls[name].assert_called_once_with(root)
+        calls["setup_video"].assert_called_once_with(root,images=True,video=True)
+        calls["setup_phone"].assert_not_called()
+        calls["companion"].assert_called_once_with(root)
+        self.run.assert_any_call(root/"engine/staging/bootstrap.sh","qwen4")
+        self.run.assert_any_call(root/"engine/select.sh","qwen4")
+        prepare=[c for c in self.run.call_args_list if c.args[0]==root/"engine/staging/prepare.sh"]
+        self.assertEqual([c.args[1] for c in prepare],["qwen4"])
+        self.assertEqual(prepare[0].kwargs["env"]["STRATA_PLAN_ONLY"],"0")
+        self.assertEqual(json.loads((install.SRC/"engine/gemma.json").read_text())["context"],16384)
+        self.assertIn("--ctx-size 16384",(install.SRC/"engine/gemma-start.sh").read_text())
+        self.assertIn("--context 16384",(install.SRC/"engine/staging/prepare.sh").read_text())
+
+    def test_media_combinations_and_opt_outs(self):
+        for images,video in ((True,True),(True,False),(False,True),(False,False)):
+            with self.subTest(images=images,video=video):
+                args=["--prefix",str(self.place),"--skip-gemma","--skip-voice"]
+                if not images:args.append("--skip-images")
+                if not video:args.append("--skip-video")
+                calls=self.invoke(*args)
+                self.assertEqual(calls["images"].called,images)
+                self.assertEqual(calls["image_runtime"].called,video and not images)
+                calls["check_system"].assert_called_once_with(True,video=video)
+                if images or video:
+                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video)
+                else:calls["setup_video"].assert_not_called()
+                calls["gemma"].assert_not_called()
+                calls["voice"].assert_not_called()
+
+    def test_planning_checks_and_staging_do_not_fetch_chat_weights(self):
+        for flag in ("--check","--plan","--stage-only"):
+            with self.subTest(flag=flag):
+                calls=self.invoke("--with-gemma",flag)
+                calls["gemma"].assert_not_called()
+                calls["setup_phone"].assert_not_called()
+                calls["companion"].assert_not_called()
+                if flag!="--stage-only":
+                    for name in ("tools","images","voice","setup_video"):calls[name].assert_not_called()
+                if flag=="--check":
+                    calls["check_system"].assert_called_once_with(False,video=True)
+                    calls["stage"].assert_not_called()
+                    self.run.assert_not_called()
+                prepare=[c for c in self.run.call_args_list if str(c.args[0]).endswith("prepare.sh")]
+                self.assertEqual([c.kwargs["env"]["STRATA_PLAN_ONLY"] for c in prepare],["1"] if flag=="--plan" else [])
+                self.assertFalse(any("systemctl" in str(c.args) for c in self.run.call_args_list))
+
+    def test_old_flags_and_mutual_exclusion(self):
+        for model in ("both","llama","gyro"):
+            with self.subTest(model=model):
+                calls=self.invoke("--with-gemma","--phone","--model",model,"--prefix",str(self.place))
+                calls["gemma"].assert_called_once_with(self.place,install.run,install.fetch)
+                calls["setup_phone"].assert_called_once_with(self.place)
+                self.run.assert_any_call(self.place/"engine/select.sh","qwen4" if model=="both" else model)
+                prepare=[c.args[1] for c in self.run.call_args_list if str(c.args[0]).endswith("prepare.sh")]
+                self.assertEqual(prepare,{"both":["qwen4","gyro"],"gyro":["gyro"],"llama":[]}[model])
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            self.invoke("--with-gemma","--skip-gemma")
+        self.run.assert_not_called()
+
+    def test_bootstrap_and_alias(self):
+        setup=install.PKG.parent/"setup"
+        alias=install.PKG.parent/".setup"
+        self.assertTrue(os.access(alias,os.X_OK) and os.access(setup,os.X_OK))
+        self.assertFalse(alias.is_symlink())
+        self.assertEqual(subprocess.check_output([alias,"--help"],cwd=self.home),
+                         subprocess.check_output([setup,"--help"],cwd=self.home))
+        subprocess.run(["/bin/bash","-n",setup],check=True)
+        # Replace absolute system programs with fixture commands. No package manager runs.
+        sandbox=self.home/"setup"
+        script=setup.read_text().replace("/usr/bin/python3",str(self.home/"python3"))
+        script=script.replace("/usr/bin/sudo",str(self.home/"sudo")).replace("/usr/bin/su ",str(self.home/"su")+" ")
+        script=script.replace("/usr/bin/apt-get",str(self.home/"apt-get"))
+        script=script.replace("source /etc/os-release","ID=debian; VERSION_ID=13").replace("(( EUID == 0 ))","false")
+        sandbox.write_text(script)
+        stub=self.home/"stub"
+        stub.write_text('#!/bin/bash\necho "${0##*/} $*" >> calls\nif [[ "$*" == *"install "* ]]; then ln -s stub python3; fi\n')
+        stub.chmod(0o700)
+        for name in ("sudo","su"):(self.home/name).symlink_to(stub)
+        def run(*args):
+            return subprocess.run(["/bin/bash",sandbox,*args],capture_output=True,text=True)
+        self.assertNotEqual(run("--check").returncode,0)
+        self.assertEqual(run("--help").returncode,0)
+        log=self.home/"calls"
+        self.assertFalse(log.exists())
+        for command in ("sudo","su"):
+            result=run("--skip-images")
+            self.assertEqual(result.returncode,0,result.stderr)
+            lines=log.read_text().splitlines()
+            self.assertTrue(lines[0].startswith(command+" "))
+            self.assertIn("apt-get update",lines[0])
+            self.assertIn("install --no-install-recommends --no-remove python3"," ".join(lines))
+            self.assertEqual(lines[-1],"python3 -B -I packaging/install.py --skip-images")
+            log.unlink()
+            (self.home/"python3").unlink()
+            (self.home/command).unlink()
+
+    def test_packages_and_media_probes(self):
+        with patch.object(install.subprocess,"check_output",return_value="one i386 installed\ntwo amd64 installed\nthree all installed\nfour amd64 config-files\n"):
+            self.assertEqual(install.installed_packages(),{"two","three"})
+        packages=set(install.missing_packages(set(),True))
+        self.assertTrue({"ffmpeg","gstreamer1.0-libav","gstreamer1.0-plugins-good","gstreamer1.0-plugins-bad",
+                         "gstreamer1.0-plugins-base","python3","python3-venv","pipewire-audio","pulseaudio-utils",
+                         "gir1.2-webkit2-4.1","dbus-user-session","libpam-systemd","xdg-desktop-portal-gnome",
+                         "fonts-liberation","fonts-noto-core","fonts-dejavu-core","tzdata"}<=packages)
+        with patch.dict(os.environ,{"XDG_CURRENT_DESKTOP":"KDE"}):
+            self.assertNotIn("xdg-desktop-portal-gnome",install.missing_packages({"xdg-desktop-portal-kde"},True))
+        for backend in ("pulseaudio","pipewire-pulse"):
+            missing=install.missing_packages({backend},False)
+            self.assertNotIn("pipewire-audio",missing)
+            self.assertIn("ffmpeg",missing)
+            self.assertNotIn("gstreamer1.0-libav",missing)
+        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"h264\n"]) as probe:
+            install.check_video(playback=False)
+            self.assertEqual(probe.call_count,2)
+            self.run.assert_not_called()
+        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"h264\n"]) as probe:
+            install.check_video()
+            self.assertIn("libx264",probe.call_args_list[0].args[0])
+            self.assertEqual(probe.call_args_list[1].kwargs["input"],b"clip")
+            self.assertIn("avdec_h264",self.run.call_args.args[-1])
+        with patch.object(subprocess,"check_output",side_effect=[b"clip",b"unknown\n"]),self.assertRaises(SystemExit):
+            install.check_video()
+
+    def test_dependency_install_and_check_paths(self):
+        with patch.object(install,"installed_packages",return_value=set()),patch.object(install,"install_packages") as apt, \
+                patch.object(os,"getuid",return_value=1000),patch.object(install.platform,"freedesktop_os_release",return_value={"ID":"debian","VERSION_ID":"13"}), \
+                patch.object(install.platform,"machine",return_value="x86_64"),patch.object(sys,"version_info",(3,13,1)):
+            with self.assertRaisesRegex(SystemExit,"Missing Debian packages"):install.check_system(False)
+            apt.assert_not_called()
+            with self.assertRaisesRegex(SystemExit,"Missing after apt"):install.check_system(True)
+            apt.assert_called_once()
+        for sudo in (True,False):
+            self.run.reset_mock()
+            with patch.object(Path,"exists",return_value=sudo):install.install_packages(["ffmpeg"])
+            calls=self.run.call_args_list
+            self.assertEqual(len(calls),2 if sudo else 1)
+            self.assertEqual(calls[0].args[0],"/usr/bin/sudo" if sudo else "/usr/bin/su")
+            self.assertIn("update",str(calls[0]))
+            self.assertIn("--no-remove",str(calls[-1]))
+
+    def test_checked_links_are_never_written_or_replaced(self):
+        target=self.home/"drive"
+        target.write_bytes(b"verified")
+        target.chmod(0o600)
+        link=self.home/"weight"
+        link.symlink_to(target)
+        sha=install.digest(target)
+        install.fetch(link,sha,"https://example.invalid")
+        for invalid in ("changed","unmounted"):
+            if invalid=="changed":target.write_bytes(b"other")
+            else:target.unlink()
+            with self.assertRaisesRegex(SystemExit,"linked"):install.fetch(link,sha,"https://example.invalid")
+            self.assertTrue(link.is_symlink())
+        target.write_bytes(b"keep")
+        (self.home/"part.part").symlink_to(target)
+        with self.assertRaisesRegex(SystemExit,"partial"):install.fetch(self.home/"part",sha,"https://example.invalid")
+        self.assertEqual(target.read_bytes(),b"keep")
+        self.run.assert_not_called()
+
+    def test_linked_qwen_preparation(self):
+        engine=self.place/"engine"
+        (engine/"config").mkdir(parents=True)
+        (engine/"qwen4.json").write_text(json.dumps({"context":16384,"model":install._QWEN_PROFILE}))
+        plan={"model_name":install._QWEN_PROFILE,"host":"127.0.0.1","port":18766,"backend":"hip",
+              "offline":True,"args":["--max-context","16384"]}
+        (engine/"config/qwen4-run.json").write_text(json.dumps(plan))
+        target=self.home/"verified"
+        target.write_bytes(b"verified")
+        target.chmod(0o600)
+        links={name:install.digest(target) for name in install._QWEN_FILES}
+        for name in links:
+            path=engine/"models"/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.symlink_to(target)
+        with patch.object(install,"_QWEN_FILES",links),contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(install.linked_qwen(self.place))
+            target.unlink()
+            with self.assertRaisesRegex(SystemExit,"linked"):install.linked_qwen(self.place)
+        self.run.assert_not_called()
+
+    def test_adopt_only_exact_private_legacy_integration_and_keep_selection(self):
+        base=self.home/".local/share/qwen-desk-kit"
+        root=base/"LocalAI"
+        for name in ("engine","data"):
+            (root/name).mkdir(mode=0o700,parents=True)
+        root.chmod(0o700)
+        for name in ("web.key","engine.key","local.sqlite"):
+            path=root/"data"/name
+            path.write_bytes(b"x"*64)
+            path.chmod(0o600)
+        for name in install.INTEGRATION:
+            text=(install.SRC/name).read_text().replace("@APP_DIR@",str(root))
+            (root/name).write_text(text)
+            (root/name).chmod(0o600)
+            dest=install.integration_path(name)
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            dest.write_text(text)
+            dest.chmod(0o600)
+        (root/"engine/gemma.json").write_text("{}")
+        (root/"engine/config.json").symlink_to("gemma.json")
+        self.assertEqual(install.prefix_for(None),root)
+        self.invoke()
+        self.assertFalse(any(str(c.args[0]).endswith("select.sh") for c in self.run.call_args_list))
+        self.invoke("--model","qwen4")
+        self.run.assert_any_call(root/"engine/select.sh","qwen4")
+        self.assertEqual((root/"data/local.sqlite").read_bytes(),b"x"*64)
+        dest.write_text("changed")
+        self.assertEqual(install.prefix_for(None),base)
+        with self.assertRaises(SystemExit):install.check_prefix(root)
+
+    def test_shared_runtime_and_media_installer(self):
+        (self.place/"pictures").mkdir(parents=True)
+        (self.place/"cache").mkdir()
+        with zipfile.ZipFile(self.place/"cache/sd-cli.zip","w") as archive:
+            for name in ("sd-cli","libtest.so.1","LICENSE","ignored"):archive.writestr("folder/"+name,b"fixture")
+        with patch.object(install,"fetch") as fetch:
+            install.images(self.place)
+            self.assertEqual(fetch.call_count,2)
+            fetch.assert_any_call(self.place/"pictures/sd_turbo.safetensors",*install.SD_MODEL)
+            self.assertTrue(os.access(self.place/"pictures/sd-cli",os.X_OK))
+            self.assertFalse((self.place/"pictures/ignored").exists())
+        media=Mock()
+        with patch.dict(sys.modules,{"video":media}):
+            install.setup_video(self.place,images=False,video=True)
+        media.install.assert_called_once_with(self.place,images=False,video=True)
+
+
+class MediaInstallerTests(unittest.TestCase):
+    def setUp(self):
+        import video
+        self.media=video
+        self.folder=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path=self.folder/'model.gguf'
+        self.payload=b'complete verified model'
+        self.pin=(len(self.payload),hashlib.sha256(self.payload).hexdigest(),'https://example.invalid/fixture')
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_artifacts_are_pinned_to_public_https_revisions(self):
+        files=(*self.media.ASSETS,*self.media.EDIT_ASSETS)
+        self.assertEqual(len(files),6)
+        self.assertEqual(len({name for name,*_ in files}),len(files))
+        for name,size,digest,url in files:
+            self.assertEqual(name,Path(name).name)
+            self.assertGreater(size,1_000_000)
+            self.assertRegex(digest,r'^[0-9a-f]{64}$')
+            self.assertRegex(url,r'^https://huggingface\.co/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/[a-f0-9]{40}/')
+
+    def test_resume_and_recheck(self):
+        partial=self.path.with_name(self.path.name+'.part')
+        partial.write_bytes(self.payload[:6])
+        def transfer(cmd):
+            self.assertEqual(cmd[-2],partial)
+            self.assertIn('--continue-at',cmd)
+            self.assertIn('--proto-redir',cmd)
+            with partial.open('ab') as stream:stream.write(self.payload[6:])
+            return subprocess.CompletedProcess(cmd,0)
+        with patch.object(self.media.subprocess,'run',side_effect=transfer) as curl:
+            self.media.fetch(self.path,*self.pin)
+            self.media.fetch(self.path,*self.pin)
+            curl.assert_called_once()
+        self.assertEqual(self.payload,self.path.read_bytes())
+        self.assertFalse(partial.exists())
+
+    def test_completed_partial_and_external_links(self):
+        self.path.with_name(self.path.name+'.part').write_bytes(self.payload)
+        with patch.object(self.media.subprocess,'run') as curl:
+            self.media.fetch(self.path,*self.pin)
+            link=self.folder/'external.gguf'
+            link.symlink_to(self.path)
+            self.media.fetch(link,*self.pin)
+            self.path.write_bytes(b'changed')
+            with self.assertRaises(SystemExit):self.media.fetch(link,*self.pin)
+            self.assertEqual(self.path.read_bytes(),b'changed')
+            self.path.unlink()
+            with self.assertRaises(SystemExit):self.media.fetch(link,*self.pin)
+            self.assertTrue(link.is_symlink())
+            curl.assert_not_called()
+
+    def test_corrupt_content_never_activated(self):
+        def corrupt(cmd):
+            cmd[-2].write_bytes(b'?'*len(self.payload))
+            return subprocess.CompletedProcess(cmd,0)
+        with patch.object(self.media.subprocess,'run',side_effect=corrupt) as curl:
+            with self.assertRaises(SystemExit):self.media.fetch(self.path,*self.pin)
+            self.assertEqual(curl.call_count,2)
+            self.assertFalse(self.path.exists())
+
+    def test_no_following_partial_symlinks(self):
+        victim=self.folder/'unrelated'
+        victim.write_bytes(b'unrelated file')
+        self.path.with_suffix('.gguf.part').symlink_to(victim)
+        with self.assertRaises(SystemExit):self.media.fetch(self.path,*self.pin)
+        self.assertEqual(victim.read_bytes(),b'unrelated file')
+
+    def test_each_media_option(self):
+        for images,video in [(False,True),(True,False),(True,True)]:
+            with patch.object(self.media, '_install_group') as install_group, \
+                 patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 '), \
+                 patch.object(self.media.shutil,'which',return_value='ffprobe'):
+                self.media.install(self.folder,images=images,video=video)
+                self.assertEqual(install_group.call_count,int(images)+int(video))
+                if images:install_group.assert_any_call(self.folder/'image-models',self.media.EDIT_ASSETS)
+                if video:install_group.assert_any_call(self.folder/'video-models',self.media.ASSETS)
 
 
 class GemmaTests(unittest.TestCase):
@@ -147,6 +466,34 @@ class GemmaTests(unittest.TestCase):
         self.assertNotIn("HF_TOKEN",env)
         self.assertNotIn("PYTHONPATH",env)
         self.assertEqual(env["HF_HUB_OFFLINE"],"1")
+
+    def test_external_weights_checked_before_adoption_or_reuse(self):
+        self.addCleanup(os.umask,os.umask(0o077))
+        dest=gemma.folder(self.root/"gemma")
+        runtime=gemma.folder(self.root/"runtime")
+        expected={}
+        for name in (gemma.MODEL,gemma.PROJECTOR):
+            weight=self.root/name
+            weight.write_text("fixture-"+name)
+            expected[name]=gemma.digest(weight)
+            (dest/name).symlink_to(weight)
+        server=runtime/"llama-server"
+        server.write_bytes(b"fixture")
+        server.chmod(0o700)
+        (runtime/"alias").hardlink_to(server)
+        files={p.name:gemma.digest(p) for p in runtime.iterdir()}
+        key=hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()
+        with patch.object(gemma,"_ORIGINAL",expected),patch.object(gemma,"_ORIGINAL_RUNTIME",key):
+            self.assertTrue(gemma.original_install(dest,runtime))
+            self.assertFalse((dest/gemma.MARKER).exists())
+            (runtime/"untrusted").write_bytes(b"fixture")
+            with self.assertRaisesRegex(SystemExit,"runtime"):gemma.original_install(dest,runtime)
+            (dest/gemma.MARKER).write_text(json.dumps({"pin":gemma.REV,"files":expected}))
+            self.assertFalse(gemma.original_install(dest,runtime))
+            self.assertTrue(gemma.prepared(dest,gemma.REV,set(expected)))
+            (self.root/gemma.MODEL).unlink()
+            with self.assertRaisesRegex(SystemExit,"drive"):gemma.prepared(dest,gemma.REV,set(expected))
+        self.assertTrue((dest/gemma.MODEL).is_symlink())
 
     def test_completed_download_after_interruption(self):
         src=self.root/gemma.WEIGHTS

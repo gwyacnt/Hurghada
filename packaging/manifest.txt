@@ -18,6 +18,7 @@ chat.py
 chat_titles.py
 context_fit.py
 control.py
+creations.py
 desktop.py
 dictation.py
 engine/bench.py
@@ -50,6 +51,9 @@ local-ai-wake-proof.service
 local-ai.service
 localtools.py
 logo.svg
+media_input.py
+media_intent.py
+media_render.py
 microphone.py
 mobile.py
 model_profiles.py
@@ -82,6 +86,8 @@ test_inquiry.py
 test_integration.py
 test_link_research.py
 test_localtools.py
+test_media_input.py
+test_media_ui.py
 test_microphone.py
 test_mobile.py
 test_model_profiles.py
@@ -94,12 +100,16 @@ test_research_routes.py
 test_scope_review.py
 test_stats.py
 test_transcription.py
+test_video.py
+test_video_api.py
 test_web_pages.py
 test_web_search.py
 test_workflows.py
 test_workspace.py
 ui.css
 ui.js
+video.py
+video_assets.py
 wake-proof.py
 wake_relay.py
 web_pages.py

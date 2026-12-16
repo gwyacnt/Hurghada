@@ -60,12 +60,14 @@ def login(proof):
     except Exception:return False
 
 def status():
+    import video
     cfg=f.config()
     selected=(f.ROOT/'engine/config.json').resolve().stem
     return {'ready':f.online(),'name':cfg['name'],'context':cfg.get('context'),'vision':cfg.get('vision'),
             'selected':selected,'running':f.service('is-active'),'busy':chat.lock.locked(),
-            'picture':all((f.PICTURES/x).is_file() for x in ('sd-cli','sd_turbo.safetensors')),
-            'voice':dictation.ready()}
+            'picture':f.image_ready(edit=False),'editImage':f.image_ready(edit=True),
+            'pictureModel':f.image_model_name(),'editImageModel':f.IMAGE_EDIT_NAME,
+            'video':video.ready(),'voice':dictation.ready()}
 
 def options():
     names=f.command([str(f.ROOT/'engine/select.sh'),'--list'],timeout=8).stdout.decode().splitlines()
@@ -86,12 +88,18 @@ def choice(c,d):
     return chat.preferences(c)
 
 def api(c,key,d):
+    if key=='screenshot':
+        if d.get('_desktop') is not True:raise ValueError('Screenshots are available on the desktop only.')
+        return control.capture_draft(c)
     if key=='dictation':return dictation.api(c,d)
     if key=='state':
         return {'desktop':bool(d.get('_desktop')),'stats':importer.stats(c),'projects':[dict(r) for r in c.execute('SELECT p.*,(SELECT count(*) FROM chats h WHERE h.project_id=p.id) AS chats,(SELECT count(*) FROM files f WHERE f.project_id=p.id) AS files FROM projects p ORDER BY name')],
                 'preferences':chat.preferences(c),'modes':{k:v[0] for k,v in f.MODES.items()},'caps':localtools.capabilities(),
                 'active':next((j['id'] for j in chat.jobs.values() if not j['done']),None)}
     if key=='stats':return stats.snapshot()
+    if key=='creations':
+        import creations
+        return creations.list_items(c,d)
     if key=='status':return dict(status(),profiles=model_profiles.read(c))
     if key in ['phone','rotate-phone','revoke-phone','activate-tailnet','pairing']:
         if not d.get('_desktop'):raise ValueError('This action is only available on the PC.')
@@ -225,6 +233,21 @@ def api(c,key,d):
         return {'output':localtools.run_python(str(d['code'])[:16000])[:32000]}
     raise ValueError('Unknown action.')
 
+def _byte_range(header,size):
+    """Resolve a single bounded, open-ended or suffix byte range to [start, end)."""
+    match=re.fullmatch(r'bytes=([0-9]{0,20})-([0-9]{0,20})',header.strip(),re.I)
+    if not match or size<=0:raise ValueError('Invalid range')
+    first,last=match.groups()
+    if first:
+        start=int(first)
+        end=min(size,int(last)+1) if last else size
+    elif last:
+        start=max(0,size-int(last))
+        end=size
+    else:raise ValueError('Empty range')
+    if start>=end:raise ValueError('Unsatisfiable range')
+    return start,end
+
 class Handler(http.server.BaseHTTPRequestHandler):
     mobile=False
     expected_host=HOST
@@ -234,8 +257,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def handle(self):
         try: super().handle()
         except (BrokenPipeError,ConnectionResetError,socket.timeout):pass
-    def send(self,data,ctype='application/json; charset=utf-8',code=200,headers=None):
+    def send(self,data,ctype='application/json; charset=utf-8',code=200,headers=None,span=None):
         if not isinstance(data,(bytes,Path)):data=json.dumps(data,ensure_ascii=False).encode()
+        length=span[1]-span[0] if span else data.stat().st_size if isinstance(data,Path) else len(data)
         self.send_response(code)
         self.send_header('Content-Type',ctype)
         self.send_header('X-Content-Type-Options','nosniff')
@@ -244,18 +268,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
         self.send_header('Permissions-Policy','camera=(),geolocation=(),microphone='+('(self)' if self.mobile else '()'))
-        self.send_header('Content-Length',str(data.stat().st_size if isinstance(data,Path) else len(data)))
+        self.send_header('Content-Length',str(length))
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.end_headers()
+        if self.command=='HEAD':return
         if isinstance(data,Path):
-            with data.open('rb') as handle: shutil.copyfileobj(handle,self.wfile,65536)
+            with data.open('rb') as handle:
+                if span:handle.seek(span[0])
+                while length:
+                    chunk=handle.read(min(length,65536))
+                    if not chunk:break
+                    self.wfile.write(chunk)
+                    length-=len(chunk)
         else:self.wfile.write(data)
+    def send_video(self,path):
+        size=path.stat().st_size
+        headers={'Accept-Ranges':'bytes','Content-Disposition':'inline'}
+        ranges=self.headers.get_all('Range',[])
+        if self.command=='GET' and ranges and 'If-Range' not in self.headers:
+            try:
+                start,end=_byte_range(','.join(ranges),size)
+            except ValueError:
+                headers['Content-Range']=f'bytes */{size}'
+                return self.send(b'','video/mp4',416,headers)
+            headers['Content-Range']=f'bytes {start}-{end-1}/{size}'
+            return self.send(path,'video/mp4',206,headers,span=(start,end))
+        return self.send(path,'video/mp4',headers=headers)
     def denied(self):return self.send({'error':'Open Local AI from the application menu to sign in.'},code=403)
     def authenticated(self):
         try:
             v=http.cookies.SimpleCookie(self.headers.get('Cookie','')).get('localai_session')
             return v and secrets.compare_digest(v.value,SESSION)
         except Exception:return False
+    def do_HEAD(self):
+        # Use the same host and session checks, including the phone handler.
+        return self.do_GET()
     def do_GET(self):
         if self.headers.get('Host')!=self.expected_host:return self.denied()
         url=urlparse(self.path)
@@ -290,11 +337,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with contextlib.closing(chat.connect()) as c:
                 table='files' if d.get('kind')==['file'] else 'attachments'
                 row=chat.getrow(c,'SELECT * FROM '+table+' WHERE id=?',(d['id'][0],))
-                path=f.allowed_file(row['path'])
-                if d.get('image')==['1'] and row['mime'] in ('image/png','image/jpeg','image/webp','image/gif'):
-                    return self.send(path,row['mime'])
-                name=quote(Path(row['name']).name,safe='')
-                return self.send(path,'application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+name})
+            path=f.allowed_file(row['path'])
+            if d.get('video')==['1'] or d.get('poster')==['1']:
+                if row['mime']!='video/mp4':raise ValueError('Not a video')
+                if d.get('poster')==['1']:
+                    # A poster is a private sidecar, never a sibling of an upload or imported file.
+                    if (table!='attachments' or row['source']!='local' or path.parent!=f.GENERATED.resolve()
+                            or path.suffix!='.mp4' or Path(row['path']).is_symlink()):
+                        raise ValueError('No generated preview')
+                    poster=path.with_suffix('.jpg')
+                    if f.allowed_file(poster)!=poster:raise ValueError('Invalid preview')
+                    return self.send(poster,'image/jpeg')
+                return self.send_video(path)
+            if d.get('image')==['1'] and row['mime'] in ('image/png','image/jpeg','image/webp','image/gif'):
+                return self.send(path,row['mime'])
+            name=quote(Path(row['name']).name,safe='')
+            return self.send(path,'application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+name})
+        except (BrokenPipeError,ConnectionResetError,socket.timeout):return
         except (KeyError,ValueError,OSError):return self.send({'error':'The original file is unavailable.'},code=404)
     def do_POST(self):
         if self.headers.get('Host')!=self.expected_host or self.headers.get('Origin')!=self.expected_origin or self.headers.get('X-Local-AI')!='desktop':return self.denied()
@@ -302,7 +361,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route=urlparse(self.path).path
         if not route.startswith('/api/'):return self.denied()
         key=route[len('/api/'):]
-        if self.mobile and key in ('login','close-window','schedule','desktop','phone','pairing','revoke-phone','rotate-phone','activate-tailnet'):return self.denied()
+        if self.mobile and key in ('screenshot','login','close-window','schedule','desktop','phone','pairing','revoke-phone','rotate-phone','activate-tailnet'):return self.denied()
         try:
             size=int(self.headers.get('Content-Length','-1'))
             limit={'import':16*1024**3,'upload':MAX_FILE,'dictate':6*1024**2}.get(key,1024**2)
@@ -325,7 +384,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send({'text':f.transcribe(self.rfile.read(size),language)})
                 d=json.loads(self.rfile.read(size))
                 if not isinstance(d,dict):raise ValueError('Expected an object.')
+                d={k:v for k,v in d.items() if not k.startswith('_')}
                 d['_desktop']=not self.mobile
+                d['_autoMedia']=True
                 if key=='speech':
                     with tempfile.TemporaryDirectory(dir=f.DATA) as td:
                         audio=localtools.speak(d['text'][:5000],td,voice=chat.preferences(c)['voice'])

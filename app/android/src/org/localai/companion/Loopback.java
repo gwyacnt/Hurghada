@@ -25,7 +25,8 @@ final class Loopback implements Closeable {
     final String browserCookie;
     private final String host;
     private static final Set<String> RESPONSE_HEADERS = new HashSet<>(Arrays.asList(
-        "Content-Type","Content-Disposition","Content-Security-Policy","Permissions-Policy","X-Frame-Options"));
+        "Content-Type","Content-Disposition","Content-Security-Policy","Permissions-Policy","X-Frame-Options",
+        "Accept-Ranges","Content-Range"));
     private static final Set<String> ASSETS = new HashSet<>(Arrays.asList("/","/logo.svg","/ui.js","/ui.css","/ready"));
 
     Loopback(Transport remote, String session) throws IOException {
@@ -116,12 +117,13 @@ final class Loopback implements Closeable {
                 }
             }
             boolean post=method.equals("POST");
+            boolean head=method.equals("HEAD") && file(path);
             if (!host.equals(headers.get("host")) || !authorized(headers.get("cookie"))
                     || headers.containsKey("transfer-encoding")
                     || (headers.containsKey("origin") && !origin.equals(headers.get("origin")))
                     || (post && (!origin.equals(headers.get("origin")) || !"desktop".equals(headers.get("x-local-ai"))))
                     || (post ? !path.matches("/api/[a-z_]{1,48}") || path.equals("/api/login")
-                         : !method.equals("GET") || !(ASSETS.contains(path) || file(path)))) {
+                         : !head && (!method.equals("GET") || !(ASSETS.contains(path) || file(path))))) {
                 reply(out,403);return;
             }
             String length=headers.getOrDefault("content-length",post ? "" : "0");
@@ -129,9 +131,16 @@ final class Loopback implements Closeable {
             long size=Long.parseLong(length);
             long limit=path.equals("/api/import") ? 16L*1024*1024*1024 : 128L*1024*1024;
             if (size>limit || (!post && size!=0)) {reply(out,413);return;}
+            // Only a single HTTP byte range may cross the bridge. The server checks the file size.
+            String range=method.equals("GET") && file(path) && !headers.containsKey("if-range")
+                ? headers.get("range") : null;
+            if (range!=null && !range.matches("(?i)bytes=(?:[0-9]{1,20}-[0-9]{0,20}|-[0-9]{1,20})")) {
+                reply(out,400);return;
+            }
             HttpsURLConnection c=connect(path,method);
             boolean sent=false;
             try {
+                if (range!=null) c.setRequestProperty("Range",range);
                 if (post) {
                     c.setRequestProperty("Content-Type",headers.getOrDefault("content-type","application/json"));
                     if (headers.containsKey("x-name")) c.setRequestProperty("X-Name",headers.get("x-name"));
@@ -151,6 +160,7 @@ final class Loopback implements Closeable {
                 if (bytes>=0) h.append("Content-Length: ").append(bytes).append("\r\n");
                 out.write(h.append("\r\n").toString().getBytes(StandardCharsets.ISO_8859_1));
                 sent=true;
+                if (head) {out.flush();return;}
                 try (InputStream response=status>=400 ? c.getErrorStream() : c.getInputStream()) {
                     if (response!=null) Transport.copy(response,out,bytes);
                 }
