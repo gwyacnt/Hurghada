@@ -1,0 +1,14 @@
+[Unit]
+Description=Local AI – Qwen inference
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@APP_DIR@/engine
+ExecStart=/usr/bin/flock -s -F @APP_DIR@/data/inference.gate @APP_DIR@/engine/start.sh
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStopSec=30
+KillMode=control-group
+Restart=no

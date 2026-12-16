@@ -1,0 +1,283 @@
+#!/usr/bin/python3
+"""Private per-user desktop backend. No file browser, public listener or cross-origin API."""
+import contextlib, hashlib, hmac, http.cookies, http.server, json, mimetypes, os, re, secrets, shutil, socket, sqlite3, subprocess, tempfile, time
+from urllib.parse import urlparse, parse_qs, quote, unquote
+from pathlib import Path
+import chat, features as f, importer, localtools, control, mobile as phone, threading
+from markdown_it import MarkdownIt
+
+PORT=18765
+HOST='127.0.0.1:'+str(PORT)
+ORIGIN='http://'+HOST
+SIGNING_KEY=(f.DATA/'web.key').read_bytes().strip()
+SESSION=secrets.token_urlsafe(40)
+MAX_FILE=128*1024**2
+MD=MarkdownIt('commonmark',{'html':False,'breaks':True,'maxNesting':30}).enable(['table','strikethrough']).disable('image')
+USED={}
+def login(proof):
+    try:
+        stamp,nonce,sig=proof.split('.')
+        msg=stamp+'.'+nonce
+        if abs(time.time()-int(stamp))>60 or len(nonce)!=32:return False
+        if not hmac.compare_digest(sig,hmac.new(SIGNING_KEY,msg.encode(),'sha256').hexdigest()):return False
+        for k in list(USED):
+            if USED[k]<time.time()-80: USED.pop(k,None)
+        if nonce in USED:return False
+        USED[nonce]=time.time()
+        return True
+    except Exception:return False
+
+def status():
+    cfg=f.config()
+    selected=(f.ROOT/'engine/config.json').resolve().stem
+    return {'ready':f.online(),'name':cfg['name'],'context':cfg.get('context'),'vision':cfg.get('vision'),
+            'selected':selected,'running':f.service('is-active'),'busy':chat.lock.locked(),
+            'picture':all((f.PICTURES/x).is_file() for x in ('sd-cli','sd_turbo.safetensors')),
+            'voice':all((f.VOICE/x).is_file() for x in ('whisper-cli','ggml-base.bin'))}
+
+def options():
+    names=f.command([str(f.ROOT/'engine/select.sh'),'--list'],timeout=8).stdout.decode().splitlines()
+    return [{'id':k,'name':json.loads((f.ROOT/'engine'/f'{k}.json').read_bytes())['name']} for k in names if k in ['llama','gyro','qwen4']]
+
+def choice(c,d):
+    with c:
+        for k,v in d.items():
+            if k=='memory':v=str(v)[:4000]
+            elif k=='mode' and v in f.MODES:pass
+            elif k=='tools':v=bool(v)
+            elif k=='theme' and v in ['light','dark']:pass
+            elif k=='effort' and v in ['off','low','high']:pass
+            elif k=='voice' and v in ['en','nl','ar','de','fr','es','it','pt']:pass
+            else:continue
+            c.execute('INSERT OR REPLACE INTO preferences VALUES(?,?)',(k,json.dumps(v)))
+    return chat.preferences(c)
+
+def api(c,key,d):
+    if key=='state':
+        return {'desktop':bool(d.get('_desktop')),'stats':importer.stats(c),'projects':[dict(r) for r in c.execute('SELECT p.*,(SELECT count(*) FROM chats h WHERE h.project_id=p.id) AS chats,(SELECT count(*) FROM files f WHERE f.project_id=p.id) AS files FROM projects p ORDER BY name')],
+                'preferences':chat.preferences(c),'modes':{k:v[0] for k,v in f.MODES.items()},'caps':localtools.capabilities(),
+                'active':next((j['id'] for j in chat.jobs.values() if not j['done']),None)}
+    if key=='status':return status()
+    if key in ['phone','rotate-phone','revoke-phone','activate-tailnet','pairing']:
+        if not d.get('_desktop'):raise ValueError('This action is only available on the PC.')
+        if key=='rotate-phone':
+            phone.init(rotate=True)
+            with phone.LOCK:phone.SESSIONS.clear()
+            (phone.PATH/'disabled').unlink(missing_ok=True)
+        if key=='revoke-phone':
+            phone.PATH.mkdir(mode=0o700,parents=True,exist_ok=True)
+            phone.save(phone.PATH/'disabled',b'1')
+            with phone.LOCK:phone.SESSIONS.clear()
+        if key=='activate-tailnet':phone.enable_tailnet(d.get('headless') is True)
+        if key=='pairing':phone.init()
+        return phone.details()
+    if key=='desktop':
+        if not d.get('_desktop'):raise ValueError('Desktop access can only be granted on the PC.')
+        cid=d.get('id')
+        if not cid and d.get('mode') in ('ask','full'):
+            cid=chat.uid()
+            permission=control.grant(cid,d['mode'])
+            with c:c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'Desktop session',d.get('project') or None,time.time(),time.time()))
+            return dict(permission,id=cid)
+        if not cid:return {'mode':'off','seconds':0}
+        chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
+        return control.grant(cid,d['mode']) if 'mode' in d else control.state(cid)
+    if key=='models':return options()
+    if key=='switch':
+        if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
+        try:
+            if d.get('id') not in [x['id'] for x in options()]:raise ValueError('Choose an installed model.')
+            f.command([str(f.ROOT/'engine/select.sh'),d['id']],timeout=75)
+            if not f.service('start'):raise ValueError('Model launch failed. Check Settings.')
+            return status()
+        finally:chat.lock.release()
+    if key=='power':
+        if d.get('action') not in ['start','stop','restart']:raise ValueError('Unknown action.')
+        if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
+        try:
+            if not f.service(d['action']):raise ValueError('Could not control the model service.')
+            return status()
+        finally:chat.lock.release()
+    if key=='list':return chat.list_chats(c,d)
+    if key=='detail':
+        info=chat.detail(c,d)
+        if hasattr(importer,'coverage'):info['coverage']=importer.coverage(c,d['id'])
+        for m in info['messages']:
+            if m['role']=='assistant' and len(m['content'])<75000:
+                m['html']=MD.render(m['content'])
+        return info
+    if key=='project':
+        name=d.get('name','').strip()[:100]
+        if not name:raise ValueError('Enter a project name.')
+        pid=d.get('id') or chat.uid()
+        with c:c.execute("INSERT INTO projects VALUES(?,?,?,'local') ON CONFLICT(id) DO UPDATE SET name=excluded.name,instructions=excluded.instructions",(pid,name,d.get('instructions','')[:4000]))
+        return {'id':pid}
+    if key=='edit':
+        with c:
+            r=chat.getrow(c,'SELECT * FROM chats WHERE id=?',(d['id'],))
+            title=d.get('title',r['title']).strip()[:240]
+            if not title:raise ValueError('Enter a chat title.')
+            c.execute("UPDATE chats SET title=?,project_id=? WHERE id=?",(title,d.get('project',r['project_id']) or None,d['id']))
+            for field in ['archived','pinned']:
+                if field in d:
+                    c.execute('INSERT OR IGNORE INTO chat_flags(chat_id) VALUES(?)',(d['id'],))
+                    c.execute('UPDATE chat_flags SET '+field+'=? WHERE chat_id=?',(int(bool(d[field])),d['id']))
+        return {'ok':True}
+    if key=='preferences':return choice(c,d)
+    if key=='profile':return {'text':f.profile()}
+    if key=='workflows':
+        import workflows
+        return workflows.list_workflows()
+    if key=='schedule':
+        if d.get('_desktop') is not True:raise ValueError('Manage scheduled workflows on the PC.')
+        if type(d.get('enabled')) is not bool: raise ValueError('Choose enable or disable.')
+        import workflows
+        (workflows.enable if d.get('enabled') else workflows.disable)(d['id'])
+        return workflows.list_workflows()
+    if key=='files':
+        kind=d.get('kind') or None
+        found=importer.search_files(c,d.get('q',''),d.get('project') or None,limit=120,kind=kind)
+        return [{k:v for k,v in r.items() if k not in ['path']} for r in found]
+    if key=='search':return f.research(d.get('q',''))
+    if key=='send':return chat.begin(c,d)
+    if key in ['job','stop']:
+        j=chat.jobs.get(d['id'])
+        if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')
+        if key=='stop': j['cancel']=True
+        return dict(j)
+    if key=='document':
+        r=chat.getrow(c,'SELECT * FROM messages WHERE id=?',(d['id'],))
+        title=c.execute('SELECT title FROM chats WHERE id=?',(r['chat_id'],)).fetchone()[0]
+        p=localtools.create_document(d['format'],title,r['content'],f.GENERATED)
+        with c:aid=chat.add_file(c,r['chat_id'],r['id'],p)
+        return {'id':aid,'name':p.name}
+    if key=='python':
+        return {'output':localtools.run_python(str(d['code'])[:16000])[:32000]}
+    raise ValueError('Unknown action.')
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    mobile=False
+    expected_host=HOST
+    expected_origin=ORIGIN
+    server_version='LocalAI'
+    def log_message(self,*a):pass
+    def handle(self):
+        try: super().handle()
+        except (BrokenPipeError,ConnectionResetError,socket.timeout):pass
+    def send(self,data,ctype='application/json; charset=utf-8',code=200,headers=None):
+        if not isinstance(data,(bytes,Path)):data=json.dumps(data,ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type',ctype)
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header('Permissions-Policy','camera=(),geolocation=(),microphone=(self)')
+        self.send_header('Content-Length',str(data.stat().st_size if isinstance(data,Path) else len(data)))
+        for k,v in (headers or {}).items():self.send_header(k,v)
+        self.end_headers()
+        if isinstance(data,Path):
+            with data.open('rb') as handle: shutil.copyfileobj(handle,self.wfile,65536)
+        else:self.wfile.write(data)
+    def denied(self):return self.send({'error':'Open Local AI from the application menu to sign in.'},code=403)
+    def authenticated(self):
+        try:
+            v=http.cookies.SimpleCookie(self.headers.get('Cookie','')).get('localai_session')
+            return v and secrets.compare_digest(v.value,SESSION)
+        except Exception:return False
+    def do_GET(self):
+        if self.headers.get('Host')!=self.expected_host:return self.denied()
+        url=urlparse(self.path)
+        if url.path=='/ready':
+            nonce=parse_qs(url.query).get('challenge',[''])[0]
+            result={'localAI':True}
+            if len(nonce)==64 and all(t in '0123456789abcdef' for t in nonce):
+                result['signature']=hmac.new(SIGNING_KEY,b'workspace-ready:'+nonce.encode(),'sha256').hexdigest()
+            return self.send(result)
+        if url.path in ['/','/ui.js','/ui.css','/logo.svg']:
+            p=f.ROOT/('index.html' if url.path=='/' else url.path[1:])
+            return self.send(p,mimetypes.guess_type(p)[0]+'; charset=utf-8')
+        if not self.authenticated():return self.denied()
+        if url.path=='/pairing.json' and not self.mobile and (phone.PATH/'pairing.json').exists() and not (phone.PATH/'disabled').exists():
+            return self.send(phone.PATH/'pairing.json','application/octet-stream',headers={'Content-Disposition':'attachment; filename="local-ai-pairing.json"'})
+        if url.path!='/file':return self.send({},code=404)
+        d=parse_qs(url.query)
+        try:
+            with contextlib.closing(chat.connect()) as c:
+                table='files' if d.get('kind')==['file'] else 'attachments'
+                row=chat.getrow(c,'SELECT * FROM '+table+' WHERE id=?',(d['id'][0],))
+                path=f.allowed_file(row['path'])
+                if d.get('image')==['1'] and row['mime'] in ('image/png','image/jpeg','image/webp','image/gif'):
+                    return self.send(path,row['mime'])
+                name=quote(Path(row['name']).name,safe='')
+                return self.send(path,'application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+name})
+        except (KeyError,ValueError,OSError):return self.send({'error':'The original file is unavailable.'},code=404)
+    def do_POST(self):
+        if self.headers.get('Host')!=self.expected_host or self.headers.get('Origin')!=self.expected_origin or self.headers.get('X-Local-AI')!='desktop':return self.denied()
+        self.connection.settimeout(180)
+        route=urlparse(self.path).path
+        if not route.startswith('/api/'):return self.denied()
+        key=route[len('/api/'):]
+        if self.mobile and key in ('login','close-window','schedule','desktop','phone','pairing','revoke-phone','rotate-phone','activate-tailnet'):return self.denied()
+        try:
+            size=int(self.headers.get('Content-Length','-1'))
+            limit={'import':16*1024**3,'upload':MAX_FILE,'dictate':6*1024**2}.get(key,1024**2)
+            if not 0<=size<=limit:raise ValueError('That request is too large.')
+            if key=='close-window' and not self.mobile:
+                if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()
+                with control.PERMISSION_LOCK:control.GRANTS.clear()
+                return self.send({'ok':True})
+            if key=='login':
+                if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()
+                return self.send({'ok':True},headers={'Set-Cookie':'localai_session='+SESSION+'; Path=/; HttpOnly; SameSite=Strict'})
+            if not self.authenticated():return self.denied()
+            with contextlib.closing(chat.connect()) as c:
+                if key in ['upload','import']:
+                    return self.store(c,key,size)
+                if key=='dictate':
+                    return self.send({'text':f.transcribe(self.rfile.read(size))})
+                d=json.loads(self.rfile.read(size))
+                if not isinstance(d,dict):raise ValueError('Expected an object.')
+                d['_desktop']=not self.mobile
+                if key=='speech':
+                    with tempfile.TemporaryDirectory(dir=f.DATA) as td:
+                        audio=localtools.speak(d['text'][:5000],td,voice=chat.preferences(c)['voice'])
+                        return self.send(audio,'audio/wav')
+                return self.send(api(c,key,d))
+        except (BrokenPipeError,ConnectionResetError):pass
+        except (ValueError,KeyError,sqlite3.IntegrityError) as e:
+            self.send({'error':str(e)[:320]},code=400)
+        except Exception as e:
+            print('Request failed:',key[:30],type(e).__name__,flush=True)
+            self.send({'error':'The operation could not finish. Check the selection and available resources.'},code=500)
+    def store(self,c,key,size):
+        name=Path(unquote(self.headers.get('X-Name','file')).replace('\\','/')).name.replace('\0','')[:220]
+        if name in ['','.','..']:raise ValueError('Choose a file with a valid name.')
+        if size>shutil.disk_usage(f.DATA).free-2*1024**3:raise ValueError('Free more disk space before importing.')
+        token=chat.uid()
+        p=f.DATA/'uploads'/token
+        retain=False
+        try:
+            with p.open('xb') as h:
+                remaining=size
+                while remaining:
+                    b=self.rfile.read(min(remaining,1024**2))
+                    if not b:raise ValueError('The upload stopped early.')
+                    h.write(b)
+                    remaining-=len(b)
+            if key=='import':
+                return self.send(importer.import_export(c,p))
+            mime=mimetypes.guess_type(name)[0] or 'application/octet-stream'
+            with c:c.execute('INSERT INTO pending VALUES(?,?,?,?,?,?)',(token,name,str(p),mime,size,time.time()))
+            retain=True
+            return self.send({'id':token,'name':name,'kind':'upload','size':size,'mime':mime})
+        finally:
+            if not retain:p.unlink(missing_ok=True)
+
+if __name__=='__main__':
+    os.umask(0o077)
+    chat.init()
+    httpd=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
+    threading.Thread(target=phone.run,args=(Handler,),daemon=True).start()
+    httpd.serve_forever()

@@ -1,0 +1,1 @@
+{"name":"Qwen3.6 27B · Vulkan","model":"qwen-local","context":16384,"tools":true,"vision":true,"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}

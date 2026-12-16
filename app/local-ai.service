@@ -1,0 +1,15 @@
+[Unit]
+Description=Local AI – private conversation workspace
+
+[Service]
+WorkingDirectory=@APP_DIR@
+ExecStart=/usr/bin/python3 -B @APP_DIR@/server.py
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

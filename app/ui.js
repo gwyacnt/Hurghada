@@ -1,0 +1,455 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const paths={
+ panel:'M3 4h18v16H3zM9 4v16',write:'M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M17 3l4 4-10 10-5 1 1-5zM15 5l4 4',
+ files:'M3 7l4 13M10 4v16M15 4h5v16h-5z',search:'M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0',down:'M6 9l6 6 6-6',plus:'M5 12h14M12 5v14',archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+ settings:'M9 4l1-2h4l1 2 2 1 2-1 2 3-1 2 1 3-1 3 1 2-2 3-2-1-2 1-1 2h-4l-1-2-2-1-2 1-2-3 1-2-1-3 1-3-1-2 2-3 2 1zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0',
+ sliders:'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3',up:'M12 20V4m-7 7 7-7 7 7',x:'M5 5l14 14M19 5 5 19',
+ folder:'M2.5 6a2 2 0 0 1 2-2H10l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2.5 2.5 0 0 1-2.5-2.5z',
+ file:'M6 3h8l5 5v13H5V3zM13 3v6h6M8 13h8M8 17h6',copy:'M9 8h11v13H9zM5 16H3V3h12v2',download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',volume:'M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14',
+ stop:'M6 6h12v12H6z',image:'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M17 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',globe:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3Q4 12 12 21Q20 12 12 3',code:'M7 6l-6 6 6 6m10-12 6 6-6 6M14 4l-4 16',retry:'M4 10a8.5 8.5 0 1 1 0 5M4 4v6h6',pin:'M7 3h10l-2 3 1 6 3 3H5l3-3 1-6zM12 15v7',branch:'M6 3v14m0-4c0-6 12 0 12-6M8 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0',arrow:'M3 12h17m-7-7 7 7-7 7'
+};
+function icon(k){const wrap=document.createElement('i');wrap.setAttribute('aria-hidden','true');wrap.innerHTML='<svg viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>';return wrap}
+function setIcon(n,k){n.replaceChildren(icon(k))}
+document.querySelectorAll('[data-icon]').forEach(n=>setIcon(n,n.dataset.icon));
+function el(tag,cl='',txt=''){let n=document.createElement(tag);if(cl)n.className=cl;if(txt!==null)n.textContent=txt;return n}
+function box(cl,...kids){let a=el('div',cl);a.append(...kids);return a}
+function p(t){return el('p','',t)}
+function button(text,fn,cl='',k=''){const b=el('button',cl);b.type='button';if(k)b.append(icon(k));if(text)b.append(document.createTextNode(text));b.onclick=fn;return b}
+function action(k,title,fn){let n=button('',fn,'icon',k);n.title=title;n.setAttribute('aria-label',title);return n}
+function input(value='',placeholder='',rows=0){const n=el(rows?'textarea':'input');n.value=value;n.placeholder=placeholder;if(rows)n.rows=rows;return n}
+function field(name,n){let l=el('label','field',name);l.append(n);return l}
+function select(items,value){let s=el('select');for(const [v,t] of items){let o=el('option','',t);o.value=v;s.append(o)}s.value=value;return s}
+function small(t){return el('small','',t)}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const date=(v,full=false)=>v?new Date(v*1000).toLocaleString(undefined,full?{dateStyle:'medium',timeStyle:'short'}:{dateStyle:'medium'}):'';
+const size=b=>b>1048576?(b/1048576).toFixed(1)+' MiB':b>1024?Math.round(b/1024)+' KiB':(b||0)+' B';
+const fmt=n=>n.toLocaleString();
+let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=false,job='',currentAudio=null,recorder=null,toastTimer,queryCounter=0,detailCounter=0,mode='general',tools=true,isMissing=false;
+const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
+function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
+window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
+async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Error(msg||'Local AI could not finish this action.')}return k==='speech'?r.blob():r.json()}
+function dialog(title,...nodes){$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
+function close(){modal.close()}
+$('close').onclick=close;
+modal.addEventListener('click',e=>{if(e.target===modal){let r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
+function narrow(){return matchMedia('(max-width:850px)').matches}
+function hideNav(){document.body.classList.remove('open')}
+$('expand').onclick=()=>{document.body.classList.remove('collapsed');if(narrow())document.body.classList.add('open')};
+$('shade').onclick=hideNav;
+$('collapse').onclick=()=>{hideNav();if(!narrow())document.body.classList.add('collapsed')};
+$('fold').onclick=()=>{$('projects').hidden=!$('projects').hidden;$('fold').setAttribute('aria-expanded',!$('projects').hidden)};
+async function desktopStatus(){
+ let target=$('desktopFlag');
+ if(target)target.remove();
+ if(!S.desktop||!chat)return;
+ const id=chat.id;const r=await post('desktop',{id});
+ if(id!==chat?.id||r.mode==='off')return;
+ let b=button(r.mode==='full'?'Full user access':'Review commands',()=>settings('Desktop'),'warning','code');b.id='desktopFlag';b.title='Desktop access · '+Math.ceil(r.seconds/60)+' min left';$('title').after(b)
+}
+function activeProject(){return S.projects?.find(p=>p.id===project)}
+function row(label,fn,selected=false,k='',count=''){let n=button('',fn,'item'+(selected?' selected':''),k);n.append(el('span','',label));if(count!=='')n.append(small(count));n.title=label;return n}
+async function state(){S=await post('state');document.documentElement.dataset.theme=S.preferences.theme||'dark';mode=S.preferences.mode;tools=S.preferences.tools;renderProjects()}
+function renderProjects(){$('projects').replaceChildren(...S.projects.map(o=>row(o.name,()=>scope(project===o.id?'':o.id),o.id===project,'folder',o.chats||'')))}
+async function scope(id){project=id;$('query').value='';renderProjects();await fresh(false);await sidebar()}
+function subhead(t){return el('div','heading',t)}
+function markSelected(){document.querySelectorAll('#chats button[data-id]').forEach(n=>n.classList.toggle('selected',n.dataset.id===chat?.id))}
+async function sidebar(){
+ const token=++queryCounter,q=$('query').value;
+ let r=await post('list',{project,q});if(token!==queryCounter)return;results=r;
+ $('archiveLabel').textContent='Chat history';$('clear').hidden=!q&&!project;$('listLabel').textContent=q?'Chat results':project?'Project chats':'Recent chats';
+ let frag=document.createDocumentFragment(),last='';
+ for(const a of r.chats){
+  let group=a.archived?'Archived':a.pinned?'Pinned':'';
+  if(group!==last)frag.append(subhead(group||'Recent'));last=group;
+  let b=row(a.title,()=>openChat(a.id),a.id===chat?.id,a.pinned?'pin':a.archived?'archive':'');b.dataset.id=a.id;b.title=a.title+' · '+a.source+' · '+date(a.updated);frag.append(b)
+ }
+ if(!r.chats.length)frag.append(el('div','blank',q?'No matching conversations.':'Start a chat in this project.'));
+ if(r.missing.length){frag.append(subhead('Titles only · '+fmt(r.missing.length)));let visible=q||project?r.missing.slice(0,100):r.missing.slice(0,4);for(let a of visible){let b=row(a.title,()=>missing(a),false,'archive');b.classList.add('archive');frag.append(b)}if(visible.length<r.missing.length)frag.append(button('View all titles',()=>historyPanel(true),'row click'))}
+ $('chats').replaceChildren(frag)
+}
+let debounce;
+$('query').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(sidebar,160)};
+$('clear').onclick=()=>scope('');
+function editProject(o){let name=input(o?.name||'','Project name'),rules=input(o?.instructions||'','How should Qwen help in this project?',5);rules.maxLength=4000;dialog(o?'Project settings':'New project',field('Name',name),field('Project instructions',rules),button('Save project',async()=>{let v=await post('project',{id:o?.id,name:name.value,instructions:rules.value});close();await state();await scope(v.id)},'primary'));name.focus()}
+$('addProject').onclick=()=>editProject();
+function editChat(){
+ if(!chat)return;
+ const title=input(chat.title),pr=select([['','No project'],...S.projects.map(x=>[x.id,x.name])],chat.project_id||'');
+ let info=results.chats?.find(o=>o.id===chat.id)||{};
+ async function edit(x){let id=chat.id;await post('edit',{id,...x});close();await state();await sidebar();await openChat(id)}
+ dialog('Chat details',field('Title',title),field('Project',pr),small('Source · '+chat.source+'   /   '+date(chat.created,true)),box('line',button('Save changes',()=>edit({title:title.value,project:pr.value}),'primary'),button(info.pinned?'Unpin':'Pin',()=>edit({pinned:!info.pinned}),'','pin'),button(info.archived?'Restore':'Archive',()=>edit({archived:!info.archived}),'','archive')))
+}
+let composerKey='',composerVersion=0,uploadsInFlight=0,voicePending=false;
+const drafts=new Map();
+function switchDraft(key,carry=false){
+ if(composerKey===key){fit();chips();return}
+ if(recorder)recorder(true);
+ if(!carry&&composerKey){
+  if(draft.value||files.length||sources||picture)drafts.set(composerKey,{text:draft.value,files:[...files],sources,picture,mode,tools});
+  else drafts.delete(composerKey)
+ }
+ composerKey=key;composerVersion++;
+ if(!carry){
+  const old=drafts.get(key);
+  draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';picture=!!old?.picture;mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
+  drafts.delete(key)
+ }
+ fit();chips()
+}
+function idleLayout(empty,missingTitle=false){
+ isMissing=missingTitle;$('desktopFlag')?.remove();
+ document.body.classList.toggle('empty',empty);$('greet').hidden=!empty||missingTitle;$('placeholder').hidden=!missingTitle;$('composer').hidden=missingTitle;$('resume').hidden=!empty||missingTitle;$('footnote').hidden=missingTitle;
+ $('jump').hidden=true;$('title').replaceChildren();$('scope').replaceChildren();$('messages').replaceChildren();$('resume').replaceChildren();
+ if(empty&&!missingTitle){
+   let o=activeProject();
+   $('greet').querySelector('h1').textContent=o?o.name:'What’s on your mind?';
+   if(o)$('scope').append(button(fmt(o.files)+' files',()=>library(true),'','files'),button('Project settings',()=>editProject(o),'','settings'),button('Leave project',()=>scope(''),'','x'));
+   $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'','image'))
+ }
+ updateSend();hideNav()
+}
+async function fresh(clear=true){detailCounter++;chat=null;if(clear){$('query').value='';await sidebar()}switchDraft('new:'+project);idleLayout(true);markSelected();draft.focus()}
+function missing(a){detailCounter++;chat=null;switchDraft('catalog:'+a.id);idleLayout(true,true);$('title').append(el('span','ellipsis',a.title));$('placeholder').querySelector('h2').textContent=a.title;$('placeholder').querySelector('p').textContent='Only the title was recovered. Import your ChatGPT export to restore the messages before continuing.';markSelected()}
+$('new').onclick=$('quickNew').onclick=()=>fresh();$('missing').onclick=()=>$('exportFile').click();
+function scrollEnd(){view.scrollTop=view.scrollHeight;$('jump').hidden=true}
+view.onscroll=()=>{$('jump').hidden=view.scrollHeight-view.scrollTop-view.clientHeight<140};$('jump').onclick=scrollEnd;
+function fileURL(a,kind='',image=false){return '/file?id='+encodeURIComponent(a.id)+'&kind='+kind+(image?'&image=1':'')}
+function dl(a,kind=''){let link=el('a','chip');link.href=fileURL(a,kind);link.title='Save '+a.name;link.append(icon('download'),el('span','',a.name));return link}
+function showFiles(node,assets){
+ const h=box('filechips');
+ for(let a of assets){
+  if(!a.available){h.append(el('span','chip warning',a.name+' · unavailable'));continue}
+  if(['image/png','image/jpeg','image/webp','image/gif'].includes(a.mime)){
+   let img=el('img','preview');img.loading='lazy';img.src=fileURL(a,'',true);img.alt=a.name;node.append(img)
+  }
+  let link=dl(a);if(a.source==='codex-name-match'){link.append(small('Possible match'));link.title='Inferred from the original name and date. Verify before using.'}
+  h.append(link,action('plus','Add to draft',()=>{addFile({id:a.id,name:a.name,kind:'attachment'});draft.focus()}))
+ }
+ if(h.childNodes.length)node.append(h)
+}
+async function copyText(s){
+ try{await navigator.clipboard.writeText(s)}catch{let t=el('textarea');t.value=s;document.body.append(t);t.select();document.execCommand('copy');t.remove()}
+ notify('Copied')
+}
+async function speech(m,b){
+ if(currentAudio){let same=currentAudio.id===m.id;currentAudio.stop();if(same)return}
+ const u=URL.createObjectURL(await post('speech',{text:m.content}));let a=new Audio(u);
+ function stop(){a.pause();URL.revokeObjectURL(u);setIcon(b,'volume');currentAudio=null}
+ currentAudio={id:m.id,stop};a.onended=stop;a.onerror=()=>{stop();notify('Audio playback was unavailable.')};setIcon(b,'stop');await a.play()
+}
+function docPanel(m){const bar=box('radio-row');for(let ext of ['pdf','docx','xlsx','pptx'])bar.append(button(ext.toUpperCase(),async e=>{e.currentTarget.disabled=true;const a=await post('document',{id:m.id,format:ext});content.append(dl(a));await openChat(chat.id,chat.leaf,true)},''));dialog('Save a copy',p('Export this message. Spreadsheets work best with CSV or tab-separated rows. Slide titles use Markdown headings.'),bar)}
+function addTurn(m){
+ let isUser=m.role==='user',n=el('article','turn '+(isUser?'user':'assistant'));n.dataset.id=m.id;
+ let top=box('meta');
+ if(!isUser){let logo=el('img');logo.src='/logo.svg';logo.alt='';top.append(logo)}
+ top.append(document.createTextNode((isUser?'You':m.role==='assistant'?(m.trace?.model||'Assistant'):m.role)+'  ·  '+date(m.created,true)));n.append(top);
+ let body=el('div','body');body.dir='auto';if(m.html&&!isUser){body.innerHTML=m.html;for(let a of body.querySelectorAll('a')){if(!/^https?:\/\//i.test(a.getAttribute('href')||''))a.removeAttribute('href');a.rel='noreferrer noopener'}}else{body.textContent=m.content;body.classList.add('plain')}
+ n.append(body);
+ for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
+ if(m.attachments?.length)showFiles(n,m.attachments);
+ const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
+ if(isUser)actions.append(action('retry','Generate another answer',()=>send(m.id)));
+ if(m.trace?.sources)actions.append(button('Sources',()=>dialog('Search results',el('div','plain',m.trace.sources)),'click','globe'));
+ if(m.trace?.windowed){let badge=el('span','',m.trace.recall?'Recent context + older excerpts':'Recent context only');badge.title='This chat is longer than the model can read in one turn. The full imported history stays available here.';actions.append(badge)}
+ if(m.trace?.truncated)actions.append(el('span','warning','Response limit reached · ask to continue'));
+ if(m.trace?.usage){let u=m.trace.usage,usage=el('span','',fmt(u.input)+' in · '+fmt(u.output)+' out');usage.title='Model tokens across '+u.requests+' request(s), including instructions, chat context and tools.'+(m.trace.effort?' Reasoning level '+m.trace.effort+'.':'')+(u.reasoning?' Output includes '+fmt(u.reasoning)+' reasoning tokens.':'');actions.append(usage)}
+ if(m.trace?.seconds)actions.append(el('span','',[(m.trace.tools||[]).join(' · ').replaceAll('_',' '),m.trace.seconds+' s'].filter(Boolean).join('  ·  ')));
+ n.append(actions);return n
+}
+async function openChat(id,leaf=null,keep=false){
+ const token=++detailCounter;
+ let data=await post('detail',{id,leaf});if(token!==detailCounter)return;
+ switchDraft('chat:'+id+':'+data.leaf,keep);
+ chat=data;idleLayout(false);markSelected();
+ let t=button('',editChat);t.append(el('span','ellipsis',chat.title),icon('down'));t.title='Rename, move, pin or archive this chat';$('title').append(t);
+ let frag=document.createDocumentFragment();
+ if(chat.leaves.length>1||chat.current_id!==chat.leaf){
+  let pairs=chat.leaves.map((b,i)=>[b.id,'Branch '+(i+1)+' · '+date(b.created,true)+' · '+b.preview]);if(!pairs.some(x=>x[0]===chat.leaf))pairs.unshift([chat.leaf,'New branch from this message']);
+  let s=select(pairs,chat.leaf);s.onchange=()=>openChat(chat.id,s.value);frag.append(box('branches',icon('branch'),s))
+ }
+ if(chat.conversation_files?.length){let a=box('statusline','Conversation files');showFiles(a,chat.conversation_files);frag.append(a)}
+ for(let m of chat.messages)frag.append(addTurn(m));
+ if(chat.messages.at(-1)?.role==='user'&&!job)frag.append(box('statusline','This message has no saved answer on this branch. ',button('Get an answer',()=>send(chat.leaf),'click')));
+ if(chat.coverage&&['recent','partial'].includes(chat.coverage.status)){let note=box('statusline','Recent history only · earlier turns or attachments may be missing. ',button('Import full export',()=>historyPanel(),'click'));frag.prepend(note)}
+ $('messages').append(frag);desktopStatus();scrollEnd();requestAnimationFrame(scrollEnd);if(!modal.open)draft.focus()
+}
+function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
+function updateSend(){
+ let busy=!!job;
+ $('send').disabled=!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
+ $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
+ $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':mode!=='general'?S.modes?.[mode]||mode:tools?'':'Tools off';
+ $('footnote').textContent=picture?'Image generation pauses Qwen, then restarts it.':'Local inference  ·  Check important answers.';
+ draft.placeholder=picture?'Describe an image to create':'Message Local AI'
+}
+function addFile(a){if(files.length>=8)throw Error('Attach up to eight files at once.');if(!files.some(f=>f.id===a.id&&f.kind===a.kind))files.push(a);chips()}
+function chips(){
+ const area=$('attachments');area.replaceChildren();
+ function chip(label,k,remove){let n=el('span','chip');n.append(icon(k),el('span','',label),action('x','Remove',()=>{remove();chips()}));area.append(n)}
+ for(let a of files)chip(a.name,'file',()=>files=files.filter(f=>f!==a));
+ if(sources)chip('Web results','globe',()=>sources='');
+ if(picture)chip('Create image','image',()=>picture=false);
+ updateSend()
+}
+async function upload(fs){
+ const version=composerVersion;uploadsInFlight++;updateSend();
+ try{
+  for(const file of fs){
+   if(files.length>=8)throw Error('Attach up to eight files at once.');
+   if(file.size>134217728)throw Error('Files can be up to 128 MiB.');
+   $('hint').textContent='Attaching…';
+   const item=await post('upload',file,file.name);
+   if(version!==composerVersion){notify('The conversation changed. Select the file again to attach it here.');return}
+   addFile(item)
+  }
+  draft.focus()
+ }finally{uploadsInFlight--;updateSend()}
+}
+$('uploads').onchange=async e=>{let selected=Array.from(e.target.files);e.target.value='';await upload(selected)};
+$('add').onclick=()=>$('uploads').click();
+for(let ev of ['dragover','drop'])document.body.addEventListener(ev,e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();if(ev==='drop'&&!modal.open)upload(Array.from(e.dataTransfer.files))}});
+draft.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();upload(Array.from(e.clipboardData.files))}};
+draft.oninput=fit;
+draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!job)send()}};
+$('composer').onsubmit=e=>{e.preventDefault();if(job&&job!=='starting')post('stop',{id:job});else if(!job)send()};
+async function send(retry=null){
+ if(job||recorder||uploadsInFlight||voicePending||(!retry&&!draft.value.trim()&&!files.length))return;
+ if(!retry&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
+ if(!retry&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
+ const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
+ job='starting';updateSend();
+ try{
+  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,mode,tools,sources,picture,retry});
+  job=resp.job;
+  if(version===composerVersion){
+   if(!retry){if(draft.value===submitted)draft.value='';files=files.filter(x=>!submittedIds.has(x.id));if(sources===submittedSources)sources='';picture=false;chips();fit()}
+   await openChat(resp.chat,resp.user,true)
+  }
+  await sidebar();await follow(resp.job)
+ }catch(e){job='';updateSend();throw e}
+}
+async function follow(id){
+ job=id;updateSend();
+ let target,body,label,seen=0;
+ while(true){
+  let j;
+  try{j=await post('job',{id})}catch(e){job='';updateSend();throw e}
+  if(j.done){
+   job='';updateSend();
+   if(chat?.id===j.chat&&chat.leaf===j.user){await openChat(j.chat,j.reply||j.user,true)}
+   await sidebar();S.stats=(await post('state')).stats;
+   if(j.error)notify(j.error);
+   else if(chat?.id!==j.chat)notify('Reply saved. Open the chat to read it.');
+   break
+  }
+  if(chat?.id===j.chat&&chat.leaf===j.user){
+   let stick=view.scrollHeight-view.scrollTop-view.clientHeight<130;
+   if(!target?.isConnected){
+    body=el('div','body plain');body.dir='auto';label=el('div','meta');target=el('article','turn assistant');target.append(label,body);$('messages').append(target);stick=true
+   }
+   label.textContent=j.stage+'…';if(j.text.length!==seen){body.textContent=j.text;seen=j.text.length}
+   if(stick)scrollEnd()
+  }
+  await wait(240);
+ }
+}
+function chooseMode(k){mode=k;picture=false;chips();draft.focus()}
+function imageMode(){if(!engine.picture){notify('The local image generator is still being installed.');return}picture=true;chips();draft.focus()}
+function libKey(k){return ({library:'Library',work:'Work',source:'Source code','project-file':'Project files','codex-file':'Codex','openwebui':'Open WebUI'})[k]||k}
+function library(scoped=false){
+ let q=input('','Search filenames and text'),kind=select([['','All types'],...['library','source','project-file','work','openwebui','codex-file'].map(k=>[k,libKey(k)])],''),pr=select([['','All projects'],...S.projects.map(o=>[o.id,o.name])],scoped?project:'');
+ let out=box('stack');let counter=0;
+ async function find(){
+  let token=++counter;let r=await post('files',{q:q.value,project:pr.value,kind:kind.value});if(token!==counter)return;
+  out.replaceChildren(small(r.length===120?'Showing the first 120 matches. Refine the search to narrow them down.':r.length+' results'));
+  for(let f of r){
+   let label=el('strong','',f.name);label.title=f.title;
+   let desc=box('',label,small([libKey(f.kind),size(f.size),f.status].filter(Boolean).join(' · ')));
+   if(f.snippet)desc.append(el('div','excerpt',f.snippet));
+   let a=el('a','chip');a.href=fileURL(f,'file');a.title='Save a copy';a.append(icon('download'));
+   let b=action('plus','Attach to draft',async()=>{if(isMissing)await fresh();addFile({id:f.id,kind:'file',name:f.name});close();draft.focus()});
+   out.append(box('result',desc,a,b))
+  }
+ }
+ q.oninput=()=>{clearTimeout(debounce);debounce=setTimeout(find,260)};pr.onchange=kind.onchange=find;
+ dialog('Files',p(fmt(S.stats.files)+' indexed files. Use + to add a file to your draft.'),q,box('line',box('stretch',pr),box('stretch',kind)),out);q.focus();find()
+}
+$('library').onclick=()=>library(!!project);
+function webPanel(){
+ let q=input('','Enter a public search query'),out=box('stack');
+ let run=button('Search',async()=>{
+  if(!q.value.trim())return;
+  run.disabled=true;out.replaceChildren(small('Searching…'));
+  try{
+   let r=await post('search',{q:q.value.trim()});out.replaceChildren();
+   let attach=button('Add results to draft',()=>{
+    sources=r.map((a,i)=>'['+(i+1)+'] '+a.title+'\n'+a.url+'\n'+a.text).join('\n\n');
+    if(!draft.value.trim())draft.value='Summarize these search results about '+q.value.trim()+' and cite the sources.';
+    picture=false;mode='research';close();chips();fit();draft.focus()
+   },'primary','plus');
+   out.append(attach);
+   for(let a of r){let link=el('a','',a.title);link.href=a.url;link.rel='noreferrer';out.append(box('result',box('',link,small(a.text))))}
+  }finally{run.disabled=false}
+ },'primary');
+ q.maxLength=350;q.onkeydown=e=>{if(e.key==='Enter')run.click()};
+ dialog('Research the web',p('Search sends only the query below to DuckDuckGo, with Bing as a fallback. Chats, memory and files stay on this computer. Keep private details out of the query.'),box('line',q,run),out);q.focus()
+}
+async function historyPanel(all=false){
+ let s=(await post('state')).stats;S.stats=s;
+ const cell=(n,label)=>box('',el('strong','count',fmt(n)),small(label));
+ let grid=box('grid',cell(s.codex,'Codex chats'),cell(s.openwebui,'Open WebUI chats'),cell(s.chatgpt,'ChatGPT chats'),cell(s.catalog,'Titles only'),cell(s.projects,'Projects'),cell(s.library,'Library files'));
+ let out=box('stack');
+ async function show(){let r=await post('list',{});out.replaceChildren(subhead('Waiting for messages'));for(let a of r.missing)out.append(row(a.title,()=>{close();missing(a)},false,'archive'))}
+ dialog('Chat history',grid,...((s.recent||s.partial)?[p((s.recent||0)+' recent-history copies · '+(s.partial||0)+' partial conversations · '+(s.exported||0)+' from export files. A desktop copy may contain only recent turns.')]:[]),p('Chats with messages open directly from the sidebar. A title alone cannot restore a conversation. Import the original ChatGPT export ZIP or conversation JSON to fill in missing messages. Local replies and branches are preserved.'),p(fmt(s.attachments)+' attachment references · '+(s.inferred_attachments||0)+' possible matches · '+s.missing_attachments+' unavailable.'),box('line',button('Import ZIP or JSON',()=>$('exportFile').click(),'primary','archive'),button('View missing titles',show,'click')),small('Files stay local. Keep the original archive and Open WebUI folders in place.'),out);
+ if(all)show()
+}
+$('import').onclick=()=>historyPanel();
+$('exportFile').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ dialog('Importing history',p('Reading the export locally. You can continue using the app when the import finishes.'));
+ try{
+  let r=await post('import',file,file.name);await state();await sidebar();if(isMissing)await fresh();
+  dialog('Import complete',p(fmt(r.imported)+' conversations processed. '+fmt(r.catalog)+' titles are still missing their messages.'),p(r.warnings?.join(' ')||'Existing chat branches were preserved.'),button('Done',close,'primary'))
+ }catch(e){dialog('Import failed',p(e.message),button('Try another file',()=>$('exportFile').click(),'primary'))}
+};
+function pythonPanel(){
+ let code=input('print(sum(range(1, 101)))','Python source',8);code.className='code';code.spellcheck=false;let out=el('pre','code','Output appears here.');
+ dialog('Python sandbox',p('This isolated session has no network or access to your home folder. For file analysis, attach a file in chat and ask Qwen to use Python.'),code,button('Run locally',async()=>{out.textContent='Running…';try{out.textContent=(await post('python',{code:code.value})).output||'(No output)'}catch(e){out.textContent=e.message}},'primary','code'),out)
+}
+function toolPanel(){
+ const modes=box('radio-row');
+ for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>{chooseMode(k);close()},mode===k?'selected':''));
+ let enabled=input();enabled.type='checkbox';enabled.checked=tools;enabled.onchange=()=>{tools=enabled.checked;updateSend()};
+ dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small('Qwen can use the clock, search the local file index, analyze data in an offline Python sandbox and create documents. The model cannot browse the web on its own.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button('Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
+}
+$('tools').onclick=toolPanel;
+async function refresh(){
+ try{engine=await post('status')}catch{engine={ready:false,name:'Disconnected'}}
+ $('modelName').textContent=engine.name;$('model').classList.toggle('online',!!engine.ready);
+ $('model').title=engine.ready?'Local model ready':'Open model settings';
+ $('mic').hidden=!engine.voice;
+ $('progress').hidden=!!engine.ready;
+ $('progressText').textContent=engine.running?'Loading the model…':engine.name==='Disconnected'?'Connection interrupted. Press Ctrl+R to reconnect.':'The model is stopped. Start it in Settings.';
+ return engine
+}
+async function setPrefs(obj){S.preferences=await post('preferences',obj);if('mode' in obj)mode=obj.mode;if('tools' in obj)tools=obj.tools;updateSend()}
+let settingsVersion=0;
+async function settings(tab='Model'){
+ let ver=++settingsVersion;
+ dialog('Settings and tools',small('Loading…'));
+ for(let k of ['Model','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
+ let nodes=[];
+ if(tab==='Model'){
+   let [r,models]=await Promise.all([refresh(),post('models')]);
+   let theme=select([['dark','Dark'],['light','Light']],S.preferences.theme||'dark');
+   theme.onchange=async()=>{await setPrefs({theme:theme.value});document.documentElement.dataset.theme=theme.value};
+   let choose=select(models.map(x=>[x.id,x.name]),r.selected);
+   let apply=button('Load model',async()=>{apply.disabled=true;await post('switch',{id:choose.value});await refresh();close();notify('Loading the selected model…')},'primary');
+   let power=button(r.running?'Unload model':'Start model',async()=>{power.disabled=true;await post('power',{action:r.running?'stop':'start'});await refresh();await settings('Model')});
+   nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),field('Inference model',choose),small('Only one model loads at a time. Switching releases the previous model before starting the next one.'),box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. Qwen receives the newest messages and bounded excerpts from recent attachments.'))];
+   nodes.splice(4,0,field('Appearance',theme));
+   if(r.selected==='qwen4'){
+     let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'low');
+     effort.onchange=async()=>{await setPrefs({effort:effort.value})};
+     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('More reasoning can help with calculations and code. It takes extra time and counts toward the response limit.'));
+   }
+   if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
+   else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));
+ }
+ if(tab==='Memory'){
+  let notes=input(S.preferences.memory,'Preferences, background, or other details you want Qwen to remember.',8);notes.maxLength=4000;
+  let preview=button('Review archived profile',async()=>{let r=await post('profile');if(!r.text){notify('No saved profile found.');return}if(notes.value&& !confirm('Replace the text in the editor? Your saved notes will stay unchanged until you press Save.'))return;notes.value=r.text});
+  nodes=[p('These notes are included in every new local request. Project instructions apply only to chats in that project. You can edit or clear this text at any time.'),field('Saved notes',notes),box('line',button('Save notes',async()=>{await setPrefs({memory:notes.value});close();notify('Saved on this computer.')},'primary'),preview),small('The archived profile is a partial summary. Review it before saving. No notes are collected automatically.')];
+ }
+ if(tab==='Tools'){
+  let kind=select(Object.entries(S.modes),S.preferences.mode),voice=select([['en','English'],['nl','Dutch'],['ar','Arabic'],['de','German'],['fr','French'],['es','Spanish'],['it','Italian'],['pt','Portuguese']],S.preferences.voice);
+  let on=input();on.type='checkbox';on.checked=S.preferences.tools;
+  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?'SD-Turbo, 512 × 512':'Generator not ready'))),button('Open Python sandbox',pythonPanel,'click','code')];
+ }
+ if(tab==='Workflows'){
+  let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];
+  for(let w of wf){
+   let details=el('details');details.append(el('summary','','Review prompt'),el('div','plain',w.prompt));
+   let run=button('Use as draft',async()=>{close();await fresh();draft.value=w.prompt;fit();draft.focus()});
+   let toggle=button(w.active?'Disable schedule':'Enable schedule',async()=>{
+    if(!w.active&&!confirm('Enable this recurring local task? It will load the model at the scheduled time.'))return;
+    await post('schedule',{id:w.id,enabled:!w.active});await settings('Workflows')
+   },'click');toggle.disabled=!w.supported&&!w.active;
+   nodes.push(box('group',el('strong','',w.title),p((w.active?'Enabled':'Disabled')+' · '+w.schedule),details,box('line',run,toggle)))
+  }
+ }
+ if(tab==='Desktop'&&S.desktop){
+  const access=await post('desktop',{id:chat?.id});
+  const label={off:'Off',ask:'Ask for each command',full:'Full user access'};
+  let modes=select([['off','Off'],['ask','Ask before each command'],['full','Full user access for 30 minutes']],access.mode);
+  let apply=button('Apply to this chat',async()=>{
+   apply.disabled=true;
+   try{
+    let response=await post('desktop',{id:chat?.id,project,mode:modes.value});
+    if(response.id){await openChat(response.id);await sidebar()}
+    if(response.mode!=='off')tools=true;
+    await desktopStatus();close();notify(response.mode==='off'?'Desktop access revoked.':'Desktop access enabled for this chat.')
+   }finally{apply.disabled=false}
+  },'primary');
+  nodes=[el('h3','','Desktop and terminal access'),p(chat?'Permissions apply only to the current chat.':'Authorizing access starts a new desktop chat.'),field('Access level',modes),box('line',apply),box('group',el('strong','',label[access.mode]+(access.seconds?' · '+Math.ceil(access.seconds/60)+' min remaining':'')),p('Full user access lets the model run shell commands, open apps and change or delete files as your Linux user. Use it only with trusted content.'),p('Administrator commands require local review and sudo authentication in GNOME Terminal. Never enter your password in chat.'),p('Screen sharing uses the GNOME portal. Scheduled jobs and phone sessions cannot run desktop commands. Access expires when you close the desktop window or after 30 minutes.'))]
+ }
+ if(tab==='Phone'&&S.desktop){
+  const phone=await post('phone');
+  let exportKey=el('a','chip','Save private pairing file');exportKey.href='/pairing.json';
+  let rotate=button(phone.paired?'Replace pairing key':'Create pairing key',async()=>{
+   if(phone.paired&&!confirm('Invalidate all existing phone sessions and replace the pairing file?'))return;
+   await post('rotate-phone');await settings('Phone')
+  });
+  let revoke=button('Turn off phone access',async()=>{if(confirm('Disconnect paired devices and disable the phone gateway?')){await post('revoke-phone');await settings('Phone')}});
+  let connect=button('Connect Tailscale',async()=>{await post('activate-tailnet');close()},'primary');
+  let power=button(phone.guard?'Review guarded shutdown':'Set up guarded shutdown',async()=>{await post('activate-tailnet',{headless:true});close()});
+  nodes=[el('h3','','Android companion'),p(phone.disabled?'Phone access is disabled. Create a fresh pairing key to enable it.':phone.message),box('line',...(!phone.ready?[connect]:[]),...(phone.paired&&!phone.disabled?[exportKey,power]:[])),p('Copy the pairing file privately to your Android device, import it in the companion and remove the transfer copy. Anyone with this file and access to your tailnet can open your chats.'),p('Wake on your home Wi-Fi uses the PC’s network card. Away from home, configure an always-on relay on the same LAN. Automatic power-off requires verified wake evidence, no local user session, and 20 minutes without activity.'),small(phone.guard?'Guard files installed. Verified phone wakes can arm the timer on subsequent boots.':'Guarded shutdown is off. Setup requires local administrator authentication.'),box('line',rotate,...(phone.paired&&!phone.disabled?[revoke]:[])),small('Paired devices have access to chat history, memory and files. No public internet listener is created.')];
+ }
+ if(tab==='Privacy'){
+  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p('Search and analysis use local copies and read-only references. Python runs in an isolated environment with selected inputs. Keep the original archive and Open WebUI files in place.'),el('h3','','When data leaves this computer'),p('Web research sends only the query you enter to DuckDuckGo, with Bing as a fallback. Opening a web link asks for confirmation. Neither sends your chat history automatically.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
+ }
+ if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
+}
+$('settings').onclick=$('model').onclick=$('details').onclick=()=>settings();
+function wav(samples,rate){
+ const n=Math.floor(samples.length*16000/rate),out=new ArrayBuffer(44+n*2),v=new DataView(out);
+ const label=(i,t)=>[...t].forEach((s,j)=>v.setUint8(i+j,s.charCodeAt(0)));
+ label(0,'RIFF');v.setUint32(4,36+n*2,true);label(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);label(36,'data');v.setUint32(40,n*2,true);
+ for(let i=0;i<n;i++){let start=Math.floor(i*rate/16000),end=Math.floor((i+1)*rate/16000),value=0;for(let j=start;j<end;j++)value+=samples[j];v.setInt16(44+i*2,Math.max(-1,Math.min(1,value/Math.max(1,end-start)))*32767,true)}
+ return out
+}
+$('mic').onclick=async()=>{
+ if(recorder){await recorder();return}
+ if(voicePending)return;voicePending=true;updateSend();const version=composerVersion;
+ let stream;
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+  if(version!==composerVersion){stream.getTracks().forEach(t=>t.stop());return}
+  const ctx=new AudioContext(),source=ctx.createMediaStreamSource(stream),writer=ctx.createScriptProcessor(4096,1,1),buf=[];
+  writer.onaudioprocess=e=>buf.push(e.inputBuffer.getChannelData(0).slice());source.connect(writer);writer.connect(ctx.destination);await ctx.resume();
+  let end=setTimeout(()=>recorder?.(),90000);
+  recorder=async(discard=false)=>{
+   clearTimeout(end);recorder=null;voicePending=true;writer.disconnect();source.disconnect();stream.getTracks().forEach(t=>t.stop());let rate=ctx.sampleRate;await ctx.close();
+   $('mic').classList.remove('live');$('mic').disabled=true;$('hint').textContent='Transcribing…';
+   try{
+    if(discard||version!==composerVersion)return;
+    if(!buf.length)throw Error('No recorded audio.');
+    let data=new Float32Array(buf.length*4096);buf.forEach((v,i)=>data.set(v,i*4096));
+    let r=await post('dictate',wav(data,rate));if(version!==composerVersion)return;if(r.text)draft.value+=(draft.value?' ':'')+r.text;draft.focus()
+   }finally{voicePending=false;$('mic').disabled=false;fit()}
+  };
+  $('mic').classList.add('live');updateSend();$('hint').textContent='Recording · press to stop'
+ }catch(e){if(stream)stream.getTracks().forEach(t=>t.stop());notify('Microphone unavailable. Check your desktop audio input and permission.')}finally{voicePending=false;if(!recorder)updateSend()}
+};
+document.addEventListener('keydown',e=>{if(modal.open)return;if(e.key==='Escape'){hideNav();if(recorder)recorder()}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();fresh()}if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}});
+async function boot(){
+ let proof=location.hash.slice(1);history.replaceState(null,'','/');
+ if(proof)await post('login',{proof});
+ await state();await fresh(false);await sidebar();await refresh();
+ document.body.dataset.ready='true';
+ if(S.active){let j=await post('job',{id:S.active});await openChat(j.chat,j.user);follow(j.id)}
+ setInterval(refresh,8000);setInterval(desktopStatus,60000)
+}
+boot().catch(e=>{document.body.dataset.ready='failed';$('modelName').textContent='Offline';$('progress').hidden=false;$('progressText').textContent=e.message;notify('Reopen Local AI from the application menu or press Ctrl+R.')});

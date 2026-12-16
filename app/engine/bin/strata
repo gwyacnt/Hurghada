@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+umask 077
+here=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+export XDG_DATA_HOME="$here/share" XDG_STATE_HOME="$here/state" XDG_CACHE_HOME="$here/cache" XDG_CONFIG_HOME="$here/config" STRATA_DATA_DIR="$here/share/strata" STRATA_RUNTIME_DIR="$here/runtime" STRATA_DOCUMENTS_DIR="$here/models" HF_HOME="$here/cache/huggingface" HF_HUB_DISABLE_TELEMETRY=1
+exec "$here/share/strata/terminal/0.1.82/bin/strata" "$@"

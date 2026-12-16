@@ -1,0 +1,15 @@
+[Unit]
+Description=Record a firmware-confirmed LAN wake for this boot
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/local-ai/wake-proof.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RuntimeDirectory=local-ai-wake
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/local-ai-wake
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

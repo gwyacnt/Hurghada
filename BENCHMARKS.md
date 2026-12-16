@@ -1,0 +1,87 @@
+# Performance on one AMD desktop
+
+Measured on Debian 13, Ryzen 5 7600X, 32 GB RAM and a Radeon RX 9070 XT with 16 GB of VRAM. All local profiles used a 16,384-token context and one request at a time. The optional Qwen3.6 backend was llama.cpp Vulkan. The other local profiles used Strata AMD HIP. No hosted service is required to run the desktop.
+
+## Matched evaluation
+
+| Profile | GSM8K | HumanEval | Practical | Long follow-up | All | Median | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.1 Sol medium | 8/8 | 8/8 | 8/8 | 9/9 | 33/33 | 6.86 s | 241.5 s |
+| Qwen4 35B A3B, high | 8/8 | 8/8 | 8/8 | 8/9 | 32/33 | 3.18 s | 136.8 s |
+| Qwen4 35B A3B, low | 7/8 | 8/8 | 8/8 | 9/9 | 32/33 | 2.29 s | 103.4 s |
+| Qwen4 35B A3B, off | 3/8 | 7/8 | 8/8 | 3/9 | 21/33 | 1.43 s | 68.3 s |
+| Qwen3.8 Flash Next Gyro-S | 5/8 | 8/8 | 5/8 | 5/9 | 23/33 | 2.99 s | 117.1 s |
+| Qwen3.6 27B Q4_K_M | 5/8 | 8/8 | 6/8 | 4/9 | 23/33 | 10.59 s | 480.9 s |
+
+The evaluation used eight public [GSM8K test items](https://github.com/openai/grade-school-math) and eight [HumanEval](https://github.com/openai/human-eval) functions selected with Python 3.13 and seed 61216. It also used eight original short tasks and nine synthetic follow-ups at different context lengths. The tasks cover scheduling, arithmetic, revision handling, JSON, tabular data and coding. No private prompts or archived conversations are required. The sample is too small to represent the complete standard benchmarks.
+
+Each prompt was submitted once per reported configuration. The same text was compared by SHA-256. GSM8K required the final number. The Python cases had to pass their assertions inside the same offline worker. Other cases required the requested JSON data and shape. A fenced Python or JSON block was accepted even if the answer introduced it with prose. A correct number wrapped in an unexpected object is a failure. Tools were disabled for answering. No score-based retries were used.
+
+Local engines were already running, with temperature zero. The initial local trials used thinking off and a 1,200-token limit. The separate Qwen4 low- and high-reasoning trials used a 4,096-token limit including reasoning. These are configuration comparisons, with different output allowances. All Qwen4 trials use the same UD-IQ3_XXS weights. The comparison used a separate ephemeral Codex CLI process at medium effort for each hosted request, without the user's configuration. Its elapsed time includes client startup and network delay. Some background downloads continued. Small differences should not be read as a reliable ranking.
+
+## Token accounting
+
+| Profile | Shared prompts | Visible output | Native input | Native output | Cached input | Reasoning output |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.1 Sol medium | 29,654 | 952 | 538,452 | 1,900 | 376,960 | 778 |
+| Qwen4 35B A3B, high | 29,654 | 3,080 | 39,446 | 9,566 | n/a | 6,136 |
+| Qwen4 35B A3B, low | 29,654 | 2,589 | 39,446 | 6,421 | n/a | 3,560 |
+| Qwen4 35B A3B, off | 29,654 | 2,916 | 39,479 | 3,333 | n/a | n/a |
+| Qwen3.8 Flash Next Gyro-S | 29,654 | 2,462 | 39,108 | 2,791 | n/a | n/a |
+| Qwen3.6 27B Q4_K_M | 29,654 | 2,048 | 39,108 | 2,280 | n/a | n/a |
+
+The first two numeric columns use the same [o200k_base tokenizer](https://github.com/openai/tiktoken) over submitted text and visible answers. Engine-native counters use different tokenizations. The hosted client's native input includes internal instructions, wrappers and cached input. Do not sum cached tokens or reasoning into the totals a second time. These numbers cannot directly establish API cost or subscription value.
+
+## Separate local integration check
+
+| Local profile | First text | Tokens | Full time | Output tokens/s | Tool call | Vision |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4 35B A3B, off | 0.51 s | 73 | 1.68 s | 43.4 | yes | yes |
+| Qwen3.8 Flash Next Gyro-S | 0.60 s | 66 | 2.44 s | 27.1 | yes | yes |
+| Qwen3.6 27B Q4_K_M | 1.14 s | 74 | 9.93 s | 7.5 | yes | yes |
+
+The streaming check asked for a short explanation of rain. Output tokens per second divides the engine's completion count by the entire request duration, including input processing. The units vary by tokenizer. Tool and image columns refer to separate functional checks. The throughput checks used reasoning off. Two separate 512 x 512 SD Turbo checks took 3.04 and 4.14 seconds. The chat model stopped before image generation and was restored afterward.
+
+## Supplemental local work check
+
+| Profile | Unaided Work | With Python | Used Python | Median | Native input | Native output |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4 35B A3B, high | 5/6 | 4/6 | 6/6 | 8.66 s | 20,063 | 3,672 |
+| Qwen4 35B A3B, low | 6/6 | 5/6 | 6/6 | 6.86 s | 17,595 | 2,779 |
+| Qwen4 35B A3B, off | 4/6 | 3/6 | 5/6 | 5.51 s | n/a | n/a |
+| Qwen3.8 Flash Next Gyro-S | 1/6 | 5/6 | 6/6 | 8.96 s | 23,517 | 1,600 |
+| Qwen3.6 27B Q4_K_M | 1/6 | 6/6 | 6/6 | 66.22 s | 23,019 | 2,725 |
+
+Six synthetic Work tasks were repeated in the desktop app's Data analysis mode with the sandboxed Python tool available. Each ran in a separate temporary conversation with no access to real chat records, desktop commands or project files. Total native input and output counts include tool exchanges and repeated prompts. The Qwen4 run without reasoning had one application error, scored as a miss. Its token totals are unavailable. These trials have different instructions from the unaided set. They illustrate the complete data-analysis path. They do not isolate the effect of tools alone and do not change the main scores.
+
+The original Gyro-S configuration reserved 2 GiB for the desktop and passed 22/33 in 101.6 seconds. A separate tuning pass left 3 GiB reserved to reduce GPU memory pressure. The table above uses a full fresh run with that final setting. During focused copy checks the model sometimes dropped the end of a synthetic reference even when the API indicated a normal stop. Check identifiers and numeric results against the source.
+
+## Reproduce
+
+Start the chosen model from the GNOME app. From the installation directory, run the following. Substitute the current profile ID for `qwen4`. Available desktop profile IDs are `gyro`, `qwen4` and `llama`. With Qwen4 selected, use `qwen4-low` or `qwen4-high` for the separate reasoning trials. The bare `qwen4` trial turns reasoning off, regardless of desktop preference. Use a new private work directory for a new run. The runner resumes completed cases in an existing one.
+
+```sh
+cd "$HOME/.local/share/qwen-desk-kit"
+umask 077
+bench="$PWD/data/bench"
+python3 engine/bench.py
+python3 smoke.py
+python3 benchmarks/compare.py qwen4 --work "$bench"
+python3 benchmarks/assisted.py qwen4 --work "$bench"
+```
+
+The first run downloads pinned public datasets. The optional hosted trial needs a signed-in Codex CLI with access to the named model and consumes account usage. It transmits the public and synthetic cases to that service. Skip this command for a local-only run.
+
+```sh
+python3 benchmarks/compare.py sol --codex /path/to/codex --work "$bench"
+```
+
+For normalized counts, install the optional tokenizer separately. Its first use downloads the encoding table. List only completed profiles on the final line.
+
+```sh
+python3 -m venv "$bench/token-env"
+"$bench/token-env/bin/python" -m pip install tiktoken==0.14.0
+"$bench/token-env/bin/python" benchmarks/tokens.py --work "$bench" qwen4 sol
+```
+
+Keep trial answers outside your source checkout. The aggregate tables above are sufficient for comparison.
