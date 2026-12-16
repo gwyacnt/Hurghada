@@ -79,3 +79,13 @@ class ExternalProfile(unittest.TestCase):
             self.assertNotIn('gemma',installed())
             (files/'mmproj-BF16.gguf').write_text('fixture')
             self.assertIn('gemma',installed())
+
+    def test_noncausal_image_fits_in_a_single_physical_batch(self):
+        # The Gemma unified encoder must process the entire image in one microbatch.
+        import shlex
+        launcher=(Path(__file__).parent/'engine/gemma-start.sh').read_text()
+        args=shlex.split(launcher[launcher.index('exec "$runtime/llama-server"'):])
+        size=lambda option: int(args[args.index(option)+1])
+        self.assertGreaterEqual(size('--batch-size'),size('--ubatch-size'))
+        self.assertGreaterEqual(size('--ubatch-size'),size('--image-max-tokens'))
+        self.assertGreaterEqual(size('--image-max-tokens'),1120)

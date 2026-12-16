@@ -116,6 +116,17 @@ class Enrichment(unittest.TestCase):
         self.photo.side_effect = TimeoutError()
         self.assertEqual(reader.image_notes(page(), '', self.job), ('', 0))
 
+    def test_json_fence_keeps_validation_and_image_order(self):
+        for label in ('json', 'JSON', ''):
+            self.model.return_value = '```'+label+'\n["left","right"]\n```'
+            self.assertEqual(reader._inspect([b'one',b'two'],self.job), ['left','right'])
+        self.model.return_value = '```json\n["https://example.org"]\n```'
+        self.assertEqual(reader._inspect([b'one'],self.job), [''])
+        for value in ('before\n```json\n["a"]\n```', '```json\n["a"]\n```\nafter',
+                      '```json\n["a"]\n```\n```json\n["b"]\n```','```json\n["a","b"]\n```'):
+            self.model.return_value = value
+            self.assertEqual(reader._inspect([b'one'],self.job), [])
+
     def test_vision_outputs_are_bounded_and_untrusted(self):
         for value in ('unexpected prose', '["first","second"]', '{}', '[[1]]', '[""]',
                       '["<script>"]', '["https://example.org"]', '["x@example.org"]',

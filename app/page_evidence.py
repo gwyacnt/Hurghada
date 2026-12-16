@@ -49,7 +49,13 @@ def _inspect(photos, job):
     _check(job)
     if not isinstance(raw, str) or len(raw) > 1600:
         return []
-    notes = json.loads(raw)
+    # Some local templates surround a valid JSON array with a Markdown fence.
+    # Accept only a single complete block. Never mine JSON from surrounding prose.
+    block = re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.+?)\r?\n```', raw.strip(), re.I | re.S)
+    try:
+        notes = json.loads(block[1] if block else raw)
+    except ValueError:
+        return []
     if not isinstance(notes, list) or len(notes) != len(photos):
         return []
     return [_note(item) for item in notes]
