@@ -122,11 +122,14 @@ def guidance(c,mode):
     video=choices['video']
     if installed(video):
         label='5 s, silent' if video=='fastwan' else '5–20 s, generated audio or silent'
-        actions.append('Create video or Animate image ('+label+')')
+        actions.append('Create video ('+label+')')
     if not actions:return ''
-    return ('\nLocal AI has separate media actions in the + menu: '+', '.join(actions)+
-            '. No media was rendered on this text turn. If the user expected a render, explain the '
-            'relevant menu action briefly. Never claim these app features are absent or a file was created.')
+    return ('\nLocal AI supports '+', '.join(actions)+
+            '. For an existing picture, attach one image or refer to the latest image in this chat '
+            'and describe the desired change or motion in a message. For new media without a reference, '
+            'the + menu also offers the available creation tools. No media was rendered on this text turn. '
+            'Do not claim a file was created or these app features are absent.')
+
 
 
 def resolve(c,d,original):

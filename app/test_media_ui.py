@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parent
 SCENARIO = r"""
 const check=(condition,description)=>{if(!condition)throw Error(description)};
 const find=(scope,label)=>[...scope.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith(label));
+const noImageModes=(scope,where)=>check(![...scope.querySelectorAll('button')].some(b=>
+ [b.textContent,b.title,b.getAttribute('aria-label')].some(v=>/\b(?:edit|animate) image\b/i.test(v||''))),where+' has no per-image mode controls');
 const within=node=>check(node.scrollWidth<=node.clientWidth+2,node.id+' overflow '+node.scrollWidth+'/'+node.clientWidth);
 async function exercise(){
  const desktop=innerWidth>850;
@@ -48,7 +50,7 @@ async function exercise(){
   const photo=editor.querySelector('img');for(let n=0;n<40&&!photo.src;n++)await wait(10);
   await photo.decode();check(photo.naturalHeight===200,'screenshot full preview');
   editor.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true}));
-  find(content,'Edit selected area').click();
+  find(content,'Use selection').click();
   check(activeArea()&&files[0].id==='shot'&&!sent.length,'screenshot selection before sending');
   $('attachments').querySelector('.area-clear').click();
   check(find($('attachments'),'Select area'),'direct draft area action');
@@ -63,10 +65,11 @@ async function exercise(){
  await upload([{name:'file.txt',type:'text/plain'}]);
  check(!uploads&&!files.length,'blocked non-image upload');
  await upload([new File(['test'],'source.png',{type:'image/png'})]);
- check(uploads===1&&files.length===1&&$('send').title==='Animate image','reference accepted');
+ check(uploads===1&&files.length===1&&$('send').title==='Create video','reference accepted');
  await upload([source]);
  check(uploads===1&&files.length===1,'blocked second reference');
  check(!picture&&videoShape==='portrait','upload preserves layout');
+ noImageModes(document,'reference in creation mode');
  within($('attachments'));within($('composer'));
  switchDraft('other');check(!videoShape&&!files.length,'isolation');switchDraft('new:');
  check(videoShape==='portrait'&&draft.value==='Pan up'&&files.length===1,'draft restored');
@@ -80,6 +83,8 @@ async function exercise(){
  check(stop===1,'stop shortcut');
  for(let i=0;i<30&&job;i++)await wait(50);
  check(!job,'job stopped');
+ noImageModes($('messages'),'inline images');
+ check($('messages').querySelector('.image-actions [aria-label="Add to draft"]'),'inline attachment reuse');
  const player=document.querySelector('#messages video');
  check(player?.controls&&player.playsInline&&!player.autoplay&&player.getAttribute('src').endsWith('&video=1')&&player.getAttribute('poster').endsWith('&poster=1'),'player');
  check(!document.querySelector('.video-actions a').getAttribute('href').includes('video='),'separate download');
@@ -95,11 +100,15 @@ async function exercise(){
  $('creations').click();await wait(20);within(content);
  find(content,'Show more').click();await wait(20);
  check(content.querySelectorAll('.creation-thumb').length===2,'gallery pagination');
+ noImageModes(content,'gallery');
+ check(content.querySelector('.creation-tile [aria-label="Add to draft"]'),'gallery supports adding an image to a draft');
  check([...content.querySelectorAll('.creation-thumb img')].every(img=>img.loading==='eager'),'initial previews load immediately');
  content.querySelectorAll('.creation-thumb')[1].click();check(content.querySelector('video'),'clip preview');
  find(content,'Gallery').click();content.querySelector('.creation-thumb').click();
+ noImageModes(content,'preview');
+ check(find(content,'Done')&&find(content,'Use point').hidden,'preview without a selection');
  const map=content.querySelector('.edit-surface');map.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
- find(content,'Edit here').click();
+ find(content,'Use point').click();
  check(draft.value.includes('55% from the left')&&draft.value.includes('Untouched unsent edit')&&picture,'editable point');
  $('pictureShape').value='landscape';$('pictureShape').dispatchEvent(new Event('change'));
  await send();
@@ -121,11 +130,11 @@ async function exercise(){
  pointer('down',.2,.3);pointer('up',.2,.3);
  check(!surface.querySelector('.edit-marker').hidden&&outline.hidden,'tap still gives point guidance');
  pointer('down',.5,.4);pointer('move',1.1,.9);pointer('up',1.1,.9);
- check(!outline.hidden&&find(content,'Edit selected area'),'drag action');
- find(content,'Clear area').click();check(outline.hidden&&find(content,'Edit image'),'clear before accepting');
+ check(!outline.hidden&&find(content,'Use selection'),'drag action');
+ find(content,'Clear area').click();check(outline.hidden&&find(content,'Use point').hidden&&!find(content,'Add to draft').hidden,'clear before accepting');
  pointer('down',.85,.75);pointer('move',.25,.1);pointer('up',.25,.1);
  surface.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));
- find(content,'Edit selected area').click();
+ find(content,'Use selection').click();
  const expected=[.25,.1,.85,.75],near=rect=>rect?.length===4&&rect.every((n,i)=>Math.abs(n-expected[i])<.02);
  check(near(activeArea())&&picture&&$('pictureShape').disabled&&$('pictureShape').value==='auto','normalized reverse drag and locked size');
  check(draft.value==='Change the hat to red.'&&files[0].id===source.id,'clean prompt and reference');
@@ -159,11 +168,36 @@ async function exercise(){
  $('attachments').querySelector('.media-chip button').click();
  sources=[{title:'Synthetic'}];videoMode();check(!videoShape,'cannot combine with web results');sources='';
  engine.video=false;videoMode();check(!videoShape,'unavailable generator');
- engine.video=true;addFile({id:'s',name:'reference.webp',kind:'attachment'});
- find($('attachments'),'Animate image').click();check(videoShape==='landscape','attach-first workflow');
- check($('send').disabled,'motion prompt required');
- $('attachments').querySelector('.media-chip button').click();
- check(!videoShape&&files[0].id==='s','removing mode preserved the source');
+ engine.video=true;
+ await fresh(false);
+ const neutral=where=>{
+  check(!videoShape&&!picture&&!renderDraft&&!editSelection&&$('send').title==='Send message',where+' stays in chat');
+  noImageModes(document,where);
+  check(!$('attachments').querySelector('.media-chip')&&[...$('resume').querySelectorAll('.create-media')].every(b=>b.hidden),'no reference shortcuts');
+ };
+ await upload([new File(['test'],'photo.png',{type:'image/png'})]);
+ neutral('attachment');
+ for(const id of ['add','tools']){
+  $(id).click();noImageModes(content,id);
+  check(!find(content,'Create image')&&!find(content,'Create video'),'no forced actions for an attached image');close()
+ }
+ draft.value='Change the blue sky to pink';fit();
+ await send();
+ check(!sent.at(-1).video&&!sent.at(-1).picture&&!sent.at(-1).textOnly&&sent.at(-1).files[0].kind==='upload','edit left to prompt routing');
+ draft.value='Make it move for 10 seconds';fit();
+ await send();
+ check(!sent.at(-1).files.length&&!sent.at(-1).picture&&!sent.at(-1).video&&!sent.at(-1).textOnly&&sent.at(-1).id==='demo','follow-up keeps branch and prompt routing');
+ draft.value='Keep this draft';fit();
+ $('creations').click();await wait(20);
+ content.querySelector('.creation-tile [aria-label="Add to draft"]').click();
+ neutral('gallery tile');check(!modal.open&&files.length===1&&files[0].id==='src'&&draft.value==='Keep this draft','reuse with existing text');
+ $('attachments').querySelector('[aria-label="Remove"]').click();
+ previewImage(chatFile(source));
+ find(content,'Add to draft').click();
+ neutral('preview');check(!modal.open&&files[0]?.id==='src'&&files.length===1,'neutral preview reuse');
+ $('attachments').querySelector('[aria-label="Remove"]').click();
+ $('messages').querySelector('.image-actions [aria-label="Add to draft"]').click();neutral('inline reuse');
+ check(files.length===1&&files[0].id==='src','only selected image attached');
  const requests=sent.length;draft.value='Tell me what you see';fit();
  await send();
  check(sent.length===requests+1&&!sent.at(-1).video&&!sent.at(-1).picture&&sent.at(-1).tools&&sent.at(-1).web==='on','normal chat stayed available');

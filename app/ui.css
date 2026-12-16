@@ -136,15 +136,14 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .ch
 .video-player[data-shape=portrait]{aspect-ratio:480/832;width:min(100%,37.5vh,312px)}
 .video-player[data-shape=square]{aspect-ratio:1;width:min(100%,65vh,540px)}
 .image-card{min-width:0;max-width:100%}
-.image-actions,.image-options{gap:4px}
-.image-actions button,.image-options button{font-size:13px;padding:5px 8px;gap:6px}
-.image-options button{border:1px solid var(--border);border-radius:11px}
-.image-actions svg,.image-actions i,.image-options svg,.image-options i{width:16px;height:16px}
+.image-actions{gap:4px}
+.image-actions button{font-size:13px;padding:5px 8px;gap:6px}
+.image-actions svg,.image-actions i{width:16px;height:16px}
 .image-actions .chip{min-height:34px}
 .image-actions .chip>span{max-width:min(210px,50vw)}
 .image-actions .chip i{flex:none}
 .image-actions .icon{min-width:32px}
-.image-options button:focus-visible,.video-actions button:focus-visible,:is(#videoShape,#pictureShape):focus-visible{outline:2px solid #6faed9;outline-offset:-2px}
+.image-actions button:focus-visible,.video-actions button:focus-visible,:is(#videoShape,#pictureShape):focus-visible{outline:2px solid #6faed9;outline-offset:-2px}
 .video-card>small{display:block;margin:7px 0}
 .video-actions{margin-top:8px;gap:5px}
 .turn .media-note{margin:8px 0 0;padding:8px 12px;font-size:13px;overflow-wrap:anywhere}

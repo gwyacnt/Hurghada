@@ -179,7 +179,7 @@ function idleLayout(empty,missingTitle=false){
    let o=activeProject();
    $('greet').querySelector('h1').textContent=o?o.name:'What’s on your mind?';
    if(o)$('scope').append(button(fmt(o.files)+' files',()=>library(true),'','files'),button('Project settings',()=>editProject(o),'','settings'),button('Leave project',()=>scope(''),'','x'));
-   $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'','image'),button('Create video',()=>videoMode(),'','video'))
+   $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'create-media','image'),button('Create video',()=>videoMode(),'create-media','video'))
  }
  updateSend();desktopStatus();hideNav()
 }
@@ -220,7 +220,6 @@ function showFiles(node,assets,m){
   if(['image/png','image/jpeg','image/webp','image/gif'].includes(a.mime)){
    const img=el('img','preview');img.loading='lazy';img.src=fileURL(a,'',true);img.alt=a.name;
    const actions=box('line image-actions',link,add);
-   if(isImage(file))actions.append(...imageChoices(file));
    const preview=button('',()=>previewImage(file),'open-image');
    preview.append(img);preview.setAttribute('aria-label','View image, select an area or mark an edit location');
    node.append(box('image-card',preview,actions))
@@ -355,10 +354,11 @@ function updateSend(){
  $('mic').disabled=busy||voicePending||!!recorder;
  $('send').disabled=profileLoading||job==='starting'||stoppingJob||!busy&&(!draft.value.trim()&&(!files.length||picture||!!videoShape)||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');
- $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?videoLabel():picture?imageLabel():'Send message';
+ $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?'Create video':picture?'Create image':'Send message';
  $('send').setAttribute('aria-label',$('send').title);
  $('hint').textContent=stoppingJob?'Stopping…':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape||picture?'':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  $('composerOptions').hidden=!!videoShape||picture;
+ for(const shortcut of $('resume').querySelectorAll('.create-media'))shortcut.hidden=files.some(isImage);
  $('composerMeta').classList.toggle('media-meta',!!videoShape||picture);
  if(!profileLoading)$('progress').hidden=!engine.name||!!engine.ready||mediaReady();
  updateDesktopFlag();
@@ -396,10 +396,9 @@ function loadPreview(source,img){
  reader.onerror=()=>notify('The preview could not be opened.');
  reader.readAsDataURL(localPreviews.get(source))
 }
-function imageLabel(){return hasImage()?'Edit image':'Create image'}
-function videoLabel(){return hasImage()?'Animate image':'Create video'}
-function imageChoices(source){
- return [button('Edit image',()=>selectMedia('picture',{source}),'','image'),button('Animate image',()=>selectMedia('video',{source}),'','video')]
+async function attachFromPreview(source){
+ if(isMissing)await fresh(false);
+ if(addFile(source)){close();hideNav();draft.focus()}
 }
 function validMediaFiles(items){
  if(items.length>1||items.some(a=>!isImage(a))){notify('Use one reference image or a text prompt alone.');return false}
@@ -407,7 +406,7 @@ function validMediaFiles(items){
 }
 function mediaSelected(){
  if(!picture&&!videoShape)return false;
- notify('Remove the '+(videoShape?videoLabel():imageLabel())+' chip to return to chat.');return true
+ notify('Remove the '+(videoShape?'Create video':'Create image')+' chip to return to chat.');return true
 }
 function addFile(a){
  if(files.some(f=>f.id===a.id&&f.kind===a.kind))return true;
@@ -433,9 +432,8 @@ function chips(){
   }
  }
  if(sources)chip('Web results','globe',()=>sources='');
- if(hasImage()&&!picture&&!videoShape&&!sources)area.append(box('line image-options',...imageChoices(files[0])));
  if(picture||videoShape){
-  const label=picture?imageLabel():videoLabel(),options=picture&&hasImage()?[['auto','Match input'],...mediaShapes]:mediaShapes;
+  const label=picture?'Create image':'Create video',options=picture&&hasImage()?[['auto','Match input'],...mediaShapes]:mediaShapes;
   const shape=select(options,picture?imageShape():videoShape);shape.id=picture?'pictureShape':'videoShape';
   shape.setAttribute('aria-label',picture?'Image layout':'Video layout');
   shape.onchange=()=>{if(picture)pictureShape=shape.value;else videoShape=shape.value};
@@ -496,13 +494,15 @@ function mediaChoices(){
   const picker=$('uploads');picker.multiple=!media;picker.accept=media?'image/png,image/jpeg,image/webp,image/gif':'';
   close();picker.click()
  },'row','plus');
- const image=button(imageLabel(),imageMode,'row','image');
- const video=button(videoLabel(),()=>videoMode(),'row','video');
- const defaults=renderChoice('video');
- if(defaults?.model)video.append(small(durationLabel(defaults.seconds)+' · '+soundLabel(defaults.sound)));
  const choices=[attach];
  if(S.desktop)choices.push(button('Take screenshot',takeScreenshot,'row','screen'));
- choices.push(image,video,button('Creations',creations,'row','files'));
+ if(!files.some(isImage)){
+  const video=button('Create video',()=>videoMode(),'row','video');
+  const defaults=renderChoice('video');
+  if(defaults?.model)video.append(small(durationLabel(defaults.seconds)+' · '+soundLabel(defaults.sound)));
+  choices.push(button('Create image',imageMode,'row','image'),video)
+ }
+ choices.push(button('Creations',creations,'row','files'));
  if(!media&&draft.value.trim()&&!job){
   const chatOnly=button('Send as chat',()=>{close();send(null,null,true)},'row','write');
   chatOnly.append(small('Ctrl + Enter'));choices.push(chatOnly)
@@ -795,7 +795,9 @@ function previewImage(source,back,extra=[]){
  surface.setAttribute('aria-label','Tap to mark a point or drag to select an area. Move with arrow keys. Use Shift and arrows to select or resize.');
  let x=50,y=50,guidance='',region=activeArea(source),drag=null;
  const hint=small('');hint.setAttribute('role','status');
- const edit=button('Edit image',()=>selectMedia('picture',{source,guidance,region}),'primary','write');
+ const useSelection=button('Use selection',()=>selectMedia('picture',{source,guidance,region}),'primary','region');
+ const attached=files.some(f=>f.id===source.id&&f.kind===source.kind);
+ const attach=attached?button('Done',()=>{close();draft.focus()}):button('Add to draft',()=>attachFromPreview(source),'','plus');
  const clear=button('Clear point',()=>{region=null;guidance='';paint();surface.focus()});
  function outline(rect){
   regionBox.hidden=!rect;
@@ -807,7 +809,9 @@ function previewImage(source,back,extra=[]){
   outline(region);
   marker.hidden=!guidance;clear.hidden=!region&&!guidance;
   clear.textContent=region?'Clear area':'Clear point';
-  edit.lastChild.textContent=region?'Edit selected area':guidance?'Edit here':'Edit image';
+  attach.hidden=!!(region||guidance);
+  useSelection.hidden=!attach.hidden;
+  useSelection.lastChild.textContent=region?'Use selection':'Use point';
   hint.textContent=region?'Only the outlined area will change. Drag again to redraw it.':guidance?guidance+' This point guides the edit. Drag to limit changes to an area.':'Drag a rectangle to edit only that area. Tap a point to guide a whole-image edit.'
  }
  function mark(left,top){
@@ -869,7 +873,7 @@ function previewImage(source,back,extra=[]){
   guidance='';paint()
  };
  paint();
- const bar=box('line preview-actions',edit,button('Animate image',()=>selectMedia('video',{source}),'','video'),clear);
+ const bar=box('line preview-actions',attach,useSelection,clear);
  if(source.kind!=='upload'){
   const save=dl(source,source.kind);save.querySelector('span').textContent='Save image';bar.append(save)
  }
@@ -906,10 +910,7 @@ function creations(){
   thumb.append(img,box('creation-tag',icon(video?'video':'image'),name));
   const save=dl(a,'attachment');save.setAttribute('aria-label',save.title);save.querySelector('span').remove();
   const actions=box('line',small(date(a.created)),save);
-  if(!video){
-   const source=chatFile(a);
-   actions.append(action('write','Edit image',()=>selectMedia('picture',{source})),action('video','Animate image',()=>selectMedia('video',{source})))
-  }
+  if(!video)actions.append(action('plus','Add to draft',()=>attachFromPreview(chatFile(a))));
   return box('creation-tile',thumb,el('div','creation-caption',a.prompt||a.name),actions)
  }
  async function load(){

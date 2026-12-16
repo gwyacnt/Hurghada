@@ -73,7 +73,9 @@ class Preferences(unittest.TestCase):
         for mode in profiles.MODES:
             note=profiles.guidance(self.db,mode)
             self.assertIn('generated audio',note)
-            self.assertIn('Animate image',note)
+            self.assertIn('latest image in this chat',note)
+            self.assertIn('Create video',note)
+            self.assertNotIn('Animate image',note)
         prefs=profiles.read(self.db)
         prefs['normal'].update(video='fastwan',seconds=5,sound='silent')
         profiles.apply(self.db,prefs)
