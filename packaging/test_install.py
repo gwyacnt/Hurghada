@@ -27,6 +27,30 @@ class InstallerTests(unittest.TestCase):
         install.stage(self.place)
         self.assertEqual(first,key.read_bytes())
         self.assertTrue((self.place/"engine/select.sh").stat().st_mode&0o100)
+    def test_update_preserves_search_configuration(self):
+        install.stage(self.place)
+        conf=self.place/"search_providers.json"
+        self.assertIn("endpoint",conf.read_text())
+        conf.write_text("[]")
+        install.stage(self.place)
+        self.assertEqual(conf.read_text(),"[]")
+
+    def test_remove_unmodified_obsolete_sources_only(self):
+        self.place.mkdir()
+        old=self.place/"retired.py"
+        old.write_bytes(b"old")
+        custom=self.place/"extension.py"
+        custom.write_bytes(b"edited")
+        current=self.place/"active.py"
+        current.write_bytes(b"old")
+        link=self.place/"link.py"
+        link.symlink_to(current)
+        with patch.object(install,"_RETIRED",{install.digest(old)}):
+            install.remove_obsolete(self.place,["active.py"])
+        self.assertFalse(old.exists())
+        self.assertEqual(custom.read_bytes(),b"edited")
+        self.assertTrue(current.exists() and link.is_symlink())
+
     def test_unrelated_prefix(self):
         self.place.mkdir(mode=0o700)
         keep=self.place/"original"

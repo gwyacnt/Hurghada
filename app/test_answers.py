@@ -34,7 +34,7 @@ class AnswerTests(unittest.TestCase):
             options={'max_tokens':limit} if limit else {}
             body,_,_=chat.build_context(self.c,'a',self.mid,options,job)
             self.assertEqual(body['max_tokens'],240 if limit==240 else 8192)
-            self.assertEqual(body['reasoning_budget_tokens'],180 if limit==240 else 512)
+            self.assertEqual(body['reasoning_budget_tokens'],180 if limit==240 else 4096)
             self.assertIn('flow',body['messages'][0]['content'])
             self.assertIn('virtual environment',body['messages'][-1]['content'])
             self.assertFalse(job['sources'])
@@ -93,7 +93,7 @@ class AnswerTests(unittest.TestCase):
         refs=[]
         original=[{'role':'user','content':'Ethernet 02-AA-00-CC-04-FF'}]
         address='02:AA:00:CC:04:FF'
-        for form in ['02:AA-00-CC-04-FF','02-AA-00-CC-04-FF']:
+        for form in ['02:AA-00-CC-04-FF','02-AA:00-CC-04-FF']:
             reply,notice=answering.check_addresses(original,'wakeonlan '+form,refs)
             self.assertEqual(reply,'wakeonlan '+address)
             self.assertIn('standardized',notice)

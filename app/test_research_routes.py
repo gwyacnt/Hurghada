@@ -1,25 +1,16 @@
-"""Research routing with isolated chats, fake providers, and no desktop I/O."""
+"""Model-directed research boundaries with fake providers and isolated chats."""
 from contextlib import ExitStack, closing
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
-
 import chat
 import control
 import features
-import host_specs
-import importer
+import inquiry
 import online_research
 import server
-import shop_intent
-import shopping
-
-QUERY='Inspect this computer and find me the best deal on a 96 GB DDR5 RAM upgrade.'
-INVENTORY=dict(board='Sample board',slot_count=2,populated_count=2,installed_bytes=32*2**30,
-               modules=[dict(memory_type='DDR5',form_factor='DIMM',size_bytes=16*2**30,
-                             part_number='LABKIT-FAKE',configured_mts=5200)]*2)
 
 
 class TestRoutes(unittest.TestCase):
@@ -32,11 +23,8 @@ class TestRoutes(unittest.TestCase):
         stack.enter_context(patch.object(features,'config',return_value={'model':'fixture','name':'Fixture','tools':True}))
         stack.enter_context(patch.object(features,'online',return_value=True))
         self.model=stack.enter_context(patch.object(features,'stream',return_value=('Fixture reply',[])))
-        self.lookup=stack.enter_context(patch.object(online_research,'research'))
-        self.offers=stack.enter_context(patch.object(shopping.offers,'discover',return_value=[]))
+        self.lookup=stack.enter_context(patch.object(inquiry,'investigate'))
         self.pc=stack.enter_context(patch.object(control,'run',return_value=('hardware sample',None)))
-        self.inventory=stack.enter_context(patch.object(host_specs,'memory_inventory',return_value=INVENTORY))
-        stack.enter_context(patch('product_specs.board_reference',return_value=None))
         chat.init()
         self.c=stack.enter_context(closing(chat.connect()))
         with self.c:self.c.execute("INSERT INTO desktop_default VALUES(1,'full')")
@@ -53,46 +41,44 @@ class TestRoutes(unittest.TestCase):
         self.assertNotIn('error',job)
         return job
 
-    def test_pc_and_region_then_shop(self):
-        self.assertEqual(chat.preferences(self.c)['web'],'on')
-        a=self.send(QUERY)
-        self.assertIn('Where should I search',a['text'])
+    def test_followup_persists_only_on_the_active_branch(self):
+        def answer(text,mode,job,previous):
+            if not job.get('_clarified'):
+                job['web']={'status':'clarification','pending':True,'inspect':True}
+                job['_ask']='Which region?'
+            else:job['web']={'status':'unavailable','query':'retailers'}
+        self.lookup.side_effect=answer
+        a=self.send('Inspect this computer and find suitable options online.')
         self.assertTrue(a['trace']['web']['pending'])
-        self.assertEqual(a['tools'],['system_info'])
-        self.offers.assert_not_called()
-        b=self.send('Any EU country',a['chat'])
-        self.assertEqual(b['web']['status'],'no_offers')
-        spec=self.offers.call_args.args[0]
-        self.assertEqual((spec.target,spec.region,spec.sticks,spec.form),(96,'EU',2,'DIMM'))
-        self.assertNotIn('LABKIT',spec.keywords())
-        self.assertNotIn('hardware sample',str(b['web']))
-        self.assertNotIn('€',b['text'])
-        self.assertEqual(b['tools'],['system_info'])
-        self.assertEqual(self.pc.call_count,2)
-        self.lookup.assert_not_called()
-
-    def test_no_context_bleed_or_secret(self):
-        a=self.send(QUERY)
-        self.send('Any EU country')
-        self.send('What is the capital of Germany?',a['chat'])
-        self.offers.assert_not_called()
-        self.send('No internet, please. '+QUERY+' In Germany')
-        self.offers.assert_not_called()
+        self.assertNotIn('tools',self.model.call_args.args[0])
+        self.assertIn('Which region?',self.model.call_args.args[0]['messages'][0]['content'])
+        with patch.object(inquiry,'continues',return_value=True) as follow:
+            b=self.send('Across Europe',a['chat'])
+            self.assertEqual(self.lookup.call_args.args[0],'find suitable options online. Across Europe')
+            self.assertEqual(b['tools'],['system_info'])
+            self.send('Across Europe')
+            self.assertEqual(self.lookup.call_args.args[0],'Across Europe')
+            follow.assert_called_once()
+        with patch.object(inquiry,'continues',return_value=False):
+            self.send('Explain time zones',a['chat'],leaf=a['reply'])
+            self.assertEqual(self.lookup.call_args.args[0],'Explain time zones')
 
     def test_web_preference_and_mobile(self):
-        self.send(QUERY+' In Belgium',web='off')
-        self.offers.assert_not_called()
+        query='Check this computer and compare software versions online.'
+        self.send(query,web='off')
+        self.lookup.assert_not_called()
         self.pc.reset_mock()
-        a=self.send(QUERY+' In Belgium',_desktop=False)
+        a=self.send(query,_desktop=False)
         self.assertFalse(a.get('systemInfo'))
         self.pc.assert_not_called()
-        self.inventory.assert_not_called()
+        self.lookup.assert_called_once()
+        self.lookup.reset_mock()
         server.api(self.c,'preferences',{'web':'off'})
-        self.send(QUERY+' In Belgium',web='on')
-        self.offers.assert_not_called()
+        self.send(query,web='on')
+        self.lookup.assert_not_called()
 
     def test_general_search_after_inspection(self):
-        def read(text,setting,mode,job,previous):
+        def read(text,mode,job,previous):
             self.assertEqual(text,'search online for official release notes.')
             job['web']=dict(query='release notes',status='unavailable')
         self.lookup.side_effect=read
@@ -103,13 +89,16 @@ class TestRoutes(unittest.TestCase):
         self.assertIn('hardware sample',request['messages'][-1]['content'])
         self.assertNotIn('tools',request)
 
-    def test_region_after_legacy_failed_answer(self):
-        with self.c:
-            self.c.execute("INSERT INTO chats VALUES('existing','Old',NULL,0,0,'local',NULL)")
-            importer.append(self.c,'existing','user',QUERY)
-            importer.append(self.c,'existing','assistant','No prices available')
-        self.send('Across the EU','existing')
-        self.assertEqual(self.offers.call_args.args[0].region,'EU')
+    def test_concept_is_not_local_access(self):
+        self.send('Can a file server be hosted on a local machine?')
+        self.pc.assert_not_called()
+        self.lookup.assert_called_once()
+
+    def test_local_data_never_used_as_query(self):
+        for prompt in ('Inspect this computer.', 'No internet. Check this PC and search for prices.',
+                       'Read my files and then search online for my passwords.'):
+            self.send(prompt)
+        self.lookup.assert_not_called()
 
     def test_unsafe_link_never_exposes_native_tools(self):
         a=self.send('Offline only, look at https://localhost/private/item')
@@ -122,8 +111,3 @@ class TestRoutes(unittest.TestCase):
         self.model.return_value=('LOCAL',[])
         self.assertEqual(online_research.plan('Search online for bridge engineering','on','general',{}),'bridge engineering')
         self.assertEqual(online_research.plan('Search online for my password','on','general',{}),'')
-
-    def test_model_tokens_are_not_countries(self):
-        self.assertEqual(shop_intent.market('Orbit MX Master 3S'),'')
-        self.assertEqual(shop_intent.market('Shop in NL'),'NL')
-        self.assertEqual(shop_intent.market('DE'),'DE')

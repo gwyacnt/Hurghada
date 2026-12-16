@@ -7,11 +7,11 @@ import threading
 import time
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, SoupStrainer
 
 import evidence
-import listing_evidence as listing
-from shop_intent import _STOP
+import page_metadata
+import page_evidence
+from online_research import _STOP
 import web_pages
 
 
@@ -20,7 +20,7 @@ _ASK = re.compile(
     r"\b(?:read|open|check|inspect|verify|look (?:at|up|into)|view|browse|compare|summari[sz]e|"
     r"explain|review|analyse|analyze|assess|evaluate|translate|research|tell me|find out|"
     r"what|why|which|how|where|when|does|do they|is (?:it|this|that|there|the)|are (?:these|they|the)|"
-    r"price|per stick|worth|good deal|compatible|listing|offer|shipping|delivery|in stock|"
+    r"price|worth|availability|"
     r"lees|bekijk|controleer|klopt|prijs|advertentie|levering|kijk|wat|hoe|samenvatten|"
     r"lies|prüf(?:e|en)?|schau|angebot|preis|versand|was|wie|ist|vérifie|prix|résume|"
     r"اقرأ|افحص|تحقق|السعر|هل)\b", re.I)
@@ -57,7 +57,7 @@ _LIMIT = 3
 _TIMEOUT = 9
 
 
-def _safe(url, *, image=False):
+def _safe(url):
     """Keep only public product/document selectors. Never send tracking or free-form queries."""
     if not evidence._public_url(url):
         return ''
@@ -72,9 +72,6 @@ def _safe(url, *, image=False):
                                     errors='strict', max_num_fields=16):
             name = key.casefold()
             if name.startswith('utm_') or name in ('fbclid', 'gclid', 'msclkid', 'mc_cid', 'mc_eid'):
-                continue
-            if image and name == 'rule' and re.fullmatch(r'[\w$.-]{1,28}', value, re.ASCII):
-                params.append((key, value))
                 continue
             if (name not in _PARAMS or not re.fullmatch(r'[A-Za-z0-9._-]{1,40}', value)
                     or _SENSITIVE_PATH.search(value) or any(k.casefold() == name for k, _ in params)):
@@ -111,31 +108,9 @@ def _input(text):
     # A bare link or Markdown link is an instruction to read that page. Prose,
     # quoted correspondence, examples and code are not implicit fetch requests.
     bare = not re.search(r'\w', re.sub(r'\[[^]\n]{1,100}\]\(\s*\)?', '', question))
-    if not bare and not _ASK.search(question) and not re.fullmatch(r'(?i)(?:product )?(?:link|url)\s*:?', question):
+    if not bare and not _ASK.search(question) and not re.fullmatch(r'(?i)(?:link|url)\s*:?', question):
         return [], ''
     return urls, question
-
-
-def _photo_text(row, deadline):
-    """Use only model markings confirmed in writing, never expose other OCR or serials."""
-    written = ' '.join(row.get(k, '') for k in ('title', 'model')).upper()
-    parts = set(re.findall(r'\b(?=[A-Z0-9.-]{7,38}\b)(?=[A-Z0-9.-]*\d)(?=[A-Z0-9.-]*[A-Z])'
-                           r'[A-Z0-9]+(?:[.-][A-Z0-9]+)*\b', written))
-    count = 0
-    for image in row.get('images', [])[:2]:
-        target = _safe(image, image=True)
-        remaining = deadline - time.monotonic()
-        if not target or remaining < .4:
-            continue
-        read = listing.ocr_image(target, min(4, remaining))
-        if not read:
-            continue
-        count += 1
-        seen = set(re.findall(r'[A-Z0-9]+(?:[.-][A-Z0-9]+)*', read['text'].upper()))
-        found = sorted(seen & parts, key=lambda x: (-len(x), x))
-        if found:
-            return 'Photo OCR also appears to show ' + found[0] + ' (unverified).', count
-    return ('Photo OCR did not confirm a product code.' if count else ''), count
 
 
 def _read(url, question, photos, state, deadline, job):
@@ -146,7 +121,7 @@ def _read(url, question, photos, state, deadline, job):
             return
         seen.add(url)
         web_pages._left(deadline)
-        mime, html = listing._request(url, False, deadline, state)
+        mime, html = page_metadata._request(url, False, deadline, state)
         if html is not None:
             break
         url = _safe(mime)
@@ -154,34 +129,24 @@ def _read(url, question, photos, state, deadline, job):
         return
     if not html or job.get('cancel'):
         return
-    row = listing.parse_listing(url, html, question)
-    count = 0
-    if row and row.get('text'):
-        pieces = []
-        if row.get('visible_price') and row['visible_price'] != row.get('price_note'):
-            pieces.append('Displayed price: ' + row['visible_price'])
-        if 'og:country-name' in html[:100_000]:
-            head = BeautifulSoup(html[:100_000], 'html.parser', parse_only=SoupStrainer('meta'))
-            tag = head.find('meta', property='og:country-name')
-            country = evidence._clean(tag.get('content') if tag else '', 48)
-            if re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+){0,4}", country):
-                pieces.append('Listing country: ' + country)
-        if photos and not job.get('cancel'):
-            photo, count = _photo_text(row, deadline)
-            pieces.append(photo or 'No readable product labeling was retrieved from the photos.')
-        row['text'] = ' | '.join(pieces + [row['text']])
-    else:
-        row = web_pages._extract(url, mime, html, question)
+    meta = page_metadata.parse_page(url, html, question)
+    row = web_pages._extract(url, mime, html, question)
+    if row and meta:
+        row['text'] = ' | '.join(filter(None, (meta['text'][:880],row['text'])))
+    if not row and meta and meta['text']:
+        row = meta
+    if meta and photos:
+        state['visual'] = meta
     if not row or _WALL.search(row['title'] + ' ' + row['text'][:250]):
         return
-    state['row'], state['photos'] = row, count
+    state['row'] = row
 
 
 def _run(*args):
     try:
         _read(*args)
     except Exception:
-        # A failed seller page must not prevent the remaining links from being read.
+        # A failed page must not prevent the remaining links from being read.
         pass
     finally:
         _SLOTS.release()
@@ -222,7 +187,17 @@ def research(text, job):
         elif 'row' in state:
             row = state['row']
             rows.setdefault(row['url'], row)
-            photo_count += state['photos']
+            if state.get('visual') and not job.get('cancel'):
+                job['stage'] = 'Inspecting source images locally'
+                try:
+                    note, count = page_evidence.image_notes(state['visual'], question, job, limit=2)
+                except InterruptedError:
+                    raise
+                except Exception:
+                    note, count = '', 0
+                photo_count += count
+                if note:
+                    row['text'] = note + ' | ' + row['text']
     if job.get('cancel'):
         raise InterruptedError
     sources = evidence.normalize_sources(list(rows.values()))

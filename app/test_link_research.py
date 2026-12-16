@@ -9,15 +9,15 @@ import link_research as links
 
 ITEM = 'https://store.example.org/item-123'
 DOC = 'https://docs.example.org/guide'
-PHOTO = 'https://photos.example.org/gallery/img.jpg?rule=%24_4.JPG'
-AD = '''<html><head><meta property="og:country-name" content="Germany">
-<meta property="og:image" content="''' + PHOTO + '''">
-<meta property="og:latitude" content="irrelevant"></head><body>
-<h1>Example kit EX-123456</h1>
-<main><div id="viewad-price">123 € VB</div>
-<div class="boxedarticle--details--shipping">Nur Abholung</div>
-<div id="viewad-description-text">The price is per stick. Two modules in the photo.</div>
-<a href="https://unrelated.example.org/">Other items</a></main></body></html>'''
+PHOTO = 'https://photos.example.org/gallery/img.jpg'
+AD = '''<html><head><meta property="og:image" content="''' + PHOTO + '''">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"Field survey",
+"description":"A detailed observation of the northern trail and two structures.",
+"datePublished":"2023-07-14","image":"''' + PHOTO + '''"}</script></head>
+<body><main><h1>Field survey</h1>
+<p>Researchers identified two structures near the trail. The exact dates are unknown.</p>
+</main></body></html>'''
 MANUAL = '''<title>Example documentation</title><article>
 <p>First line explaining the library in enough detail to serve as a useful passage.</p>
 <p id="cache">The cache can be emptied with the explicit reset option.</p>
@@ -26,11 +26,11 @@ MANUAL = '''<title>Example documentation</title><article>
 
 class DirectLinks(unittest.TestCase):
     def setUp(self):
-        requests = patch.object(links.listing, '_request', return_value=('text/html', AD))
+        requests = patch.object(links.page_metadata, '_request', return_value=('text/html', AD))
         self.request = requests.start()
         self.addCleanup(requests.stop)
-        ocr = patch.object(links.listing, 'ocr_image', return_value={
-            'url': PHOTO, 'text': 'EX-123456 unrelated OCR data'})
+        ocr = patch.object(links.page_evidence, 'image_notes', return_value=(
+            'Image shows two outlines (unverified).', 1))
         self.ocr = ocr.start()
         self.addCleanup(ocr.stop)
 
@@ -46,24 +46,20 @@ class DirectLinks(unittest.TestCase):
         self.request.assert_not_called()
         self.assertNotIn('web', job)
 
-    def test_per_stick_price_country_shipping_and_provenance(self):
-        job = self.check_link('Can you check this listing and tell me if the price is per stick? ' + ITEM)
+    def test_structured_data_and_body_provenance(self):
+        job = self.check_link('Can you check the dates of this observation? ' + ITEM)
         self.assertEqual(self.request.call_count, 1)
         self.assertEqual(self.request.call_args.args[0], ITEM)
         self.assertFalse(self.ocr.called)
         self.assertEqual(job['web']['status'], 'unreviewed')
         self.assertEqual((job['web']['pages'], job['web']['sites']), (1, 1))
-        self.assertNotIn('per stick', json.dumps(job['web']))
+        self.assertNotIn('observation', json.dumps(job['web']))
         row, = job['sources']
         self.assertEqual(row['kind'], 'page')
         self.assertEqual(row['url'], ITEM)
-        self.assertIn('EUR 123.00', row['text'])
-        self.assertIn('123 € VB', row['text'])
-        self.assertIn('per stick', row['text'])
-        self.assertIn('Nur Abholung', row['text'])
-        self.assertIn('Listing country: Germany', row['text'])
-        self.assertNotIn('irrelevant', row['text'])
-        self.assertNotIn('unrelated', row['text'])
+        self.assertIn('2023-07-14', row['text'])
+        self.assertIn('northern trail', row['text'])
+        self.assertIn('exact dates',row['text'])
 
     def test_bare_markdown_and_tracking_removed(self):
         for text in [ITEM, '<' + ITEM + '>', '[Example](' + ITEM + ')', 'Please check (' + ITEM + ').',
@@ -85,13 +81,13 @@ class DirectLinks(unittest.TestCase):
         self.assertNotIn('fetch', row['text'])
         self.assertEqual(self.request.call_count, 1)
 
-    def test_an_explicit_photo_request_checks_only_the_listing_image(self):
-        job = self.check_link('Check the model in the photos on ' + ITEM)
+    def test_explicit_photo_request_checks_only_linked_images(self):
+        job = self.check_link('Inspect the images in ' + ITEM)
         self.assertEqual(self.ocr.call_count, 1)
-        self.assertEqual(self.ocr.call_args.args[0], PHOTO)
+        self.assertEqual(self.ocr.call_args.args[0]['images'], [PHOTO])
         self.assertEqual(job['web']['photos'], 1)
         text = job['sources'][0]['text']
-        self.assertIn('OCR also appears to show EX-123456 (unverified)', text)
+        self.assertIn('Image shows two outlines (unverified)', text)
         self.assertNotIn('unrelated OCR data', text)
         self.ocr.reset_mock()
         self.check_link('Read this page, no images ' + ITEM)

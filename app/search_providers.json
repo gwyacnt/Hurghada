@@ -1,0 +1,33 @@
+[
+  {
+    "endpoint": "https://html.duckduckgo.com/html/",
+    "format": "html",
+    "row": ".result:not(.result--ad)",
+    "link": "a.result__a[href]",
+    "snippet": ".result__snippet",
+    "exclude": ".badge--ad, .result__badge",
+    "link_parameter": "uddg"
+  },
+  {
+    "endpoint": "https://api.mwmbl.org/api/v2/search/",
+    "format": "json",
+    "results": "results",
+    "title": "title",
+    "url": "url",
+    "snippet": "content"
+  },
+  {
+    "endpoint": "https://lite.duckduckgo.com/lite/",
+    "format": "html",
+    "row": "tr",
+    "link": "a.result-link[href]",
+    "snippet": ".result-snippet",
+    "following_row": true,
+    "exclude": ".badge--ad, .result-sponsored, .ad-label",
+    "link_parameter": "uddg"
+  },
+  {
+    "endpoint": "https://www.bing.com/search?format=rss",
+    "format": "rss"
+  }
+]

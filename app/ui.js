@@ -190,6 +190,9 @@ function showReferences(article,items,web){
  const details=el('details','ref-details');
  const summary=el('summary','',offline?'Read saved notes':web?.query?'Search and excerpts':'Review excerpts');
  details.append(summary);
+ if(web?.rounds)details.append(el('p','',web.rounds+' research pass'+(web.rounds===1?'':'es')+' · '+(web.queries||[]).length+' searches · '+(web.pagesRead||0)+' pages read'+((web.images_inspected||web.photos)?' · '+(web.images_inspected||web.photos)+' images inspected':'')+(web.incomplete?' · some checks failed':'')));
+ if(web?.critique)details.append(small('A second local pass checked the draft against the request and its evidence.'))
+ if(web?.finalCheck)details.append(small(web.finalCheck==='incomplete'?'The last review did not finish. Check these sources.':web.finalCheck==='kept'?'High reasoning rechecked the conclusion.':'High reasoning revised the conclusion after checking the evidence.'));
  if(web?.query)details.append(el('p','',(web.reused?'Saved search · ':'Search · ')+(web.queries||[web.query]).join(' · ')+(web.at?' · '+new Date(web.at).toLocaleString():'')));
  for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+(item.kind==='page'?'Page excerpt':item.kind==='offline'?'Saved note':'Search snippet')+' · '+item.text));
  details.append(small(offline?'These notes are saved locally. No live search ran. Open the links to check for updates.':'These are saved excerpts. Open each source to see its full context and date.'));
@@ -216,18 +219,24 @@ function addTurn(m){
  const web=m.trace?.web;
  if(!isUser&&web){
   const messages={
-   offers:'Checked '+(web.opened||0)+' product pages · '+(web.offers||0)+' offers shown'+(web.photos?' · '+web.photos+' listing photos analyzed locally':''),
-   no_offers:'No comparable live offers could be confirmed. Check availability with the seller.',
+   clarification:'Waiting for a detail before searching.',
    reviewed:'Qwen checked the draft against excerpts from multiple sites.',
    limited:'Qwen reviewed the draft. Its page citations point to one site.',
    snippets:'Only search snippets were available. Check the original pages.',
+   partial:'Some claims remain unverified. Check the cited passages and limitations.',
    unsupported:'The retrieved pages did not establish the answer. Treat it as unverified.',
    unreviewed:'The source check was incomplete. Verify the claims before relying on them.',
    unavailable:'Live search returned no usable evidence. This answer is unverified.',
    skipped:'No safe public query was identified. The request stayed local.',
    local:'Web search paused for this local request.'
   };
-  if(messages[web.status])n.append(el('div','statusline web-state',messages[web.status]+(web.status==='unavailable'&&web.query?' Search · '+(web.queries||[web.query]).join(' · '):'')))
+  if(messages[web.status])n.append(el('div','statusline web-state',messages[web.status]));
+  if(web.rounds&&web.queries?.length&&!m.trace?.sources?.length){
+   const log=el('details','ref-details');
+   log.append(el('summary','',web.queries.length+' searches · '+(web.pagesRead||0)+' pages read · no supporting sources'));
+   for(const q of web.queries)log.append(el('p','',q));
+   n.append(log)
+  }
  }
  if(Array.isArray(m.trace?.sources)&&m.trace.sources.length){
   if(!isUser)showReferences(n,m.trace.sources,web);
@@ -376,7 +385,7 @@ function library(scoped=false){
  dialog('Files',p(fmt(S.stats.files)+' indexed files. Use + to add a file to your draft.'),q,box('line',box('stretch',pr),box('stretch',kind)),out);q.focus();find()
 }
 $('library').onclick=()=>library(!!project);
-const webInfo='Web is on by default for new and existing chats. Auto focuses on factual questions. Off disables automatic searches. Search providers and stores receive public search terms and see your IP address. Product searches may include the item, region, memory type and capacity. To check compatibility, Local AI can open the manufacturer page for your motherboard model.';
+const webInfo='Web on plans multiple searches, checks independent sources and follows up on missing evidence. Auto uses a shorter lookup for factual questions. Off disables automatic search. Providers and visited sites receive public search terms or requests and see your IP address.';
 $('webMode').onclick=()=>{
  const options=box('radio-row');
  for(const [k,label] of [['off','Off'],['auto','Auto'],['on','On']]){
@@ -471,9 +480,9 @@ async function settings(tab='Model'){
    nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),field('Inference model',choose),small('Only one model loads at a time. Switching releases the previous model before starting the next one.'),box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. Qwen receives the newest messages and bounded excerpts from recent attachments.'))];
    nodes.splice(4,0,field('Appearance',theme));
    if(r.selected==='qwen4'){
-     let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'low');
+     let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'high');
      effort.onchange=async()=>{await setPrefs({effort:effort.value})};
-     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('Low reserves more room for the visible answer on ordinary explanations. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
+     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('High is the default and allows more time to reason. Low uses a smaller reasoning budget. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
    }
    if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));

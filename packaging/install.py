@@ -18,7 +18,7 @@ SRC = PKG.parent / "app"
 DEPENDENCIES = """python3-venv python3-bs4 python3-requests python3-pil python3-markdown-it
 python3-cryptography python3-gi gir1.2-webkit2-4.1 python3-gi-cairo cmake ninja-build
 bubblewrap libseccomp2 espeak-ng poppler-utils poppler-data fonts-dejavu-core git curl gnome-terminal
-librsvg2-common libgtk-3-bin libglib2.0-bin pulseaudio-utils iso-codes
+librsvg2-common libgtk-3-bin libglib2.0-bin pulseaudio-utils
 zenity build-essential mesa-vulkan-drivers libvulkan1 zstd libgomp1 libjpeg62-turbo
 libpng16-16t64 libwebp7 libtiff6 libopenjp2-7 libarchive13t64 libgif7 desktop-file-utils
 ca-certificates iproute2 libcurl4t64 openssl""".split()
@@ -67,6 +67,25 @@ def fetch(path,sha,url):
         tmp.unlink(missing_ok=True)
     raise SystemExit("Checksum failed for "+path.name)
 
+# Only byte-identical retired Python sources shipped with earlier releases
+# are eligible for removal. Keep extensions and any local modifications.
+_RETIRED = frozenset((
+    "1614a3d575c02562c4eb739d2ece7fb875a81720a303c0e19a4beac2b1ff4c4d",
+    "17887281e16b489a79f5894ac7abc71b41680bcdee6a800d853ccaadcbafcc7b",
+    "22b8b99051db1e4302af3ae8271d786bb56e24531f2acf951e0957faf4d53dc4",
+    "3ed602ffd84d4371aceff1cf841e82a2d349a28c92b1321141de050a5debd7ef",
+    "4fc534317af937820e9434bfc615f6bfa879721632cdd61e5452f24a02256e66",
+    "816099737215e5f495081f91a12d50204932347714ef3212957e5cd34241a34c",
+    "b1b1ab8ba49558d50750f25932feb535b9413a95d40f9d8132a01ca166245026",
+    "e7a65a9ba57d3c5f0a3e316c456ea10e6629efa27b5318183c39b1a082392232",
+))
+
+def remove_obsolete(root, manifest):
+    for path in root.glob("*.py"):
+        if (path.name not in manifest and not path.is_symlink() and path.is_file()
+                and path.stat().st_size <= 200_000 and digest(path) in _RETIRED):
+            path.unlink()
+
 def stage(root):
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+",str(root)):raise SystemExit("Choose an installation path without whitespace or shell characters.")
     if root.is_relative_to(PKG.parent) or PKG.parent.is_relative_to(root):raise SystemExit("Use a separate, private installation directory outside the source checkout.")
@@ -82,15 +101,19 @@ def stage(root):
         if not p.exists():
             with os.fdopen(os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:f.write(secrets.token_urlsafe(48)+"\n")
         if p.is_symlink() or p.stat().st_mode&0o077 or len(p.read_bytes().strip())<32:raise SystemExit("Unsafe credential file: "+name)
-    for rel in (PKG/"manifest.txt").read_text().splitlines():
+    manifest = (PKG/"manifest.txt").read_text().splitlines()
+    for rel in manifest:
         p=SRC/rel;dest=root/rel
         if p.is_symlink() or not p.resolve().is_relative_to(SRC) or not dest.resolve().is_relative_to(root):raise SystemExit("Unsafe manifest entry.")
+        if rel == "search_providers.json" and dest.is_file() and not dest.is_symlink():
+            continue
         dest.parent.mkdir(parents=True,exist_ok=True)
         text=p.read_text()
         if rel in INTEGRATION:text=text.replace("@APP_DIR@",str(root))
         with tempfile.NamedTemporaryFile(mode="w",dir=dest.parent,delete=False) as f:
             f.write(text)
         tmp=Path(f.name);tmp.chmod(0o700 if p.stat().st_mode&0o100 else 0o600);tmp.replace(dest)
+    remove_obsolete(root, manifest)
     run("desktop-file-validate",root/INTEGRATION[-1])
     run("systemd-analyze","--user","verify",root/INTEGRATION[0],root/INTEGRATION[1])
     run("/usr/bin/python3","-B","-c","import chat;chat.init()",cwd=root)

@@ -9,9 +9,9 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 
-MAX_SOURCES = 6
+MAX_SOURCES = 10
 MAX_URL = 2048
-MAX_PROMPT = 5200
+MAX_PROMPT = 15200
 _LOCAL = ('localhost', 'localdomain', 'local', 'lan', 'internal', 'intranet',
           'private', 'home', 'arpa', 'corp', 'invalid', 'test', 'onion',
           'ts.net', 'localtest.me', 'lvh.me', 'nip.io', 'sslip.io')
@@ -99,7 +99,7 @@ def normalize_sources(value):
         url = row['url']
         result.append({'title': _clean(row.get('title') or urlsplit(url).hostname, 180)
                        or urlsplit(url).hostname[:180],
-                       'url': url, 'text': _clean(row.get('text'), 1600 if row.get('kind')=='page' else 550),
+                       'url': url, 'text': _clean(row.get('text'), 2600 if row.get('kind')=='page' else 550),
                        'kind': row.get('kind') if row.get('kind') in ('page','offline') else 'search'})
     return result
 
@@ -151,7 +151,7 @@ class _Citations(HTMLParser):
             return
         line, column = self.getpos()
         start = self.line_offsets[line - 1] + column
-        for marker in re.finditer(r'(?<![\\\[])\[([1-6])\](?![\](])', data):
+        for marker in re.finditer(r'(?<![\\\[])\[([1-9]\d?)\](?![\](])', data):
             number = marker.group(1)
             if number not in self.hrefs:
                 continue

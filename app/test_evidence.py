@@ -39,12 +39,12 @@ class SnapshotTests(unittest.TestCase):
     def test_whole_links_and_bounded_prompt(self):
         long_url = 'https://' + 'a' * 52 + '.example.org/' + 'b' * 1900
         rows = normalize_sources([dict(title='T' * 2000, url=long_url, text='S' * 3000)] * 12)
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 10)
         self.assertTrue(all(r['url'] == long_url for r in rows))
         prompt = prompt_sources(rows)
         self.assertLessEqual(len(prompt), MAX_PROMPT)
         self.assertNotIn(long_url, prompt)
-        self.assertEqual(re.findall(r'^\[(\d+)\]', prompt, re.M), list('123456'))
+        self.assertEqual(re.findall(r'^\[(\d+)\]', prompt, re.M), list(map(str,range(1,11))))
         self.assertEqual(normalize_sources([{'url': long_url + 'x' * 500}]), [])
         self.assertIn('[2] offline', prompt_sources(ROWS))
         self.assertIn('Second excerpt.', prompt_sources(ROWS))

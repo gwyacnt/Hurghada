@@ -1,5 +1,6 @@
 """Reproduce the full HTTPS reader with synthetic DNS, TLS sockets and HTTP replies."""
 from contextlib import ExitStack
+import gzip
 import io
 import socket
 import ssl
@@ -114,6 +115,44 @@ class Pages(unittest.TestCase):
                              answer('x' * 101), answer(''), b'not HTTP'):
                 self.responses = [response]
                 self.assertIsNone(pages.fetch_page(URL))
+
+    def test_compressed_content_bounded_after_decoding_and_once_on_wire(self):
+        compressed = gzip.compress(BODY.encode())
+        headers = answer('', headers='Content-Encoding: gzip\r\n')
+        self.responses = [headers + compressed, headers + gzip.compress(b'a'*10_000),
+                          headers + compressed[:-4], headers + compressed*2]
+        with patch.object(pages, '_LIMIT', 256):
+            self.assertEqual(pages.fetch_page(URL)['text'], BODY)
+            for _ in range(3):
+                self.assertIsNone(pages.fetch_page(URL))
+
+    def test_temporary_gateway_retry_rechecks_dns_but_rate_limits_never_retried(self):
+        self.responses = [answer(status=502), answer()]
+        self.assertEqual(pages.fetch_page(URL)['text'], BODY)
+        self.assertEqual(self.resolve.call_count, 2)
+        for code in (403, 429, 503):
+            self.responses = [answer(status=code)]
+            self.assertIsNone(pages.fetch_page(URL))
+        self.assertEqual(self.resolve.call_count, 5)
+
+    def test_queryless_redirect_guard_before_new_connection(self):
+        self.responses = [answer(status=302, headers='Location: /action?private=true\r\n')]
+        self.assertIsNone(pages.fetch_page(URL, allow_url=lambda url: '?' not in url))
+        self.assertEqual(self.resolve.call_count, 1)
+
+    def test_extract_rich_context_and_non_english_case(self):
+        data = '''<title>Document</title><article>
+        <h2>Section</h2><table><tr><th>Property</th><th>Measure</th></tr>
+        <tr><td>Finesse</td><td>17.35</td></tr></table>
+        <a href="/reference">Referenzübersicht</a>
+        <a href="/reference?session=abc">Referenzübersicht</a>
+        <a href="#section">Referenzübersicht</a>
+        <a href="/download" download>Referenzübersicht</a></article>'''
+        refs=[]
+        row = pages._extract(URL, 'text/html', data, 'Finesse REFERENZÜBERSICHT', refs)
+        self.assertIn('Property | Measure', row['text'])
+        self.assertIn('17.35', row['text'])
+        self.assertEqual(refs, [('https://docs.example.org/reference', 'Referenzübersicht')])
 
     def test_query_ranking_visible_text_and_fragment(self):
         html = ('<html><title>Quick &amp; easy</title><body>'
