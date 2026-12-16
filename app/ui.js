@@ -28,6 +28,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const date=(v,full=false)=>v?new Date(v*1000).toLocaleString(undefined,full?{dateStyle:'medium',timeStyle:'short'}:{dateStyle:'medium'}):'';
 const size=b=>b>1048576?(b/1048576).toFixed(1)+' MiB':b>1024?Math.round(b/1024)+' KiB':(b||0)+' B';
 const fmt=n=>n.toLocaleString();
+let profileLoading=false,refreshSequence=0;
 let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=false,job='',currentAudio=null,recorder=null,toastTimer,queryCounter=0,detailCounter=0,mode='general',tools=true,isMissing=false;
 const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
@@ -102,7 +103,7 @@ async function sidebar(){
 let debounce;
 $('query').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(sidebar,160)};
 $('clear').onclick=()=>scope('');
-function editProject(o){let name=input(o?.name||'','Project name'),rules=input(o?.instructions||'','How should Qwen help in this project?',5);rules.maxLength=4000;dialog(o?'Project settings':'New project',field('Name',name),field('Project instructions',rules),button('Save project',async()=>{let v=await post('project',{id:o?.id,name:name.value,instructions:rules.value});close();await state();await scope(v.id)},'primary'));name.focus()}
+function editProject(o){let name=input(o?.name||'','Project name'),rules=input(o?.instructions||'','How should Local AI help in this project?',5);rules.maxLength=4000;dialog(o?'Project settings':'New project',field('Name',name),field('Project instructions',rules),button('Save project',async()=>{let v=await post('project',{id:o?.id,name:name.value,instructions:rules.value});close();await state();await scope(v.id)},'primary'));name.focus()}
 $('addProject').onclick=()=>editProject();
 function editChat(){
  if(!chat)return;
@@ -220,8 +221,8 @@ function addTurn(m){
  if(!isUser&&web){
   const messages={
    clarification:'Waiting for a detail before searching.',
-   reviewed:'Qwen checked the draft against excerpts from multiple sites.',
-   limited:'Qwen reviewed the draft. Its page citations point to one site.',
+   reviewed:'The model checked the draft against excerpts from multiple sites.',
+   limited:'The model reviewed the draft. Its page citations point to one site.',
    snippets:'Only search snippets were available. Check the original pages.',
    partial:'Some claims remain unverified. Check the cited passages and limitations.',
    unsupported:'The retrieved pages did not establish the answer. Treat it as unverified.',
@@ -277,7 +278,7 @@ function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrol
 function updateSend(){
  let busy=!!job;
  $('mic').disabled=busy||voicePending||!!recorder;
- $('send').disabled=!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
+ $('send').disabled=profileLoading||!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
  $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  updateDesktopFlag();
@@ -286,7 +287,8 @@ function updateSend(){
  $('webMode').classList.toggle('enabled',setting!=='off');
  $('webMode').setAttribute('aria-label',$('webLabel').textContent+' · Change web search');
  $('webMode').disabled=busy||picture;
- $('footnote').textContent=picture?'Image generation pauses Qwen, then restarts it.':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
+ paintProfile();
+ $('footnote').textContent=picture?'Image generation pauses the chat model, then restarts it.':setting==='off'?'Local inference  ·  Check important answers.':'Public searches go online  ·  Check important answers.';
  draft.placeholder=picture?'Describe an image to create':'Message Local AI'
 }
 function addFile(a){if(files.length>=8)throw Error('Attach up to eight files at once.');if(!files.some(f=>f.id===a.id&&f.kind===a.kind))files.push(a);chips()}
@@ -321,14 +323,14 @@ draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDe
 $('composer').onsubmit=e=>{e.preventDefault();if(job&&job!=='starting')post('stop',{id:job});else if(!job)send()};
 async function send(retry=null,continuation=null){
  const reuse=retry||continuation;
- if(job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
+ if(profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
  if(!reuse&&picture&&!draft.value.trim()){notify('Describe the image first.');return}
  if(!reuse&&picture&&(files.length||sources)){notify('Image generation takes a text prompt only. Remove the attachments first.');return}
  const version=composerVersion,submitted=draft.value,submittedIds=new Set(files.map(x=>x.id)),submittedSources=sources;
  const draftKey=composerKey,desktopDraft=S.desktop&&!chat?pendingAccess.get(draftKey):undefined;
  job='starting';updateSend();
  try{
-  let resp=await post('send',{text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode,tools,web:S.preferences.web||'on',sources:reuse?null:sources,picture,retry,continue:continuation});
+  let resp=await post('send',{expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:draft.value.trim(),files,project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode,tools,web:S.preferences.web||'on',sources:reuse?null:sources,picture,retry,continue:continuation});
   if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
   job=resp.job;
   if(version===composerVersion){
@@ -451,8 +453,35 @@ function toolPanel(){
  dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small(S.desktop?'Review commands and Full access run code on this PC. Choose Isolated for offline Python. The Python panel follows the same access setting.':'On the phone, Python runs in an offline sandbox. Desktop commands are unavailable.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
 }
 $('tools').onclick=toolPanel;
+function paintProfile(){
+ const toggle=$('profileMode'),unrestricted=engine.profiles?.active==='unrestricted';
+ toggle.disabled=!!job||profileLoading||!engine.profiles;
+ toggle.setAttribute('aria-checked',String(unrestricted));
+ toggle.setAttribute('aria-busy',String(profileLoading));
+ $('profileLabel').textContent=profileLoading?'Loading…':unrestricted?'Unrestricted':'Normal';
+ toggle.title=profileLoading?'Loading the model…':(unrestricted?'Switch to Normal':'Switch to Unrestricted')+' · Configure models in Settings';
+}
+async function setProfile(options){
+ if(job||profileLoading)return;
+ profileLoading=true;refreshSequence++;updateSend();
+ $('modelName').textContent='Loading model…';
+ $('progress').hidden=false;
+ $('progressText').textContent='Loading the selected model. Your draft is saved.';
+ try{
+  engine=await post('profiles',options);
+  if(modal.open)close();
+  notify((engine.profiles.active==='normal'?'Normal':'Unrestricted')+' · '+engine.name);
+ }catch(e){notify(e.message||'Could not switch model.')}
+ finally{profileLoading=false;await refresh();updateSend()}
+}
+$('profileMode').onclick=()=>setProfile({active:engine.profiles?.active==='unrestricted'?'normal':'unrestricted'});
 async function refresh(){
- try{engine=await post('status')}catch{engine={ready:false,name:'Disconnected'}}
+ if(profileLoading)return engine;
+ const seq=++refreshSequence;
+ let fresh;
+ try{fresh=await post('status')}catch{fresh={ready:false,name:'Disconnected'}}
+ if(seq!==refreshSequence)return engine;
+ engine=fresh;paintProfile();
  $('modelName').textContent=engine.name;$('model').classList.toggle('online',!!engine.ready);
  $('model').title=engine.ready?'Local model ready':'Open model settings';
  $('mic').hidden=!engine.voice;
@@ -474,23 +503,40 @@ async function settings(tab='Model'){
    let [r,models]=await Promise.all([refresh(),post('models')]);
    let theme=select([['dark','Dark'],['light','Light']],S.preferences.theme||'dark');
    theme.onchange=async()=>{await setPrefs({theme:theme.value});document.documentElement.dataset.theme=theme.value};
-   let choose=select(models.map(x=>[x.id,x.name]),r.selected);
-   let apply=button('Load model',async()=>{apply.disabled=true;await post('switch',{id:choose.value});await refresh();close();notify('Loading the selected model…')},'primary');
+   const profiles=r.profiles||{normal:r.selected,unrestricted:r.selected,active:'normal'};
+   const choices=models.map(x=>[x.id,x.name]);
+   const choose=id=>select(choices,models.some(m=>m.id===id)?id:r.selected);
+   let normal=choose(profiles.normal),unrestricted=choose(profiles.unrestricted);
+   normal.id='normalModel';unrestricted.id='unrestrictedModel';
+   let active=select([['normal','Normal'],['unrestricted','Unrestricted']],profiles.active);
+   active.id='activeProfile';
+   let apply=button('Apply models',async()=>{
+    if(profileLoading||job)return;
+    const inputs=[power,normal,unrestricted,active,apply];
+    inputs.forEach(n=>n.disabled=true);apply.textContent='Applying…';
+    try{await setProfile({active:active.value,normal:normal.value,unrestricted:unrestricted.value})}
+    finally{inputs.forEach(n=>n.disabled=false);apply.textContent='Apply models'}
+   },'primary');apply.id='applyModels';
    let power=button(r.running?'Unload model':'Start model',async()=>{power.disabled=true;await post('power',{action:r.running?'stop':'start'});await refresh();await settings('Model')});
-   nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),field('Inference model',choose),small('Only one model loads at a time. Switching releases the previous model before starting the next one.'),box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. Qwen receives the newest messages and bounded excerpts from recent attachments.'))];
-   nodes.splice(4,0,field('Appearance',theme));
+   nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),
+     field('Active mode',active),field('Normal model',normal),field('Unrestricted model',unrestricted),
+     small('Switching changes the chat model on this PC and phone. One model runs at a time.'),
+     small('Unrestricted keeps the same permissions, web access and image generator. The selected model can still decline requests.'),
+     box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. The model receives recent messages and bounded excerpts.'))];
+   nodes.push(field('Appearance',theme));
    if(['qwen4','iq4'].includes(r.selected)){
      let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'high');
      effort.onchange=async()=>{await setPrefs({effort:effort.value})};
-     nodes.splice(4,0,field('Qwen4 reasoning',effort),small('High is the default and allows more time to reason. Low uses a smaller reasoning budget. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
+     nodes.splice(7,0,field('Qwen4 reasoning',effort),small('High is the default and allows more time to reason. Low uses a smaller reasoning budget. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
    }
    if(r.selected==='inkling')nodes.push(small('Medium reasoning. The external model drive needs to stay mounted.'));
    if(r.selected==='iq4')nodes.push(small('The external model drive needs to stay mounted.'));
-   if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
+   if(r.selected==='gemma')nodes.push(small('Gemma 4 runs locally in BF16 with GPU and system RAM. It can write image and video prompts. Rendering uses a separate model.'));
+   else if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));
  }
  if(tab==='Memory'){
-  let notes=input(S.preferences.memory,'Preferences, background, or other details you want Qwen to remember.',8);notes.maxLength=4000;
+  let notes=input(S.preferences.memory,'Preferences, background, or other details you want Local AI to remember.',8);notes.maxLength=4000;
   let preview=button('Review archived profile',async()=>{let r=await post('profile');if(!r.text){notify('No saved profile found.');return}if(notes.value&& !confirm('Replace the text in the editor? Your saved notes will stay unchanged until you press Save.'))return;notes.value=r.text});
   nodes=[p('These notes are included in every new local request. Project instructions apply only to chats in that project. You can edit or clear this text at any time.'),field('Saved notes',notes),box('line',button('Save notes',async()=>{await setPrefs({memory:notes.value});close();notify('Saved on this computer.')},'primary'),preview),small('The archived profile is a partial summary. Review it before saving. No notes are collected automatically.')];
  }
@@ -829,7 +875,7 @@ async function loadDesktopFonts(){
 async function boot(){
  let proof=location.hash.slice(1);history.replaceState(null,'','/');
  if(proof)await post('login',{proof});
- await state();const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
+ await state();window.ChatStats?.install(post,()=>chat);const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
  document.body.dataset.ready='true';
  if(S.active){let j=await post('job',{id:S.active});await openChat(j.chat,j.user);follow(j.id)}
  setInterval(refresh,8000);setInterval(desktopStatus,60000)

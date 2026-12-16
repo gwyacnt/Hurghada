@@ -12,9 +12,23 @@ cd qwen-desk-kit
 ./setup
 ```
 
-Open **Local AI** in GNOME. The first launch loads Qwen4 35B A3B with High reasoning by default. Change it in **Settings and tools > Model > Qwen4 reasoning**. Off, Low and High are available. The response footer shows native input and output tokens including tool loops, when reported by the engine. Choose another installed model from the model menu. Use `gtk-launch org.localai.Workspace` to open the app from a terminal.
+Open **Local AI** in GNOME. The first launch loads Qwen4 35B A3B with High reasoning by default. Change it in **Settings and tools > Model > Qwen4 reasoning**. Off, Low and High are available. The response footer shows native input and output tokens including tool loops, when reported by the engine. Use `gtk-launch org.localai.Workspace` to open the app from a terminal.
 
 The setup command checks Debian packages and GPU permissions, installs the signed Strata runtime, runs its launch planner and downloads the selected weights and CPU vision projector. It also builds Whisper, prepares local speech and OCR, installs a private Python tool environment and downloads SD Turbo for images. It tests the tools before registering the launcher. Allow time for large downloads. Run the same command to reuse verified files after an interruption.
+
+### Choose a model for each mode
+
+The switch below the message box selects **Normal** or **Unrestricted**. Set both choices under **Settings and tools → Model**, then select **Apply models**. An active reply must finish before switching. Your desktop and paired phone share one inference service. The mode controls the chat model only. Access to commands, web research, microphone input and SD Turbo image generation has separate controls. Individual models can still decline requests. There is no built-in video renderer.
+
+Select the **bar chart** beside the model name for the loaded model, context window, last measured draft, conversation token totals, GPU and system RAM, and speed when available. The context meter is per request. Total tokens can exceed one window because of repeated calls, tools and review passes. Older replies may lack counters. The model service and hardware figures include other activity.
+
+To add [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) to the default Qwen install, use this command on a supported PC after reviewing the [upstream terms](CREDITS.md).
+
+```sh
+./setup --with-gemma
+```
+
+This optional path downloads the original 23.92 GB BF16 checkpoint and verifies the checksum. It prepares the language model and projector locally with the pinned llama.cpp converter. It compares all 11,959,730,224 source values before removing the redundant download. Allow **55 GB extra free space** during setup and approximately 24 GB afterward. Close other models first. The default launcher uses Vulkan device 0 with a CPU/GPU split, one slot and a 16,384-token window. The 16 GB AMD GPU and 32 GB RAM configuration is the tested target. Select the add-on only after setup completes. Model files, credentials, private evaluation inputs and third-party binaries are excluded from this repository.
 
 **Optional profiles on another drive.** The model picker also recognizes preconfigured Qwen4 IQ4 and Inkling 2 Mini runtimes. The installer does not fetch these experimental profiles. If you have prepared one with Strata, keep its launcher at `bin/strata` and its matching private run plan under `config/iq4-run.json` or `config/inkling-run.json` within the runtime directory. The plan must use the model name in the corresponding client profile, localhost on port 18766, one slot and a 16,384-token context. Use only a trusted runtime you own with directory mode 0700. Link its directory at `engine/config/iq4-runtime` or `engine/config/inkling-runtime` inside the installation. Keep the drive mounted while selected. Switch back to a model on your system drive before unmounting. IQ4 uses the Qwen4 effort setting. Inkling uses medium effort. See [measurements and limitations](BENCHMARKS.md).
 

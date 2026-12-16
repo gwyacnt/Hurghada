@@ -284,7 +284,7 @@ def handler(parent,conf,testing=False,auth_folder=None):
                 IDLE.touch()
                 return self.send({'auto_shutdown':IDLE.armed})
             if path in ('/api/login','/api/desktop','/api/pairing','/api/activate-tailnet','/api/schedule','/api/rotate-phone','/api/revoke-phone'):return self.denied()
-            if path not in ('/api/status','/api/job','/api/state','/api/models'):IDLE.touch()
+            if path not in ('/api/status','/api/job','/api/state','/api/models','/api/stats'):IDLE.touch()
             return super().do_POST()
     return Phone
 

@@ -1,4 +1,4 @@
-"""Fit a chat request to the selected local Qwen4 profile without generating a reply."""
+"""Fit a chat request to the selected local model without generating a reply."""
 import json
 import math
 import re
@@ -103,7 +103,7 @@ def _fit(body, job):
     # Other profiles and stub engines need no token-count endpoint.
     model = body.get('model', '')
     requested = body.get('max_tokens')
-    if (job.get('cancel') or not model.startswith('qwen4-35b-a3b') or
+    if (job.get('cancel') or not model.startswith(('qwen4-35b-a3b', 'gemma-4-')) or
             type(requested) is not int or requested <= 0 or not body.get('messages')):
         return
     config = features.config()
@@ -111,7 +111,10 @@ def _fit(body, job):
     if config.get('model') != model or type(context) is not int or context < 1024:
         return
     payload, images = _counter_request(body)
-    margin = _MARGIN + _IMAGE * images
+    # The counter sees only the text. Leave extra room for Gemma's variable
+    # resolution image tokens. Always preserve the actual image in the request.
+    image_budget = 1280 if model.startswith('gemma-4-') else _IMAGE
+    margin = _MARGIN + image_budget * images
     wire = payload['messages']
     # UTF-8 bytes overestimate ordinary BPE text. JSON framing and additional
     # per-message slack let short requests avoid any second trip to the engine.

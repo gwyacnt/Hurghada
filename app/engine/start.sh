@@ -7,6 +7,7 @@ if [[ ! -s ../data/engine.key ]]; then
     exit 1
 fi
 case "$(readlink config.json || true)" in
+    gemma.json) exec ./gemma-start.sh ;;
     llama.json) exec ./llama-start.sh ;;
     iq4.json) exec ./strata-start.sh iq4 ;;
     inkling.json) exec ./strata-start.sh inkling ;;

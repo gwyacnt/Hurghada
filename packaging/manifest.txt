@@ -22,6 +22,8 @@ desktop.py
 dictation.py
 engine/bench.py
 engine/bin/strata
+engine/gemma-start.sh
+engine/gemma.json
 engine/inkling.json
 engine/iq4.json
 engine/llama-start.sh
@@ -50,6 +52,7 @@ localtools.py
 logo.svg
 microphone.py
 mobile.py
+model_profiles.py
 online_research.py
 org.localai.Workspace.desktop
 page_evidence.py
@@ -60,6 +63,9 @@ scope_review.py
 search_providers.json
 server.py
 smoke.py
+stats.css
+stats.js
+stats.py
 sync_history.py
 test_answers.py
 test_chat_titles.py
@@ -79,12 +85,14 @@ test_localtools.py
 test_microphone.py
 test_mobile.py
 test_model_profiles.py
+test_modes.py
 test_online_research.py
 test_page_evidence.py
 test_page_metadata.py
 test_research_reader.py
 test_research_routes.py
 test_scope_review.py
+test_stats.py
 test_transcription.py
 test_web_pages.py
 test_web_search.py

@@ -58,7 +58,7 @@ def fetch(path,sha,url):
     tmp=path.with_name(path.name+".part")
     for attempt in range(2):
         try:
-            run("curl","-fL","--proto","=https","--proto-redir","=https","--connect-timeout","20","--retry","4",
+            run("curl","-q","-fL","--proto","=https","--proto-redir","=https","--connect-timeout","20","--retry","4",
                 "--speed-time","100","--speed-limit","1024","-C","-","-o",tmp,url)
         except subprocess.CalledProcessError as e:
             if e.returncode not in (33, 36) or attempt:raise
@@ -161,6 +161,15 @@ def images(root):
     fetch(dst/"sd_turbo.safetensors",*SD_MODEL)
 
 
+def setup_gemma(root):
+    # ./setup uses isolated Python, so resolve the helper from this package only.
+    sys.path.insert(0,str(PKG))
+    try:
+        import gemma
+    finally:
+        sys.path.pop(0)
+    gemma.install(root,run,fetch)
+
 def setup_phone(root):
     # Only the explicit --phone path downloads the public APK or offers a VPN package.
     apk=root/"android/LocalAI.apk"
@@ -207,6 +216,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix",type=Path,default=Path.home()/".local/share/qwen-desk-kit")
     parser.add_argument("--model",choices=["gyro","qwen4","both","llama"],default="qwen4")
+    parser.add_argument("--with-gemma",action="store_true",help="also install TrevorJS Gemma 4 12B BF16 and its projector for Vulkan (55 GB extra during setup)")
     parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and its runtime")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
     parser.add_argument("--phone",action="store_true",help="open Tailscale pairing and optional wake setup in this terminal")
@@ -224,6 +234,9 @@ def main():
     check_integration(root,a.stage_only or a.plan)
     stage(root)
     recommended={"qwen4":70,"gyro":110,"both":165,"llama":10}[a.model]
+    if a.with_gemma:
+        recommended+=55
+        print("Gemma add-on: TrevorJS 12B original BF16, Google processor metadata, CPU conversion and llama.cpp Vulkan. The default model stays unchanged.")
     free=shutil.disk_usage(root).free/1e9
     print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.")
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
@@ -234,6 +247,7 @@ def main():
         for model in models:
             run(root/"engine/staging/prepare.sh",model,env=dict(os.environ,STRATA_PLAN_ONLY="1" if a.plan else "0"))
     if a.plan:return
+    if a.with_gemma and not a.stage_only:setup_gemma(root)
     tools(root)
     if not a.skip_voice:voice(root)
     if not a.skip_images:images(root)

@@ -6,14 +6,15 @@ cd -- "$(dirname -- "$0")"
 service=local-ai-engine.service
 available() {
     case "$1" in
-      llama) [[ -s llama.json && -x llama-start.sh ]] && ../fallback.sh --check ;;
+      llama) [[ -s llama.json && -x llama-start.sh && -x ../fallback.sh ]] && ../fallback.sh --check ;;
+      gemma) [[ -s gemma.json && -x gemma-start.sh ]] && ./gemma-start.sh --check ;;
       gyro|qwen4) [[ -s "$1.json" && -x strata-start.sh && -s "config/$1-run.json" ]] ;;
       iq4|inkling) [[ -s "$1.json" && -x strata-start.sh && -x "config/$1-runtime/bin/strata" && -s "config/$1-runtime/config/$1-run.json" ]] ;;
       *) return 1 ;;
     esac
 }
 if [[ ${1:-} = --list ]]; then
-    for id in llama gyro qwen4 iq4 inkling; do
+    for id in llama gyro qwen4 iq4 inkling gemma; do
         if available "$id"; then printf '%s\n' "$id"; fi
     done
     exit 0

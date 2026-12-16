@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import chat, features as f, importer, localtools, control, mobile as phone, threading
 from markdown_it import MarkdownIt
-import flowchart, evidence, answering, dictation
+import flowchart, evidence, answering, dictation, model_profiles, stats
 
 PORT=18765
 HOST='127.0.0.1:'+str(PORT)
@@ -69,7 +69,7 @@ def status():
 
 def options():
     names=f.command([str(f.ROOT/'engine/select.sh'),'--list'],timeout=8).stdout.decode().splitlines()
-    return [{'id':k,'name':json.loads((f.ROOT/'engine'/f'{k}.json').read_bytes())['name']} for k in names if k in ['llama','gyro','qwen4','iq4','inkling']]
+    return [{'id':k,'name':json.loads((f.ROOT/'engine'/f'{k}.json').read_bytes())['name']} for k in names if k in ['llama','gyro','qwen4','iq4','inkling','gemma']]
 
 def choice(c,d):
     with c:
@@ -91,7 +91,8 @@ def api(c,key,d):
         return {'desktop':bool(d.get('_desktop')),'stats':importer.stats(c),'projects':[dict(r) for r in c.execute('SELECT p.*,(SELECT count(*) FROM chats h WHERE h.project_id=p.id) AS chats,(SELECT count(*) FROM files f WHERE f.project_id=p.id) AS files FROM projects p ORDER BY name')],
                 'preferences':chat.preferences(c),'modes':{k:v[0] for k,v in f.MODES.items()},'caps':localtools.capabilities(),
                 'active':next((j['id'] for j in chat.jobs.values() if not j['done']),None)}
-    if key=='status':return status()
+    if key=='stats':return stats.snapshot()
+    if key=='status':return dict(status(),profiles=model_profiles.read(c))
     if key in ['phone','rotate-phone','revoke-phone','activate-tailnet','pairing']:
         if not d.get('_desktop'):raise ValueError('This action is only available on the PC.')
         if key=='rotate-phone':
@@ -120,14 +121,13 @@ def api(c,key,d):
             return dict(control.configure(c,cid,d,create=create),id=cid)
         return control.configure(c,cid,d)
     if key=='models':return options()
-    if key=='switch':
+    if key in ('switch','profiles'):
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
         try:
-            if d.get('id') not in [x['id'] for x in options()]:raise ValueError('Choose an installed model.')
-            f.command([str(f.ROOT/'engine/select.sh'),d['id']],timeout=75)
-            if not f.service('start'):raise ValueError('Model launch failed. Check Settings.')
-            return status()
+            if key=='switch' and 'id' not in d:raise ValueError('Choose a model.')
+            prefs=model_profiles.apply(c,d,options())
         finally:chat.lock.release()
+        return dict(status(),profiles=prefs)
     if key=='power':
         if d.get('action') not in ['start','stop','restart']:raise ValueError('Unknown action.')
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
@@ -265,9 +265,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(nonce)==64 and all(t in '0123456789abcdef' for t in nonce):
                 result['signature']=hmac.new(SIGNING_KEY,b'workspace-ready:'+nonce.encode(),'sha256').hexdigest()
             return self.send(result)
-        if url.path in ['/','/ui.js','/ui.css','/logo.svg']:
+        if url.path in ['/','/ui.js','/ui.css','/stats.js','/stats.css','/logo.svg']:
             p=f.ROOT/('index.html' if url.path=='/' else url.path[1:])
-            return self.send(p,mimetypes.guess_type(p)[0]+'; charset=utf-8')
+            data=p
+            # The shipped phone proxy allows just the two original asset paths.
+            # Serve a combined bundle there without changing its trust boundary.
+            if self.mobile:
+                if p.name=='index.html':
+                    data=p.read_bytes().replace(b'<link rel="stylesheet" href="/stats.css">',b'').replace(b'<script defer src="/stats.js"></script>',b'')
+                elif p.name=='ui.js':
+                    data=b"'use strict';\n"+(f.ROOT/'stats.js').read_bytes()+b'\n'+p.read_bytes()
+                elif p.name=='ui.css':
+                    data=p.read_bytes()+b'\n'+(f.ROOT/'stats.css').read_bytes()
+            return self.send(data,mimetypes.guess_type(p)[0]+'; charset=utf-8')
         if not self.authenticated():return self.denied()
         if self.path.startswith('/fonts/'):
             data=None if self.mobile else _desktop_font(self.path[len('/fonts/'):])

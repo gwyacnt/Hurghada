@@ -1,0 +1,12 @@
+{
+  "name": "Gemma 4 12B · TrevorJS BF16 · Vulkan",
+  "model": "gemma-4-12b-it-uncensored-bf16",
+  "context": 16384,
+  "vision": true,
+  "tools": true,
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  }
+}

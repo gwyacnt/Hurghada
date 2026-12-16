@@ -32,3 +32,4 @@ app/engine/state/
 app/engine/logs/
 pairing.json
 relay.json
+app/engine/llama-vulkan/

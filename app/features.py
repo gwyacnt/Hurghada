@@ -200,7 +200,7 @@ def generate(prompt,notify,job):
         raise ValueError('The local image model is not ready.')
     unit='local-ai-engine'
     active=service('is-active',unit)
-    if active and not service('stop',unit): raise RuntimeError('Could not pause Qwen.')
+    if active and not service('stop',unit): raise RuntimeError('Could not pause the language model.')
     p=GENERATED/('Illustration-'+secrets.token_hex(4)+'.png')
     try:
         with (DATA/'inference.gate').open('a') as gate,tempfile.TemporaryDirectory(dir=DATA) as td:
@@ -227,7 +227,7 @@ def generate(prompt,notify,job):
         raise
     finally:
         if active:
-            notify('Restarting Qwen…')
+            notify('Restarting the language model…')
             service('start',unit)
 
 def spec(name,description,props,required):
@@ -279,6 +279,8 @@ def online():
 
 def stream(body,job):
     started=time.monotonic()
+    # This call alone. A later unmeasured tool turn must not inherit its predecessor.
+    job.pop('_lastUsage',None)
     answer=''
     chunks={}
     finished=False
@@ -321,13 +323,16 @@ def stream(body,job):
         if not end_marker or chunks or not answer:raise ValueError('The model connection closed before finishing. Your message is saved. Retry to get a complete answer.')
         job['truncated']=True
     if job.get('truncated') and chunks:raise ValueError('The model ran out of space while preparing a tool call. Try a smaller request.')
-    if all(type(usage.get(key)) is int for key in ('prompt_tokens','completion_tokens')):
+    if all(type(usage.get(key)) is int and 0<=usage[key]<2**53 for key in ('prompt_tokens','completion_tokens')):
+        job['_lastUsage']={'input':usage['prompt_tokens'],'output':usage['completion_tokens']}
         totals=job.setdefault('usage',{'input':0,'output':0,'requests':0})
         totals['input']+=usage['prompt_tokens']
         totals['output']+=usage['completion_tokens']
         totals['requests']+=1
-        thinking=(usage.get('completion_tokens_details') or {}).get('reasoning_tokens')
-        if type(thinking) is int:totals['reasoning']=totals.get('reasoning',0)+thinking
+        details=usage.get('completion_tokens_details')
+        thinking=details.get('reasoning_tokens') if isinstance(details,dict) else None
+        if type(thinking) is int and 0<=thinking<=usage['completion_tokens']:
+            totals['reasoning']=totals.get('reasoning',0)+thinking
     calls=list(chunks.values())
     for call in calls:
         if not call['id']:call['id']='call_'+secrets.token_hex(6)

@@ -1,5 +1,5 @@
 [Unit]
-Description=Local AI – Qwen inference
+Description=Local AI – model inference
 PartOf=graphical-session.target
 
 [Service]

@@ -109,3 +109,15 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}#content .ch
 .voice-meter{height:7px;margin:14px 0;border-radius:8px;background:var(--border);overflow:hidden}
 .voice-fill{width:0;height:100%;border-radius:inherit;background:#10a37f;transition:width 80ms linear}
 @media(max-width:385px){.controls{gap:1px}.controls #tools i{display:none}#micSettings{min-width:22px}.controls #tools{padding-inline:4px}}
+
+/* Model mode belongs to the composer and stays separate from desktop permission. */
+#composerOptions #profileMode {font-variant-numeric:tabular-nums}
+.modeTrack {display:inline-flex;align-items:center;width:25px;height:15px;flex:none;border-radius:20px;padding:2px;background:#8888;transition:background .16s}
+.modeTrack::after {content:"";width:11px;height:11px;background:#fafafa;border-radius:50%;box-shadow:0 1px 2px #0003;transition:transform .16s}
+#profileMode[aria-checked=true] .modeTrack {background:#199f80}
+#profileMode[aria-checked=true] .modeTrack::after {transform:translateX(10px)}
+#composerOptions #profileMode[aria-checked=true] {color:var(--ink)}
+#profileMode:focus-visible {outline:2px solid #6faed9;outline-offset:2px}
+#normalModel,#unrestrictedModel,#activeProfile {min-width:0;max-width:100%;text-overflow:ellipsis}
+@media(max-width:520px){#composerOptions #profileMode{padding-inline:6px;gap:4px}#composerOptions{row-gap:0}#profileMode .modeTrack{width:22px;height:14px}#profileMode .modeTrack::after{width:10px;height:10px}#profileMode[aria-checked=true] .modeTrack::after{transform:translateX(8px)}}
+@media(prefers-reduced-motion:reduce){.modeTrack,.modeTrack::after{transition:none}}

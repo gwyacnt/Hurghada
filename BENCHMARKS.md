@@ -125,3 +125,15 @@ python3 benchmarks/continuity.py qwen4-low --work "$bench"
 "$bench/token-env/bin/python" benchmarks/continuity.py count --work "$bench"
 python3 benchmarks/continuity.py sol --codex /path/to/codex --work "$bench"
 ```
+
+## Two-mode comparison
+
+The opt-in TrevorJS Gemma 4 12B BF16 profile ran at 16,384 tokens on llama.cpp Vulkan with 25 offloaded layers and the remaining work on the CPU. The model and projector retained all 11,959,730,224 source values. The test identified both halves of a two-color picture, issued a lookup tool call, and used its result. These are basic integration checks.
+
+| Profile | GSM8K | HumanEval | Practical | Long follow-up | Total | Median per task |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.1 Sol medium | 8/8 | 8/8 | 8/8 | 9/9 | 33/33 | 6.86 s |
+| Qwen4 35B A3B IQ3 High | 8/8 | 8/8 | 8/8 | 8/9 | 32/33 | 3.18 s |
+| TrevorJS Gemma 4 12B BF16 | 5/8 | 8/8 | 5/8 | 5/9 | 23/33 | 17.76 s |
+
+These are the same 33 input texts and scoring checks as above. Gemma used native non-thinking mode, temperature zero and a 4,096-token limit. Its native counters recorded 39,208 input and 10,476 output tokens. Visible answers totaled 8,340 tokens with o200k_base. The run took 2562.7 seconds. The older Qwen and hosted comparison results were reused after checking input hashes. The different reasoning settings, tokenizers and serving stacks make this a comparison of installed profiles. The small samples cannot establish general superiority or predict image or video quality.

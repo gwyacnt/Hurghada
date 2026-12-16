@@ -52,6 +52,23 @@ class ContextTests(unittest.TestCase):
         self.engine.assert_not_called()
         self.assertEqual(self.job, {})
 
+    def test_gemma_counter_fits_long_turns_without_losing_media(self):
+        body = request(0)
+        self.config.return_value['model'] = body['model'] = 'gemma-4-test'
+        body['chat_template_kwargs'] = {'enable_thinking': False}
+        body.pop('reasoning_effort')
+        body.pop('reasoning_budget_tokens')
+        body['messages'][-1]['content'] = [
+            {'type':'text', 'text':'Describe the picture.'*150},
+            {'type':'image_url', 'image_url':{'url':'data:image/png;base64,test'}}]
+        original = deepcopy(body['messages'])
+        self.count.return_value = 1200
+        cf.fit(body, self.job)
+        self.assertEqual(body['messages'], original)
+        self.assertNotIn('base64', json.dumps(self.count.call_args.args[0]))
+        self.assertEqual(self.count.call_args.args[0]['thinking'], {'type':'disabled'})
+        self.assertEqual(body['max_tokens'], 4096 - cf._MARGIN - 1280 - 1200)
+
     def test_counted_and_already_fits(self):
         body = request()
         original = deepcopy(body)

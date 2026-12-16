@@ -101,6 +101,18 @@ class TestMobile(unittest.TestCase):
       self.assertEqual(session.post(host+'/api/'+endpoint,json={}).status_code,403)
      auth={'X-Local-AI':'desktop','Origin':host}
      self.assertTrue(session.post(host+'/api/status',json={},headers=auth).ok)
+     # Exercise the assets available to the original Android loopback proxy.
+     page=session.get(host+'/').text
+     self.assertNotIn('/stats.js',page)
+     self.assertNotIn('/stats.css',page)
+     self.assertIn('profileMode',page)
+     code=session.get(host+'/ui.js').text
+     self.assertIn('window.ChatStats = {install}',code)
+     self.assertLess(code.index('window.ChatStats = {install}'),code.index('ChatStats?.install'))
+     self.assertIn('#statsPanel',session.get(host+'/ui.css').text)
+     with patch.object(m.IDLE,'touch') as touch, patch.object(server.stats,'snapshot',return_value={'context':16384}):
+      self.assertEqual(session.post(host+'/api/stats',json={},headers=auth).json(),{'context':16384})
+      touch.assert_not_called()
      # A phone cannot opt into PC microphone access by changing the JSON request.
      with patch.object(server.chat,'DB',folder/'voice.db'), patch.object(server.dictation,'microphone',autospec=True) as microphone:
       server.chat.init()

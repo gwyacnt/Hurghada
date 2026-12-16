@@ -7,6 +7,8 @@
   <meta name="theme-color" content="#212121">
   <title>Local AI</title>
   <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/stats.css">
+  <script defer src="/stats.js"></script>
   <script defer src="/ui.js"></script>
 </head>
 <body>
@@ -91,6 +93,7 @@
         <div id="composerMeta">
           <div id="composerOptions" role="group" aria-label="Chat options">
             <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>
+            <button type="button" id="profileMode" role="switch" aria-label="Unrestricted model mode" aria-checked="false" title="Switch model mode"><span class="modeTrack" aria-hidden="true"></span><span id="profileLabel">Normal</span></button>
           </div>
           <div id="footnote"></div>
         </div>
