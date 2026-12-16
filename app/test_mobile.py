@@ -43,13 +43,8 @@ class TestMobile(unittest.TestCase):
   self.assertFalse(module.is_lan(bytes([1,25])+bytes(22)+bytes([6])))
   self.assertFalse(module.is_lan(b''))
  def test_privilege_gates(self):
-  with self.assertRaises(ValueError):control.run('ungranted','desktop_command',{'command':'true'})
-  with patch.object(control,'confirm',return_value=False):
-   with self.assertRaises(ValueError):control.grant('example','full')
-  with patch.object(control,'confirm',return_value=True):control.grant('example','ask')
-  with patch.object(control,'confirm',return_value=False),patch.object(control,'run_admin') as run:
-   self.assertIn('declined',control.run('example','desktop_command',{'command':'id','admin':True})[0]);run.assert_not_called()
-  control.grant('example','off')
+  with self.assertRaises(ValueError):server.api(None,'desktop',{'mode':'full','_desktop':False})
+  with self.assertRaises(ValueError):server.api(None,'desktop',{'defaultMode':'full','_desktop':False})
  def test_terminal_cancel(self):
   with tempfile.TemporaryDirectory() as td,patch('builtins.input',return_value=''),patch('builtins.print'),patch.object(control.subprocess,'run') as run:
    script=Path(td)/'request.sh';script.write_text('id -u')

@@ -31,6 +31,7 @@ fallback.sh
 features.py
 flowchart.py
 headless_power.py
+host_specs.py
 importer.py
 index.html
 integration.py
@@ -48,9 +49,11 @@ server.py
 smoke.py
 sync_history.py
 test_answers.py
+test_control.py
 test_evidence.py
 test_flowchart.py
 test_history_upgrade.py
+test_host_specs.py
 test_importer.py
 test_integration.py
 test_localtools.py

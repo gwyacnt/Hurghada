@@ -104,7 +104,7 @@ class ResearchTests(unittest.TestCase):
             self.assertEqual(web.plan(text,'auto','general',{}),'',text)
         self.model.assert_not_called()
         self.send(web='off')
-        with patch.object(control,'state',return_value={'mode':'ask'}):self.send(web='on')
+        with patch.object(control,'state',return_value={'mode':'ask'}):self.send('Inspect this machine',web='on')
         with self.c:
             mid=importer.append(self.c,'a','user',ASK)
             self.c.execute("insert into attachments values('b','a',?,'example',NULL,'text/plain',0,'local')",(mid,))
@@ -130,7 +130,7 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(self.model.call_count,4)
         self.lookup.assert_not_called()
         with patch.object(control,'state',return_value={'mode':'ask'}):
-            self.send(web='on')
+            self.send('Inspect this machine',web='on')
             names={spec['function']['name'] for spec in self.model.call_args.args[0]['tools']}
             self.assertIn('desktop_command',names)
 

@@ -52,11 +52,23 @@ Qwen4 Low and High can now request up to 8,192 output tokens, including reasonin
 
 Chat and inference listen on authenticated IPv4 loopback ports 18765 and 18766. The optional [phone gateway](PHONE.md) uses pinned HTTPS on the PC's Tailscale address at port 18767. Never publish your data directory, phone pairing file, relay profile, logs, API keys or signing materials. Local file permissions protect data from other ordinary accounts. Use disk encryption and private backups for protection at rest.
 
-The standard analysis worker uses Bubblewrap and seccomp with no network. The desktop can extract text, recognize English, Dutch and Arabic scans, run Python, and create PDF, DOCX, XLSX and PPTX files. SD Turbo pauses the language model and restores it afterward. Automatic research uses the current question and can reuse the previous public search phrase for follow-ups. It does not send files, chat transcripts or saved memory to search providers. Query text can include words or names you typed. DuckDuckGo, Wikimedia, Stack Exchange and Mwmbl may receive search terms. Those services and visited sites see the PC’s public network address. No paid search key is required. Search can be unavailable or rate-limited. Turn **Web off** to keep automatic requests local.
+Isolated Python and file preview workers use Bubblewrap and seccomp with no network. The desktop can extract text, recognize English, Dutch and Arabic scans, run Python, and create PDF, DOCX, XLSX and PPTX files. SD Turbo pauses the language model and restores it afterward. Automatic research uses the current question and can reuse the previous public search phrase for follow-ups. It does not send files, chat transcripts or saved memory to search providers. Query text can include words or names you typed. DuckDuckGo, Wikimedia, Stack Exchange and Mwmbl may receive search terms. Those services and visited sites see the PC’s public network address. No paid search key is required. Search can be unavailable or rate-limited. Turn **Web off** to keep automatic requests local.
 
-Automatic research pauses for a new attachment, an active desktop-control grant, image requests and scheduled runs. The assistant has no local tools while answering from web evidence. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
+Automatic research skips recognized host queries, new attachments, image requests and scheduled runs. The assistant has no local tools while answering from web evidence. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
 
-**Settings and tools > Desktop** starts with access off. Choose approval for each command or full Linux user access for one trusted chat for 30 minutes. Full user access can read, modify or delete your files and use network credentials. Keep that mode off for untrusted material or shared conversations. The desktop reviews administrator commands in a separate local terminal and uses sudo there. Never type passwords into chat. The app installs no passwordless sudo policy. Paired phones cannot grant shell privileges or request administrator actions.
+### Desktop access
+
+Click the access label in the header or open **Settings and tools → Desktop**. Pick **This chat** for a single conversation or **Desktop default** for new and existing chats without their own setting. Select a level and apply it. **Use desktop default** removes a chat’s override. Access persists until you change it, including across app restarts. Fresh installations start in **Isolated** mode.
+
+| Level | What runs on your desktop |
+| --- | --- |
+| **Isolated** | Python runs in a disposable offline worker with only selected inputs. The worker’s temporary filesystem does not represent the installed disks. |
+| **Review commands** | The assistant can read live hardware measurements. Review shell commands and Python scripts before running them as your signed-in Linux user. |
+| **Full access** | Confirm your choice once locally. Shell commands and Python run with your Linux user’s permissions, filesystem and network access. The app does not ask again for each command or impose a 30-minute expiry. |
+
+Enable local tools in **Tools** for chat requests. In either direct mode, ask about your PC’s hardware and expand **System readings** under the answer. The overview reads Linux CPU, memory, graphics, board, storage and filesystem information. Some hardware details depend on the drivers and firmware data available. The **Open Python** panel follows the same access level.
+
+**Full access** can change or delete files, use credentials, launch applications and send requests online. Use it with trusted instructions and content. Restrict its scope by choosing **This chat**. Turn it off by selecting **Isolated** or choose **Review commands**. Changing the default leaves explicit overrides intact. Linux permissions still apply. The administrator tool uses GNOME Terminal for sudo authentication. Never type passwords into chat. The desktop does not install passwordless sudo rules. Screen capture uses the operating system picker. Web research runs separately from desktop tools. Phones and scheduled workflows cannot issue host commands.
 
 ## Performance
 

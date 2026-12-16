@@ -40,13 +40,35 @@ $('expand').onclick=()=>{document.body.classList.remove('collapsed');if(narrow()
 $('shade').onclick=hideNav;
 $('collapse').onclick=()=>{hideNav();if(!narrow())document.body.classList.add('collapsed')};
 $('fold').onclick=()=>{$('projects').hidden=!$('projects').hidden;$('fold').setAttribute('aria-expanded',!$('projects').hidden)};
+const accessLabels={off:'Isolated',ask:'Review commands',full:'Full access'};
+let accessVersion=0;
+function updateDesktopFlag(){
+ const flag=$('desktopFlag');
+ if(!flag)return;
+ flag.classList.toggle('paused',!tools);
+ flag.title=[flag.textContent,flag.dataset.scope,tools?'':'Tools off','Change desktop access'].filter(Boolean).join(' · ');
+ flag.setAttribute('aria-label',flag.title)
+}
 async function desktopStatus(){
- let target=$('desktopFlag');
- if(target)target.remove();
- if(!S.desktop||!chat)return;
- const id=chat.id;const r=await post('desktop',{id});
- if(id!==chat?.id||r.mode==='off')return;
- let b=button(r.mode==='full'?'Full user access':'Review commands',()=>settings('Desktop'),'warning','code');b.id='desktopFlag';b.title='Desktop access · '+Math.ceil(r.seconds/60)+' min left';$('title').after(b)
+ const version=++accessVersion,id=chat?.id;
+ if(!S.desktop||isMissing){$('desktopFlag')?.remove();return}
+ let flag=$('desktopFlag');
+ if(!flag){
+  flag=button('Desktop access',()=>settings('Desktop'),'','code');
+  flag.id='desktopFlag';flag.setAttribute('aria-haspopup','dialog');$('title').after(flag)
+ }
+ try{
+  const access=await post('desktop',{id});
+  if(version!==accessVersion||id!==chat?.id||!flag.isConnected)return;
+  flag.dataset.mode=access.mode;
+  flag.dataset.scope=access.override?'This chat':'Desktop default';
+  flag.replaceChildren(icon('code'),document.createTextNode(accessLabels[access.mode]||'Desktop access'));
+  updateDesktopFlag()
+ }catch{
+  if(version!==accessVersion||!flag.isConnected)return;
+  flag.replaceChildren(icon('code'),document.createTextNode('Check access'));
+  flag.removeAttribute('data-mode');flag.removeAttribute('data-scope');updateDesktopFlag()
+ }
 }
 function activeProject(){return S.projects?.find(p=>p.id===project)}
 function row(label,fn,selected=false,k='',count=''){let n=button('',fn,'item'+(selected?' selected':''),k);n.append(el('span','',label));if(count!=='')n.append(small(count));n.title=label;return n}
@@ -108,7 +130,7 @@ function idleLayout(empty,missingTitle=false){
    if(o)$('scope').append(button(fmt(o.files)+' files',()=>library(true),'','files'),button('Project settings',()=>editProject(o),'','settings'),button('Leave project',()=>scope(''),'','x'));
    $('resume').append(button('Search files',()=>library(!!o),'','files'),button('Research the web',webPanel,'','globe'),button('Analyze data',()=>chooseMode('analysis'),'','code'),button('Create image',imageMode,'','image'))
  }
- updateSend();hideNav()
+ updateSend();desktopStatus();hideNav()
 }
 async function fresh(clear=true){detailCounter++;chat=null;if(clear){$('query').value='';await sidebar()}switchDraft('new:'+project);idleLayout(true);markSelected();draft.focus()}
 function missing(a){detailCounter++;chat=null;switchDraft('catalog:'+a.id);idleLayout(true,true);$('title').append(el('span','ellipsis',a.title));$('placeholder').querySelector('h2').textContent=a.title;$('placeholder').querySelector('p').textContent='Only the title was recovered. Import your ChatGPT export to restore the messages before continuing.';markSelected()}
@@ -173,6 +195,11 @@ function addTurn(m){
  if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
  n.append(body);
+ if(S.desktop&&m.role==='assistant'&&typeof m.trace?.systemInfo==='string'&&m.trace.systemInfo.trim()){
+  const readings=el('details','ref-details system-readings');
+  readings.append(el('summary','','System readings'),el('pre','code',m.trace.systemInfo));
+  n.append(readings)
+ }
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
  if(m.attachments?.length)showFiles(n,m.attachments);
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
@@ -187,7 +214,7 @@ function addTurn(m){
    unreviewed:'The source check was incomplete. Verify the claims before relying on them.',
    unavailable:'Live search returned no usable evidence. This answer is unverified.',
    skipped:'No safe public query was identified. The request stayed local.',
-   local:'Web search paused for this attachment or desktop session.'
+   local:'Web search paused for this local request.'
   };
   if(messages[web.status])n.append(el('div','statusline web-state',messages[web.status]+(web.status==='unavailable'&&web.query?' Search · '+(web.queries||[web.query]).join(' · '):'')))
  }
@@ -224,14 +251,15 @@ async function openChat(id,leaf=null,keep=false){
  for(let m of chat.messages)frag.append(addTurn(m));
  if(chat.messages.at(-1)?.role==='user'&&!job)frag.append(box('statusline','This message has no saved answer on this branch. ',button('Get an answer',()=>send(chat.leaf),'click')));
  if(chat.coverage&&['recent','partial'].includes(chat.coverage.status)){let note=box('statusline','Recent history only · earlier turns or attachments may be missing. ',button('Import full export',()=>historyPanel(),'click'));frag.prepend(note)}
- $('messages').append(frag);desktopStatus();scrollEnd();requestAnimationFrame(scrollEnd);if(!modal.open)draft.focus()
+ $('messages').append(frag);scrollEnd();requestAnimationFrame(scrollEnd);if(!modal.open)draft.focus()
 }
 function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
 function updateSend(){
  let busy=!!job;
  $('send').disabled=!busy&&(!draft.value.trim()&&!files.length||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');$('send').title=busy?'Stop response':'Send message';$('send').setAttribute('aria-label',$('send').title);
- $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':mode!=='general'?S.modes?.[mode]||mode:tools?'':'Tools off';
+ $('hint').textContent=busy?'Generating…':picture?'SD-Turbo':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
+ updateDesktopFlag();
  const setting=S.preferences?.web||'off';
  $('webLabel').textContent=({auto:'Web auto',on:'Web on',off:'Web off'})[setting];
  $('webMode').classList.toggle('enabled',setting!=='off');
@@ -339,7 +367,7 @@ $('webMode').onclick=()=>{
  for(const [k,label] of [['off','Off'],['auto','Auto'],['on','On']]){
   options.append(button(label,async()=>{await setPrefs({web:k});close();draft.focus()},S.preferences.web===k?'selected':''))
  }
- dialog('Web search',options,p(webInfo),small('Applies across chats. Files, memory and transcripts stay out of query planning. Automatic search pauses for attachments and desktop control. Local tools are disabled for researched replies.'),button('Enter a search manually',webPanel,'row','globe'))
+ dialog('Web search',options,p(webInfo),small('Applies across chats. Files, memory and transcripts stay out of query planning. Research runs separately from desktop commands. Automatic search pauses for attachments. Researched replies cannot use local tools.'),button('Enter a search manually',webPanel,'row','globe'))
 };
 function webPanel(){
  let q=input('','Enter a public search query'),out=box('stack');
@@ -378,15 +406,25 @@ $('exportFile').onchange=async e=>{
   dialog('Import complete',p(fmt(r.imported)+' conversations processed. '+fmt(r.catalog)+' titles are still missing their messages.'),p(r.warnings?.join(' ')||'Existing chat branches were preserved.'),button('Done',close,'primary'))
  }catch(e){dialog('Import failed',p(e.message),button('Try another file',()=>$('exportFile').click(),'primary'))}
 };
-function pythonPanel(){
- let code=input('print(sum(range(1, 101)))','Python source',8);code.className='code';code.spellcheck=false;let out=el('pre','code','Output appears here.');
- dialog('Python sandbox',p('This isolated session has no network or access to your home folder. For file analysis, attach a file in chat and ask Qwen to use Python.'),code,button('Run locally',async()=>{out.textContent='Running…';try{out.textContent=(await post('python',{code:code.value})).output||'(No output)'}catch(e){out.textContent=e.message}},'primary','code'),out)
+async function pythonPanel(){
+ const id=chat?.id,access=S.desktop?await post('desktop',{id}):{mode:'off'};
+ if(id!==chat?.id)return;
+ const direct=access.mode!=='off';
+ let code=input('print(sum(range(1, 101)))','Python source',8);code.className='code';code.spellcheck=false;
+ const out=el('pre','code','Output appears here.');
+ const description=direct?'This script runs on your PC with your files and network available. '+(access.mode==='full'?'Full access runs it immediately.':'You will review the command first.'):'Offline Python has no access to your home folder.';
+ const run=button(direct?'Run on this PC':'Run in sandbox',async()=>{
+  run.disabled=true;out.textContent='Running…';
+  try{out.textContent=(await post('python',{id,execution:access.mode,code:code.value})).output||'(No output)'}
+  catch(e){out.textContent=e.message}finally{run.disabled=false}
+ },'primary','code');
+ dialog(direct?'Python on this PC':'Python sandbox',p(description),code,run,out)
 }
 function toolPanel(){
  const modes=box('radio-row');
  for(let [k,label] of Object.entries(S.modes))modes.append(button(label,()=>{chooseMode(k);close()},mode===k?'selected':''));
  let enabled=input();enabled.type='checkbox';enabled.checked=tools;enabled.onchange=()=>{tools=enabled.checked;updateSend()};
- dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small('Qwen can use the clock, search the local file index, analyze data in an offline Python sandbox and create documents. Use the globe beside Tools to choose when to search online.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button('Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
+ dialog('Tools and skills',modes,box('line',enabled,'Allow local tools in this chat'),small(S.desktop?'Review commands and Full access run code on this PC. Choose Isolated for offline Python. The Python panel follows the same access setting.':'On the phone, Python runs in an offline sandbox. Desktop commands are unavailable.'),box('stack',button('Attach from this computer',()=>{close();$('uploads').click()},'row','plus'),button('Search local files',()=>library(!!project),'row','files'),button('Research the web',webPanel,'row','globe'),button('Create image locally',()=>{close();imageMode()},'row','image'),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'row','code'),button('Scheduled workflows',()=>settings('Workflows'),'row','sliders')))
 }
 $('tools').onclick=toolPanel;
 async function refresh(){
@@ -430,7 +468,7 @@ async function settings(tab='Model'){
  if(tab==='Tools'){
   let kind=select(Object.entries(S.modes),S.preferences.mode),voice=select([['en','English'],['nl','Dutch'],['ar','Arabic'],['de','German'],['fr','French'],['es','Spanish'],['it','Italian'],['pt','Portuguese']],S.preferences.voice);
   let on=input();on.type='checkbox';on.checked=S.preferences.tools;
-  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?'SD-Turbo, 512 × 512':'Generator not ready'))),button('Open Python sandbox',pythonPanel,'click','code')];
+  nodes=[field('Default skill',kind),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?'SD-Turbo, 512 × 512':'Generator not ready'))),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
  }
  if(tab==='Workflows'){
   let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];
@@ -445,19 +483,50 @@ async function settings(tab='Model'){
   }
  }
  if(tab==='Desktop'&&S.desktop){
-  const access=await post('desktop',{id:chat?.id});
-  const label={off:'Off',ask:'Ask for each command',full:'Full user access'};
-  let modes=select([['off','Off'],['ask','Ask before each command'],['full','Full user access for 30 minutes']],access.mode);
-  let apply=button('Apply to this chat',async()=>{
-   apply.disabled=true;
+  const id=chat?.id,access=await post('desktop',{id});
+  const scope=select([['chat','This chat'],['default','Desktop default']],'chat');
+  scope.id='desktopScope';
+  const note=small(''),levels=el('fieldset','access-options');
+  levels.append(el('legend','','Access level'));
+  for(const [key,description] of [
+   ['off','Run code in the offline Python sandbox. Desktop commands and system readings are unavailable.'],
+   ['ask','Review each shell command or Python script before it runs on this PC.'],
+   ['full','Run commands and Python as your Linux user without further app approval. Commands can change or delete files, use credentials and access the network.']
+  ]){
+   const radio=input();radio.type='radio';radio.name='desktopMode';radio.value=key;
+   const option=el('label','access-option');
+   option.append(radio,box('',el('strong','',accessLabels[key]),small(description)));levels.append(option)
+  }
+  const apply=button('Apply to this chat',()=>save(levels.querySelector('input:checked').value),'primary');
+  const reset=button('Use desktop default',()=>save('default'),'click');
+  apply.id='desktopApply';reset.id='desktopReset';
+  function showScope(){
+   const global=scope.value==='default';
+   for(const option of levels.querySelectorAll('input'))option.checked=option.value===(global?access.defaultMode:access.mode);
+   note.textContent=global?'Applies to new and existing chats without their own setting.'+(access.override?' This chat keeps its own setting.':''):
+    (id?(access.override?'This chat has its own setting.':'This chat follows the desktop default.'):'Applying a setting here starts a new chat.')+' Desktop default · '+accessLabels[access.defaultMode];
+   apply.textContent=global?'Save desktop default':'Apply to this chat';
+   reset.hidden=global||!id||!access.override
+  }
+  async function save(value){
+   if(id!==chat?.id){await settings('Desktop');return}
+   const global=scope.value==='default';
+   scope.disabled=levels.disabled=apply.disabled=reset.disabled=true;
    try{
-    let response=await post('desktop',{id:chat?.id,project,mode:modes.value});
-    if(response.id){await openChat(response.id);await sidebar()}
-    if(response.mode!=='off')tools=true;
-    await desktopStatus();close();notify(response.mode==='off'?'Desktop access revoked.':'Desktop access enabled for this chat.')
-   }finally{apply.disabled=false}
-  },'primary');
-  nodes=[el('h3','','Desktop and terminal access'),p(chat?'Permissions apply only to the current chat.':'Authorizing access starts a new desktop chat.'),field('Access level',modes),box('line',apply),box('group',el('strong','',label[access.mode]+(access.seconds?' · '+Math.ceil(access.seconds/60)+' min remaining':'')),p('Full user access lets the model run shell commands, open apps and change or delete files as your Linux user. Use it only with trusted content.'),p('Administrator commands require local review and sudo authentication in GNOME Terminal. Never enter your password in chat.'),p('Screen sharing uses the GNOME portal. Scheduled jobs and phone sessions cannot run desktop commands. Access expires when you close the desktop window or after 30 minutes.'))]
+    const response=await post('desktop',global?{id,defaultMode:value}:{id,project,mode:value});
+    if(!global&&!id&&response.id&&!chat&&apply.isConnected&&modal.open){
+     await openChat(response.id,null,true);await sidebar()
+    }
+    await desktopStatus();
+    if(ver===settingsVersion&&apply.isConnected&&modal.open){
+     close();notify(global?'Desktop default saved.':value==='default'?'This chat now follows the desktop default.':'Chat access saved.')
+    }
+   }finally{scope.disabled=levels.disabled=apply.disabled=reset.disabled=false}
+  }
+  scope.onchange=showScope;showScope();
+  nodes=[field('Apply access to',scope),note,levels,box('line access-actions',apply,reset)];
+  if(!tools)nodes.push(el('p','warning','Tools are off in this chat. Turn them on in Tools to use this access.'));
+  nodes.push(small('Access stays in effect until changed. Both direct modes can read system specs automatically. Linux permissions still apply, and sudo may ask you to authenticate. Screen sharing uses the system picker. Web research runs separately.'))
  }
  if(tab==='Phone'&&S.desktop){
   const phone=await post('phone');
@@ -472,7 +541,7 @@ async function settings(tab='Model'){
   nodes=[el('h3','','Android companion'),p(phone.disabled?'Phone access is disabled. Create a fresh pairing key to enable it.':phone.message),box('line',...(!phone.ready?[connect]:[]),...(phone.paired&&!phone.disabled?[exportKey,power]:[])),p('Copy the pairing file privately to your Android device, import it in the companion and remove the transfer copy. Anyone with this file and access to your tailnet can open your chats.'),p('Wake on your home Wi-Fi uses the PC’s network card. Away from home, configure an always-on relay on the same LAN. Automatic power-off requires verified wake evidence, no local user session, and 20 minutes without activity.'),small(phone.guard?'Guard files installed. Verified phone wakes can arm the timer on subsequent boots.':'Guarded shutdown is off. Setup requires local administrator authentication.'),box('line',rotate,...(phone.paired&&!phone.disabled?[revoke]:[])),small('Paired devices have access to chat history, memory and files. No public internet listener is created.')];
  }
  if(tab==='Privacy'){
-  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p('Search and analysis use local copies and read-only references. Python runs in an isolated environment with selected inputs. Keep the original archive and Open WebUI files in place.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
+  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p(S.desktop?'Review commands and Full access can run shell commands and Python on this PC. Full access skips app reviews. Host commands can use your files, credentials and network. Isolated mode runs Python offline.':'Phone sessions cannot issue desktop commands. Python runs in an offline sandbox with selected inputs.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
  }
  if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
 }

@@ -105,16 +105,15 @@ def api(c,key,d):
         if key=='pairing':phone.init()
         return phone.details()
     if key=='desktop':
-        if not d.get('_desktop'):raise ValueError('Desktop access can only be granted on the PC.')
+        if d.get('_desktop') is not True:raise ValueError('Desktop access can only be granted on the PC.')
         cid=d.get('id')
-        if not cid and d.get('mode') in ('ask','full'):
+        if cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
+        if not cid and 'mode' in d and 'defaultMode' not in d:
             cid=chat.uid()
-            permission=control.grant(cid,d['mode'])
-            with c:c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'Desktop session',d.get('project') or None,time.time(),time.time()))
-            return dict(permission,id=cid)
-        if not cid:return {'mode':'off','seconds':0}
-        chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
-        return control.grant(cid,d['mode']) if 'mode' in d else control.state(cid)
+            def create():
+                c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'Desktop session',d.get('project') or None,time.time(),time.time()))
+            return dict(control.configure(c,cid,d,create=create),id=cid)
+        return control.configure(c,cid,d)
     if key=='models':return options()
     if key=='switch':
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
@@ -138,6 +137,7 @@ def api(c,key,d):
         supplied={}
         for m in info['messages']:
             trace=m.get('trace') or {}
+            if not d.get('_desktop'):trace.pop('systemInfo',None)
             if trace.get('sources'):
                 trace['sources']=evidence.normalize_sources(trace['sources'])
                 supplied[m['id']]=trace['sources']
@@ -190,7 +190,11 @@ def api(c,key,d):
         j=chat.jobs.get(d['id'])
         if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')
         if key=='stop': j['cancel']=True
-        return dict(j)
+        result={name:value for name,value in j.items() if not name.startswith('_')}
+        if not d.get('_desktop'):
+            result.pop('systemInfo',None)
+            if result.get('trace'):result['trace']={k:v for k,v in result['trace'].items() if k!='systemInfo'}
+        return result
     if key=='document':
         r=chat.getrow(c,'SELECT * FROM messages WHERE id=?',(d['id'],))
         title=c.execute('SELECT title FROM chats WHERE id=?',(r['chat_id'],)).fetchone()[0]
@@ -198,6 +202,16 @@ def api(c,key,d):
         with c:aid=chat.add_file(c,r['chat_id'],r['id'],p)
         return {'id':aid,'name':p.name}
     if key=='python':
+        execution=d.get('execution','off')
+        if execution!='off':
+            if d.get('_desktop') is not True:raise ValueError('Direct Python is available only on the PC.')
+            cid=d.get('id')
+            if cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
+            ticket=(execution,control.revision())
+            if execution not in ('ask','full') or control.state(c,cid)['mode']!=execution:
+                raise ValueError('Desktop access changed. Reopen Python to check the current setting.')
+            output,_=control.run(c,cid,'desktop_python',{'code':d['code']},ticket=ticket)
+            return {'output':output}
         return {'output':localtools.run_python(str(d['code'])[:16000])[:32000]}
     raise ValueError('Unknown action.')
 
@@ -275,7 +289,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not 0<=size<=limit:raise ValueError('That request is too large.')
             if key=='close-window' and not self.mobile:
                 if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()
-                with control.PERMISSION_LOCK:control.GRANTS.clear()
+                control.invalidate()
                 return self.send({'ok':True})
             if key=='login':
                 if not login(json.loads(self.rfile.read(size))['proof']):return self.denied()

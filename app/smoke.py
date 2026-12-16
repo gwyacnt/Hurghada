@@ -81,6 +81,8 @@ def exercise(restart=True,picture=False):
   b=api('upload',data=b'archive seal: MAGENTA-619\nquantity: 337\n',name='seal.txt')
   a=gen(cid,'What is the exact archive seal in the attached file? Output the seal only.',files=[b])
   assert 'MAGENTA-619' in a['text'].upper()
+  # This fixture deliberately tests the isolated worker, independent of desktop defaults.
+  api('desktop',{'id':cid,'mode':'off'})
   a=gen(cid,'Call the python tool now to compute 337 multiplied by 143. Print the result, then reply with only that number.',mode='analysis',tools=True)
   assert 'python' in a['tools'] and '48191' in a['text'].replace(',','')
   assert api('import',data=z.getvalue(),name='fixture.zip')['imported']==1
