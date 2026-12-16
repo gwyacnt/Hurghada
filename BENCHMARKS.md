@@ -85,3 +85,27 @@ python3 -m venv "$bench/token-env"
 ```
 
 Keep trial answers outside your source checkout. The aggregate tables above are sufficient for comparison.
+
+## Separate long-history check
+
+| Case | Transcript | Local input | Sol input | Excerpts | Local | Sol | Local s | Sol s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| chat-trip | 453 | 637 | 16,261 | no | pass | pass | 2.56 | 4.27 |
+| chat-date | 3,848 | 4,452 | 19,656 | no | pass | pass | 4.11 | 4.48 |
+| work-credit | 514 | 707 | 16,322 | no | pass | pass | 4.21 | 4.25 |
+| work-table | 2,802 | 3,278 | 18,610 | no | pass | pass | 7.07 | 5.38 |
+| code-sort | 7,050 | 6,481 | 22,858 | yes | pass | pass | 10.92 | 4.70 |
+| code-table | 19,693 | 6,618 | 35,501 | yes | miss | pass | 11.03 | 4.67 |
+| code-range | 46,215 | 6,603 | 62,023 | yes | pass | pass | 10.52 | 6.52 |
+
+These seven additional tasks use original synthetic conversation branches. The desktop saves each branch in a temporary SQLite database, with Qwen4 Low at the normal desktop temperature of 0.35 and tools off. Its prompt builder selects recent messages and may retrieve matching text from older turns. The optional Sol medium comparison receives the full serialized transcript and a separate instruction to answer the last message without tools. The source transcripts match by SHA-256. The system instructions, wrappers, context selection and engine tokenization differ. Compare these as two workflows. The scores do not change the main 33-case result.
+
+Transcript is the o200k_base count of each complete serialized history including the last request. The input columns show native counts, including the hosted CLI overhead. Excerpts indicates that the desktop included selected older passages. The checks use exact JSON or synthetic Python unit tests. Qwen4 Low passed 6/7 at a median of 7.07 seconds, with 28,776 native input and 2,603 output tokens. Sol passed 7/7 at a median of 4.67 seconds, with 191,231 input and 379 output tokens. The prompts use recurring names and distinct revisions. Unrelated excerpts, missing messages and ambiguous references can make real projects harder.
+
+With Qwen4 ready and the benchmark environment above, use a fresh work directory or the same one as the main suite. The final command is optional and consumes hosted usage.
+
+```sh
+python3 benchmarks/continuity.py qwen4-low --work "$bench"
+"$bench/token-env/bin/python" benchmarks/continuity.py count --work "$bench"
+python3 benchmarks/continuity.py sol --codex /path/to/codex --work "$bench"
+```

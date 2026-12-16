@@ -11,6 +11,7 @@ android/src/org/localai/companion/Transport.java
 android/tests/TransportTest.java
 benchmarks/assisted.py
 benchmarks/compare.py
+benchmarks/continuity.py
 benchmarks/tokens.py
 chat.py
 control.py
