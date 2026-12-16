@@ -20,7 +20,7 @@ _UNSAFE = re.compile(
     r'(?i)(?:^|[/?&;])(?:auth|session|reset|login|log[-_]?out|signin|signout|unsubscribe|'
     r'checkout|account|callback|redirect|redirect_uri|target|dest|return|url|next|email|password|'
     r'consent|invite|activate)(?:[=?/&;]|$)|(?:^|/)[\da-f]{36,}(?:[/?]|$)|@')
-_MEDIA = re.compile(r'\.(?:zip|tar|gz|exe|iso|mov|mp[34]|avi|webm|svg|jpe?g|png|gif|webp|pdf|docx?|xlsx?)$', re.I)
+_MEDIA = re.compile(r'\.(?:zip|tar|gz|exe|iso|mov|mp[34]|avi|webm|svg|jpe?g|png|gif|webp|docx?|xlsx?)$', re.I)
 _PATH_VERSION = re.compile(r'(?<=[A-Za-z0-9_-])@v?[0-9]+(?:\.[0-9]+){1,3}(?=/|$)')
 _ACTION = re.compile(
     r'(?i)(?:^|[/._-])(?:login|log[-_]?in|logout|sign[-_]?(?:in|up|out)|unsubscribe|subscribe|'
@@ -28,8 +28,8 @@ _ACTION = re.compile(
     r'follow|share|report|purchase|checkout|cart|basket|vote|like|send|callback|redirect)(?:[/._-]|$)')
 _FRAMING = frozenset('official overview documentation information references sources explained '
                      'example examples guide tutorial definition work works working'.split())
-_SEARCH_TIMEOUT = 6.5
-_ROUND_TIMEOUT = 17
+_SEARCH_TIMEOUT = 8.5
+_ROUND_TIMEOUT = 21
 _MAX_OPEN = 16
 _MAX_ROWS = 12
 
@@ -86,7 +86,9 @@ def _normalize(raw, kind):
         return None
     title = _clean(raw.get('title'), 180) or urlsplit(url).hostname
     text = _clean(raw.get('text'), 2600 if kind == 'page' else 550)
-    if not text or _WALL.search(title + ' ' + text[:220]):
+    if kind == 'search' and raw.get('kind') == 'lead':
+        kind = 'lead'
+    if (not text and kind != 'lead') or _WALL.search(title + ' ' + text[:220]):
         return None
     return dict(title=title, url=url, text=text, kind=kind)
 
@@ -112,10 +114,16 @@ def _precision(row, queries, terms):
     excerpt = (row['title'] + ' ' + row['text']).casefold()
     compact = re.sub(r'\s*([._-])\s*', r'\1', excerpt)
     names = {name.casefold() for query in queries for name in
-             re.findall(r'(?<!\w)\w+(?:[.-]\w+)+\b|\b\w+_\w+\b', query)}
+             re.findall(r'(?<!\w)\w+(?:[.-]\w+)+\b|\b\w+_\w+\b|\b\w*[a-z][A-Z]\w*\b|'
+                        r'\b[A-Za-z]+\d+[A-Za-z0-9]*\b', query)}
     actual = _terms(excerpt)
     distinct = set().union(*terms.values())
-    return 2.8 * any(name in compact for name in names) + 1.7 * len(actual & distinct) / max(1, len(distinct))
+    # A passage that connects multiple requested concepts is more useful than
+    # scattered mentions across unrelated sections of a long document.
+    local = max((len(_terms(excerpt[pos:pos+420]) & distinct)
+                 for pos in range(0, len(excerpt), 255)), default=0)
+    return (3.4 * sum(name in compact for name in names) / max(1, len(names))
+            + (1.7 * len(actual & distinct) + 2.5 * local) / max(1, len(distinct)))
 
 
 def _shingles(text):
@@ -183,6 +191,41 @@ def _public_queries(queries):
     return list(result.values())
 
 
+def _shorten(queries, previous):
+    """Derive at most two short discovery phrases from literal public terms only."""
+    known = {q.casefold() for q in (*queries, *previous) if isinstance(q, str)}
+    choices = {}
+    for query in queries:
+        # Never change quoted phrases, operators, or the scope of exclusions.
+        if re.search(r'["“”:]|(?:^|\s)-\w', query):
+            continue
+        words = [w for w in re.findall(r'[\w]+(?:[.-][\w]+)*(?:\+\+|#)?', query)
+                 if w.casefold() not in web_search._STOP | _FRAMING]
+        if len(words) < 3:
+            continue
+        for i in range(len(words) - 1):
+            pair = words[i:i+2]
+            phrase = ' '.join(pair)
+            if phrase.casefold() in known or not any(len(w) >= 3 and not w.isdecimal() for w in pair):
+                continue
+            # Names with punctuation/case transitions, agreeing phrases across
+            # searches, and the leading subject tend to be useful index keys.
+            score = 4 / (i+1) + sum(min(len(w), 12) / 8 for w in pair)
+            score += 2 * sum(bool(re.search(r'[a-z][A-Z]|\w[._-]\w|[A-Za-z]\d', w)) for w in pair)
+            score += sum(phrase.casefold() in q.casefold() for q in queries)
+            key = phrase.casefold()
+            if key not in choices or score > choices[key][0]:
+                choices[key] = (score, phrase, query)
+    ranked = sorted(choices.values(), key=lambda x: -x[0])
+    if not ranked:
+        return []
+    first = ranked[0]
+    second = next((r for r in ranked[1:] if r[2] != first[2]), None)
+    if not second and len(ranked) > 1:
+        second = ranked[1]
+    return [(v[1], v[2]) for v in (first, second) if v]
+
+
 def collect_round(queries, job, seen, candidates=()):
     """Return up to 12 ranked page excerpts or explicitly labeled fallback snippets.
 
@@ -200,19 +243,22 @@ def collect_round(queries, job, seen, candidates=()):
     deadline = now + _ROUND_TIMEOUT
     job['stage'] = 'Searching public sources'
 
-    def search(query):
+    def search(query, timeout=_SEARCH_TIMEOUT):
         if job.get('cancel'):
             return []
-        return web_search.search(query, limit=10, timeout=_SEARCH_TIMEOUT, cancel=lambda: job.get('cancel', False))
+        return web_search.search(query, limit=10, timeout=timeout, cancel=lambda: job.get('cancel', False),
+                                 discovery=True)
 
     results = _parallel(queries, search, job, now + _SEARCH_TIMEOUT + .2, 4)
     leads = {}
 
-    def consider(row, query, rank, target):
+    def consider(row, query, rank, target, *, short=''):
         key = _key(row['url'])
         if key in old:
             return
         score = _score(row, terms[query])
+        if not score and short:
+            score = .42 * _score(row, _terms(short))
         if not score:
             return
         score += 1.8 / (1 + rank)
@@ -224,6 +270,23 @@ def collect_round(queries, job, seen, candidates=()):
             row = _normalize(raw, 'search')
             if row:
                 consider(row, query, index, leads)
+    # Long-tail phrases may match nothing in a smaller index. Discover leads
+    # with fewer words, then read and evaluate against the *original* queries.
+    if len(leads) < 5 or len({v['site'] for v in leads.values()}) < 3:
+        history = job.get('web', {}).get('queries', [])
+        fragments = dict(_shorten(queries, history if isinstance(history, list) else []))
+        if fragments and not job.get('cancel'):
+            job['stage'] = 'Checking shorter public search terms'
+            if isinstance(history, list):
+                history.extend(fragments)
+            stop = min(deadline - 6, time.monotonic() + 3.6)
+            more = _parallel(list(fragments), lambda q: search(q, max(.05, stop-time.monotonic()-.1)),
+                             job, stop, 2)
+            for phrase, hits in more:
+                for index, raw in enumerate((hits or [])[:10]):
+                    row = _normalize(raw, 'search')
+                    if row:
+                        consider(row, fragments[phrase], index+1, leads, short=phrase)
     # Planner-proposed URLs are discovery leads only. They are never citations unless
     # their own page is successfully read and independently matches the subject.
     direct = []
@@ -254,7 +317,8 @@ def collect_round(queries, job, seen, candidates=()):
         focus = item['query']
         related = [q for q in queries if q != focus and terms[q] & terms[focus]]
         keywords = ' '.join([focus, *related])[:600]
-        page = web_pages.fetch_page(url, keywords, min(5.5, deadline - time.monotonic()),
+        limit = 3.6 if item.get('followed') else 4.5
+        page = web_pages.fetch_page(url, keywords, min(limit, deadline - time.monotonic()),
                                     references=None if item.get('followed') else refs,
                                     cancel=lambda: job.get('cancel', False),
                                     allow_url=_read_only if item.get('strict') else _url)
@@ -304,13 +368,14 @@ def collect_round(queries, job, seen, candidates=()):
         ref.update(strict=True, followed=True)
     more = {**leads, **references}
     extra = _diverse([item for key, item in more.items() if key not in old], _MAX_OPEN - len(first))
-    if extra and (references or len(pages) < _MAX_ROWS) and deadline - time.monotonic() > .4:
+    if extra and (references or len(pages) < 6) and deadline - time.monotonic() > .4:
         gather(extra, False)
     selected = _diverse(pages.values(), _MAX_ROWS, compare_text=True)
     # Search excerpts are a last resort and are never represented as opened pages.
     if len(selected) < 3:
         sites = {item['site'] for item in selected}
         eligible = [item for key, item in leads.items() if key not in pages and item['site'] not in sites
-                    and len(item['row']['text']) >= 70]
+                    and item['row']['kind'] == 'search' and len(item['row']['text']) >= 70
+                    and _score(item['row'], terms[item['query']])]
         selected.extend(_diverse(eligible, 3 - len(selected), compare_text=True))
     return [item['row'] for item in selected]

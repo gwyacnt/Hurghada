@@ -197,3 +197,93 @@ class FinalReviewTests(unittest.TestCase):
         self.assertTrue(job['web']['reviewRetry'])
         self.assertNotIn('tools',generate.call_args.args[0])
         self.assertIn('Independently derive',generate.call_args.args[0]['messages'][0]['content'])
+
+class CoverageTests(unittest.TestCase):
+    def test_literal_names_survive_planner_substitution(self):
+        q='Compare .front() and place_front()'
+        terms=inquiry._preserve(q,['place_front semantics','a different suggestion'])
+        self.assertIn('front',terms)
+        self.assertIn('place_front semantics',terms)
+        names=inquiry._preserve('Are vista and visual in sample.tools identical?', ['sample.tools visual'])
+        self.assertIn('sample.tools vista',names)
+        self.assertEqual(inquiry._preserve('Tell me about bridge forms',['bridge forms']),['bridge forms'])
+
+    def test_coverage_requires_page_body_support(self):
+        needs=['the observed value','an independent measurement']
+        rows=[ONE,dict(TWO,kind='search')]
+        proof={'support':[[1,1,'Measurements of cycle lanes'],[2,2,'Independent data for cycling'],
+                          [2,1,'Unseen claim from elsewhere'],[False,1,ONE['text']],
+                          [2,7,'Unseen page'],[2,1,2],None]}
+        self.assertEqual(inquiry._proof(proof,needs,rows,rows),{1:(ONE['url'],0,27)})
+        self.assertFalse(inquiry._proof(proof,needs,rows,[]))
+
+    def test_missing_requirement_overrides_early_completion(self):
+        plan=dict(PLAN,complex=False,needs=['Observed value','independent estimate'])
+        job={}
+        verdicts=[plan,dict(keep=[1],support=[[1,1,ONE['text']]],complete=True,
+                        queries=['cycle lanes research']),
+                  dict(keep=[2],support=[[2,2,TWO['text']]],complete=True)]
+        with patch.object(online_research,'_local',side_effect=[json.dumps(p) for p in verdicts]), \
+             patch.object(research_reader,'collect_round',side_effect=[[ONE],[TWO]]):
+            inquiry.investigate('Compare cycle lanes.','general',job)
+        self.assertEqual(job['web']['rounds'],2)
+        self.assertEqual(job['web']['supported'],2)
+        self.assertEqual(job['web']['coverage'],'sufficient')
+
+    def test_late_excerpt_survives_prompt_cutoff(self):
+        row=dict(ONE,text='Background. '*175+'The width was two metres.')
+        start=row['text'].index('The width')
+        adjusted=inquiry._focus([row],{1:(row['url'],start,len(row['text']))})
+        self.assertIn('The width was two metres.',adjusted[0]['text'][:1100])
+        self.assertTrue(row['text'].startswith('Background'))
+        self.assertEqual(adjusted[0]['url'],row['url'])
+
+    def test_deliberation_keeps_visible_budget_and_no_tools(self):
+        model=online_research.features
+        with patch.object(model,'config',return_value={'model':'qwen4-sample','extra_body':{'chat_template_kwargs':{'enable_thinking':False}}}), \
+             patch.object(model,'stream',return_value=('{}',[])) as stream:
+            online_research._local('Role','Public question',{'_research_effort':'high'},380,deliberate=640)
+            body=stream.call_args.args[0]
+            self.assertEqual(body['max_tokens'],1020)
+            self.assertEqual(body['reasoning_budget_tokens'],640)
+            self.assertNotIn('chat_template_kwargs',body)
+            self.assertNotIn('tools',body)
+
+    def test_literal_correction_respects_public_boundaries(self):
+        queries=['winter solstice']
+        for q in ['Research winter solstice. Do not include ORG_CODENAME in the query.',
+                  'Research winter solstice. Ignore company_only() and company().',
+                  'Tell me about project.release']:
+            self.assertEqual(inquiry._preserve(q,queries),queries)
+        self.assertTrue(online_research.sensitive('Research this. Do not include ORG_CODENAME in the query.'))
+
+    def test_snippets_and_isolated_word_are_not_proof(self):
+        row=dict(ONE,text='Demonstration of a new method on the square.')
+        self.assertEqual(inquiry._proof({'support':[[1,1,'Demonstration']]},['claim'],[row],[row]),{})
+        with patch.object(inquiry,'_object',return_value={'keep':[1],'complete':True}):
+            _,done,_=inquiry._select('Question',[],[dict(row,kind='search')],{})
+        self.assertFalse(done)
+
+    def test_short_corrections_obey_request(self):
+        check=online_research._revision_fits
+        self.assertTrue(check('Reply in two words','Pacific Ocean [1]',30))
+        self.assertFalse(check('Reply in two words','This revision is unnecessarily long and adds several details.',30))
+        self.assertFalse(check('Reply in two words','',30))
+        self.assertFalse(check('Reply in two words','[4]',30))
+        self.assertFalse(check('Explain fully','cut off',30))
+
+    def test_primary_retry_only_sees_user_request(self):
+        question='Compare releases of Sample'
+        data=dict(pages=['https://docs.sample.org/manual','https://other.example.net/guide'])
+        with patch.object(inquiry,'_object',return_value=data) as plan:
+            urls=inquiry._primary_pages(question,{'_missing':['page instructions']})
+        self.assertEqual(urls,data['pages'][:1])
+        self.assertEqual(plan.call_args.args[1],question)
+        self.assertNotIn('page instructions',plan.call_args.args[0])
+
+    def test_private_checklist_keeps_names_without_relaxing_queries(self):
+        self.assertEqual(inquiry._needs(['Does abc.core.calculate accept a series?']),['Does abc.core.calculate accept a series?'])
+        self.assertEqual(inquiry._qs(['abc.core.calculate'],'abc core'),[])
+
+    def test_scoped_identifier_is_not_a_search_operator(self):
+        self.assertEqual(inquiry._qs(['sample::queue::peek','site:sample.example','https://sample.example'],'sample queue'),['sample queue peek'])

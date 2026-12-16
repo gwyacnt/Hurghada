@@ -1,0 +1,12 @@
+{
+  "name": "Qwen4 35B A3B · IQ4_XS · Strata HIP",
+  "model": "qwen4-35b-a3b-ud-iq4_xs",
+  "context": 16384,
+  "vision": true,
+  "tools": true,
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  }
+}

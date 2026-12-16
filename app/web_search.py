@@ -26,6 +26,7 @@ _TYPES = {'html': ('text/html', 'application/xhtml+xml'), 'json': ('application/
 _MAX_BYTES = 256 * 1024
 _SLOTS = threading.BoundedSemaphore(4)
 _COOLDOWN = {}  # Provider deadlines only, never queries, responses or cookies.
+_NEXT_REQUEST = {}  # Per-endpoint request pacing. Never store query text.
 _LOCK = threading.Lock()
 _STOP = frozenset('''a about an and are as at be by can could did do does for from give how i in into is it
     its me my of on or please show tell than that the their there these this to use was what when where which
@@ -60,8 +61,22 @@ def _providers():
 def _get(provider, query, deadline, state):
     endpoint = provider['endpoint']
     with _LOCK:
-        if time.monotonic() >= deadline or time.monotonic() < _COOLDOWN.get(endpoint, 0):
+        now = time.monotonic()
+        if now >= deadline or now < _COOLDOWN.get(endpoint, 0):
             return ''
+        interval = provider.get('interval_ms', '0')
+        if not isinstance(interval, str) or not re.fullmatch(r'[0-9]{1,4}', interval):
+            return ''
+        start = max(now, _NEXT_REQUEST.get(endpoint, 0))
+        if start >= deadline:
+            return ''
+        if int(interval):
+            _NEXT_REQUEST[endpoint] = start + int(interval) / 1000
+    if start > now:
+        time.sleep(start - now)
+        with _LOCK:
+            if time.monotonic() >= deadline or time.monotonic() < _COOLDOWN.get(endpoint, 0):
+                return ''
     suffix = '&' if urlsplit(endpoint).query else '?'
     url = endpoint + suffix + urlencode({provider.get('parameter', 'q'): query})
     if not _public_url(url):
@@ -141,7 +156,7 @@ def _subject(query):
     return ' '.join(words) or query
 
 
-def _rank(rows, words, limit, query=''):
+def _rank(rows, words, limit, query='', discovery=False):
     words = _words(_subject(query)) or words
     wanted = set(words)
     framing = {'latest', 'current', 'today', 'currently', 'newest', 'official', 'reference',
@@ -149,10 +164,15 @@ def _rank(rows, words, limit, query=''):
     anchors = wanted - framing
     seen, titles, hosts, ranked = set(), set(), {}, []
     for pos, (title, url, text) in enumerate(rows):
+        # Older indexes sometimes store only the cleartext form of an address.
+        # A proposed HTTPS equivalent must pass a real page read before any use.
+        proposed = discovery and isinstance(url, str) and url.lower().startswith('http://')
+        if proposed:
+            url = 'https://' + url[7:]
         if not _public_url(url):
             continue
         title, text = _clean(title, 180), _clean(text, 550)
-        if not title or not text:
+        if not title or (not text and not discovery):
             continue
         u = urlsplit(url)
         host = u.hostname.removeprefix('www.')
@@ -174,7 +194,9 @@ def _rank(rows, words, limit, query=''):
             score += .24
         if any(len(w) >= 4 and w in host.split('.')[:-1] for w in wanted):
             score += .15
-        ranked.append((score, key, {'title': title, 'url': url, 'text': text, 'kind': 'search'}))
+        lead = proposed or not text
+        ranked.append((score, key, {'title': title, 'url': url, 'text': '' if lead else text,
+                                    'kind': 'lead' if lead else 'search'}))
     result = []
     for _, key, row in sorted(ranked, key=lambda x: -x[0]):
         host = key[0]
@@ -190,7 +212,7 @@ def _rank(rows, words, limit, query=''):
     return result
 
 
-def _lookup(query, limit, deadline, result, state, cancel):
+def _lookup(query, limit, deadline, result, state, cancel, discovery):
     providers = _providers()
     rows = []
     for index, provider in enumerate(providers):
@@ -202,7 +224,7 @@ def _lookup(query, limit, deadline, result, state, cancel):
             body = _get(provider, query, cutoff, state)
             if body and time.monotonic() < deadline and not (cancel and cancel()):
                 rows.extend(_rows(provider, body))
-                result[:] = _rank(rows, _words(query), limit, query)
+                result[:] = _rank(rows, _words(query), limit, query, discovery)
             if len(result) >= min(limit, 5):
                 break
         except (HTTPException, OSError, ValueError, UnicodeError, RecursionError, KeyError, TypeError,
@@ -210,8 +232,8 @@ def _lookup(query, limit, deadline, result, state, cancel):
             continue
 
 
-def search(query, limit=8, timeout=8, *, cancel=None):
-    """Return organic results from the configured general search providers, or an empty list."""
+def search(query, limit=8, timeout=8, *, cancel=None, discovery=False):
+    """Return organic results. Only the reader can opt into non-citable, HTTPS-only leads."""
     if not isinstance(query, str) or len(query) > 350 or type(limit) is not int or limit <= 0:
         return []
     query = ' '.join(query.split())
@@ -225,7 +247,7 @@ def search(query, limit=8, timeout=8, *, cancel=None):
 
     def request():
         try:
-            _lookup(query, min(limit, 10), deadline, result, state, cancel)
+            _lookup(query, min(limit, 10), deadline, result, state, cancel, discovery)
         finally:
             _SLOTS.release()
 

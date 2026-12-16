@@ -69,7 +69,7 @@ def status():
 
 def options():
     names=f.command([str(f.ROOT/'engine/select.sh'),'--list'],timeout=8).stdout.decode().splitlines()
-    return [{'id':k,'name':json.loads((f.ROOT/'engine'/f'{k}.json').read_bytes())['name']} for k in names if k in ['llama','gyro','qwen4']]
+    return [{'id':k,'name':json.loads((f.ROOT/'engine'/f'{k}.json').read_bytes())['name']} for k in names if k in ['llama','gyro','qwen4','iq4','inkling']]
 
 def choice(c,d):
     with c:

@@ -17,7 +17,7 @@ The evaluation used eight public [GSM8K test items](https://github.com/openai/gr
 
 Each prompt was submitted once per reported configuration. The same text was compared by SHA-256. GSM8K required the final number. The Python cases had to pass their assertions inside the same offline worker. Other cases required the requested JSON data and shape. A fenced Python or JSON block was accepted even if the answer introduced it with prose. A correct number wrapped in an unexpected object is a failure. Tools were disabled for answering. No score-based retries were used.
 
-Local engines were already running, with temperature zero. The initial local trials used thinking off and a 1,200-token limit. The separate Qwen4 low- and high-reasoning trials used a 4,096-token limit including reasoning. These are configuration comparisons, with different output allowances. All Qwen4 trials use the same UD-IQ3_XXS weights. The comparison used a separate ephemeral Codex CLI process at medium effort for each hosted request, without the user's configuration. Its elapsed time includes client startup and network delay. Some background downloads continued. Small differences should not be read as a reliable ranking.
+Local engines were already running, with temperature zero. The initial local trials used thinking off and a 1,200-token limit. The separate Qwen4 low- and high-reasoning trials used a 4,096-token limit including reasoning. These are configuration comparisons, with different output allowances. The Qwen4 trials in this table use the same UD-IQ3_XXS weights. The comparison used a separate ephemeral Codex CLI process at medium effort for each hosted request, without the user's configuration. Its elapsed time includes client startup and network delay. Some background downloads continued. Small differences should not be read as a reliable ranking.
 
 ## Token accounting
 
@@ -31,6 +31,22 @@ Local engines were already running, with temperature zero. The initial local tri
 | Qwen3.6 27B Q4_K_M | 29,654 | 2,048 | 39,108 | 2,280 | n/a | n/a |
 
 The first two numeric columns use the same [o200k_base tokenizer](https://github.com/openai/tiktoken) over submitted text and visible answers. Engine-native counters use different tokenizations. The hosted client's native input includes internal instructions, wrappers and cached input. Do not sum cached tokens or reasoning into the totals a second time. These numbers cannot directly establish API cost or subscription value.
+
+## Additional model trials
+
+Two additional profiles ran on the same computer, one engine at a time, with the same 33 prompt hashes and the same grading code. All original and trial verdicts were checked again against the saved outputs. The two profiles below are experiments outside the desktop installer. The earlier Qwen4 rows use IQ3. The 16,384-token trial profiles both used temperature zero and a 4,096-token output cap.
+
+| Experimental profile | GSM8K | HumanEval | Practical | Long follow-up | All | Median | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Thinking Machines Inkling 2 Mini SQ-15 | 7/8 | 8/8 | 7/8 | 9/9 | 31/33 | 10.72 s | 443.0 s |
+| Qwen4 35B A3B UD-IQ4_XS | 7/8 | 7/8 | 7/8 | 7/9 | 28/33 | 3.17 s | 160.4 s |
+
+[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) used the [Strata SQ-15 build](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/main), FP16 KV cache, medium effort and a requested reasoning budget of 2,048 tokens. One practical response hit the output limit. The [Qwen4 IQ4 build](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) used high effort and INT8 KV cache. Both passed a separate function call, tool-result handling and two-color image check. The sample is too small to infer a universal quality ordering from these scores. The test did not require web research.
+
+| Experimental profile | Shared prompts | Visible output | Native input | Native output | Reasoning output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inkling 2 Mini SQ-15 | 29,654 | 1,065 | 32,183 | 18,722 | 17,219 |
+| Qwen4 UD-IQ4_XS | 29,654 | 3,145 | 39,446 | 11,468 | 7,951 |
 
 ## Separate local integration check
 

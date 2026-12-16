@@ -22,6 +22,8 @@ desktop.py
 dictation.py
 engine/bench.py
 engine/bin/strata
+engine/inkling.json
+engine/iq4.json
 engine/llama-start.sh
 engine/llama.json
 engine/select.sh
@@ -54,6 +56,7 @@ page_evidence.py
 page_metadata.py
 phone-access.sh
 research_reader.py
+scope_review.py
 search_providers.json
 server.py
 smoke.py
@@ -75,11 +78,13 @@ test_link_research.py
 test_localtools.py
 test_microphone.py
 test_mobile.py
+test_model_profiles.py
 test_online_research.py
 test_page_evidence.py
 test_page_metadata.py
 test_research_reader.py
 test_research_routes.py
+test_scope_review.py
 test_transcription.py
 test_web_pages.py
 test_web_search.py

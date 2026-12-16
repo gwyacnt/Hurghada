@@ -121,6 +121,17 @@ class PublicSearch(unittest.TestCase):
             self.send.return_value = ('unused', body)
             self.assertEqual([r['url'] for r in w.search('WIdget.MeMBer')], [target])
 
+    def test_old_index_urls_and_missing_snippets_are_uncitable_leads_only(self):
+        rows = [('Widget handbook', 'http://example.org/book', 'Stale content about widgets.'),
+                ('Widget measurements', 'https://other.example.org/metrics', ''),
+                ('Widget unsafe', 'http://user:pass@example.org/secret', 'Widget details'),
+                ('Widget private', 'http://192.168.10.11/local', 'Widget data')]
+        self.assertFalse(w._rank(rows, ['widget'], 8))
+        found = w._rank(rows, ['widget'], 8, discovery=True)
+        self.assertEqual({r['url'] for r in found},
+                         {'https://example.org/book', 'https://other.example.org/metrics'})
+        self.assertTrue(all(r['kind'] == 'lead' and not r['text'] for r in found))
+
     def test_redirect_never_followed_and_rate_limit_respected(self):
         self.providers.return_value = [HTML]
         self.send.return_value = ('https://unrelated.example.org/', None)
@@ -174,3 +185,20 @@ class Config(unittest.TestCase):
         providers = w._providers()
         self.assertTrue(providers)
         self.assertTrue(all(p['format'] in w._TYPES and w._public_url(p['endpoint']) for p in providers))
+
+class PacingTests(unittest.TestCase):
+    def test_pacing_deadline_and_bad_settings(self):
+        for interval in ('100','invalid',True):
+            provider=dict(JSON,interval_ms=interval)
+            with patch.object(w,'_NEXT_REQUEST',{provider['endpoint']:time.monotonic()+2}), \
+                 patch.object(w.web_pages,'_get') as request:
+                self.assertEqual(w._get(provider,'public phrase',time.monotonic()+.2,{}),'')
+                request.assert_not_called()
+
+    def test_no_query_text_in_pacing_state(self):
+        provider=dict(JSON,interval_ms='300')
+        with patch.object(w,'_NEXT_REQUEST',{}) as queue,patch.object(w,'_COOLDOWN',{}), \
+             patch.object(w.web_pages,'_get',return_value=('application/json','{}')):
+            self.assertEqual(w._get(provider,'public phrase',time.monotonic()+1,{}),'{}')
+            self.assertEqual(list(queue),[provider['endpoint']])
+            self.assertGreater(queue[provider['endpoint']],time.monotonic())

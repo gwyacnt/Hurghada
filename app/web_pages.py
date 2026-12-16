@@ -5,6 +5,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import tempfile
 import threading
 import time
 import zlib
@@ -16,7 +17,8 @@ from evidence import _clean, _public_url
 
 _LIMIT = 4_000_000
 _SLOTS = threading.BoundedSemaphore(6)
-_TYPES = ('text/html', 'application/xhtml+xml', 'text/plain')
+_TYPES = ('text/html', 'application/xhtml+xml', 'text/plain', 'application/pdf')
+_PDF_SLOTS = threading.BoundedSemaphore(2)
 _WORD = re.compile(r'[^\W_]{2,}')
 _STOP = set('the an and or to of for in is as with on by at what why when how does do are it this that from '
             'which where could can should would please tell about work works official overview explained'.split())
@@ -95,10 +97,32 @@ def _get(url, deadline, state, *, types=None, limit=None):
                         data = decoder.decompress(data, limit + 1)
                         if len(data) > limit or not decoder.eof or decoder.unused_data:
                             raise ValueError('Invalid compressed response')
+                    if mime == 'application/pdf':
+                        if not data.startswith(b'%PDF-') or b'%%EOF' not in data[-2048:]:
+                            raise ValueError('Invalid PDF envelope')
+                        return mime, data
                     charset = page.headers.get_content_charset()
                     encoding = 'cp1252' if charset in ('iso-8859-1', 'windows-1252') else 'utf-8-sig'
                     return mime, data.decode(encoding, 'replace')
     raise OSError('Page unavailable')
+
+
+def _pdf_text(data, deadline):
+    """Untrusted documents are decoded only in the existing no-network Poppler sandbox."""
+    from localtools import _sandbox
+    if not _PDF_SLOTS.acquire(timeout=_left(deadline)):
+        raise TimeoutError
+    try:
+        # A private temporary file provides the worker with a readonly descriptor.
+        # Do not use the remote host, URL or filename as a local path.
+        with tempfile.NamedTemporaryFile(prefix='public-document-', dir='/dev/shm') as source:
+            source.write(data)
+            source.flush()
+            text = _sandbox('pdftext', files={'source': source.name}, timeout=min(5, _left(deadline)),
+                            max_output=2_000_000)
+        return text.decode('utf-8', 'replace')
+    finally:
+        _PDF_SLOTS.release()
 
 
 def _references(page, url, query):
@@ -136,7 +160,12 @@ def _references(page, url, query):
 def _extract(url, mime, document, query, references=None):
     title = urlsplit(url).hostname
     anchored = False
-    if mime == 'text/plain':
+    if mime == 'application/pdf':
+        title = next((_clean(line, 155) for line in document[:900].splitlines()
+                      if len(line.strip()) >= 12 and re.search(r'[^\W\d_]{3}', line)), title)
+        blocks = ((para, 'PDF page ' + str(number)) for number, page in enumerate(document.split('\f')[:250], 1)
+                  for para in re.split(r'\n[ \t]*\n', page))
+    elif mime == 'text/plain':
         blocks = ((line, '') for line in document.splitlines())
     else:
         if document.count('<') > 90_000:
@@ -147,7 +176,7 @@ def _extract(url, mime, document, query, references=None):
             node.decompose()
         if references is not None:
             references.extend(_references(soup, url, query))
-        for node in soup.select('nav, aside'):
+        for node in soup.select('nav, aside, [role=navigation], [role=menu], [role=menubar], [role=tree]'):
             node.decompose()
         heading = soup.title or soup.find('h1')
         if heading:
@@ -172,7 +201,10 @@ def _extract(url, mime, document, query, references=None):
         if anchor:
             anchored = True
             # Technical manuals often put the link target on the term, not its definition.
-            if anchor.name == 'dt':
+            summary = anchor.find_parent('summary')
+            if summary and summary.parent.name == 'details':
+                main = summary.parent
+            elif anchor.name == 'dt':
                 main = anchor.find_next_sibling('dd') or anchor.parent
             elif anchor.name in ('section', 'article', 'div'):
                 main = anchor
@@ -180,13 +212,32 @@ def _extract(url, mime, document, query, references=None):
                 main = anchor.parent
 
         def visible():
-            nodes = main.find_all(['p', 'li', 'pre', 'dd', 'tr', 'blockquote', 'h2', 'h3', 'h4'], limit=2500)
+            nodes = main.find_all(['p', 'li', 'pre', 'dd', 'tr', 'blockquote', 'h2', 'h3', 'h4',
+                                   'div', 'section', 'figcaption', 'address'], limit=5000)
             heading = ''
+            leads = signatures = conditions = 0
+            identity = roots(title)
             for node in nodes or [main]:
                 if node.name in ('h2', 'h3', 'h4'):
                     heading = _clean(node.get_text(' ', strip=True), 110)
                     continue
+                if node.name in ('div', 'section') and node.find(['div','section','h2','h3','h4','figure','table']):
+                    continue
+                if node.name in ('div', 'section') and node.find_parent(['tr', 'pre', 'li', 'blockquote']):
+                    continue
                 if node.name not in ('p', 'pre') and node.find(['p', 'pre', 'li', 'tr']):
+                    continue
+                raw = node.get_text(' ', strip=True)
+                if node.name == 'tr':
+                    cells = (c.get_text(' ', strip=True) for c in node.find_all(['td','th'], recursive=False))
+                    raw = ' | '.join(c for c in cells if c) or raw
+                if not raw:
+                    continue
+                # Navigation often uses ordinary tables and lists, including
+                # short version labels outside the link itself.
+                linked = sum(len(a.get_text(' ', strip=True)) for a in node.find_all('a', href=True, limit=90))
+                if node.name != 'pre' and (linked > .56 * len(raw) or
+                        (linked and len(raw) - linked < 12 and node.name in ('li','tr','div'))):
                     continue
                 # Bind short notes and table values to their declared subject. Remove
                 # navigation and links from scoring rather than adding invented context.
@@ -198,17 +249,34 @@ def _extract(url, mime, document, query, references=None):
                     first = table.find('tr') if table else None
                     if first and first is not node and first.find('th'):
                         context = _clean(first.get_text(' | ', strip=True), 145)
-                    yield node.get_text(' | ', strip=True), context
-                else:
-                    yield node.get_text(' ', strip=True), context
+                priority = ''
+                if anchored or heading_hits or not words:
+                    signature = re.search(r'[\w.:_-]+\s*\([^()\n]{0,135}\)', raw[:500])
+                    if (signatures < 2 and leads < 2 and node.name in ('pre', 'tr', 'div')
+                            and signature and (anchored or roots(signature[0]) & identity)):
+                        priority = 'signature'
+                        signatures += 1
+                    elif (not conditions and term and len(raw) <= 235 and len(roots(raw) & words) >= 2
+                          and re.search(r'(?i)\b(?:if|unless|must|required|only when)\b', raw[:75])):
+                        priority = 'condition'
+                        conditions += 1
+                    elif (leads < 2 and node.name in ('p','dd','blockquote') and len(raw) >= 26
+                          and len(_WORD.findall(raw[:500])) >= 4 and (anchored or not node.find_parent('details'))
+                          and (linked < .23 * len(raw) or len(raw)>135)):
+                        priority = 'lead'
+                        leads += 1
+                yield raw, context, priority
         blocks = visible()
     def roots(value):
+        value = re.sub(r'([a-z])([A-Z])', r'\1 \2', value)
         return {word[:-1] if len(word) > 4 and word.endswith('s') and not word.endswith('ss') else word
                 for word in _WORD.findall(value.casefold()) if word not in _STOP}
     words = roots(query[:600])
     heading_hits = roots(title) & words
-    passages = {}
-    for i, (block, context) in enumerate(blocks):
+    passages, opening = {}, []
+    for i, item in enumerate(blocks):
+        block, context = item[:2]
+        priority = item[2] if len(item) > 2 else ''
         if len(passages) >= 3000:
             break
         text = _clean(block, 32000)
@@ -222,25 +290,37 @@ def _extract(url, mime, document, query, references=None):
             body_hits = words & roots(passage)
             context_hits = words & roots(context)
             digits = bool(re.search(r'\d', passage))
-            if len(passage) < 32 and not ((digits or anchored) and len(passage) >= 6):
+            important = bool(priority)
+            priority = ''
+            if len(passage) < 32 and not ((important or digits or anchored) and len(passage) >= 6):
                 continue
             score = sum(min(len(word), 10) for word in body_hits)
             score += 4 * len(context_hits - body_hits) + 2 * len(body_hits - heading_hits)
             score += 9 / (1 + i * .12) + min(3, len(passage) / 80)
             score += 3 * bool(digits and (context_hits or body_hits or anchored))
+            if (context_hits or body_hits or anchored) and re.search(
+                    r'(?i)\b(?:if|unless|must|required|only when|otherwise)\b', passage):
+                score += 9 + 7 * bool(context and len(passage) < 225)
             if re.search(r'(?i)\b(?:retrieved from|archived from|doi :|isbn |all rights reserved|'
                          r'accept all cookies|privacy preferences|log in to continue)\b', passage):
                 score -= 35
-            if context and (context_hits or anchored or len(passage) < 90) and not roots(context) <= roots(passage):
-                passage = context + ' — ' + passage
+            label = context if (mime == 'application/pdf' or context_hits or anchored or len(passage) < 90) else ''
+            if important and not opening and heading_hits and not (body_hits & heading_hits) and not anchored:
+                label = _clean(title, 145)
+            if label and not roots(label) <= roots(passage):
+                passage = label + ' — ' + passage
             passages.setdefault(passage, score)
+            if important and score >= 0 and passage not in opening and sum(map(len, opening)) + len(passage) <= 970:
+                opening.append(passage)
     best, used = [], set()
     size = 0
-    for passage in sorted(passages, key=passages.get, reverse=True):
+    for passage in opening + sorted(passages, key=passages.get, reverse=True):
+        if passage in best:
+            continue
         if size + len(passage) > 2580 or passages[passage] < 0:
             continue
         tokens = roots(passage)
-        if len(tokens) >= 6 and len(tokens - used) < max(2, len(tokens) * .12):
+        if passage not in opening and len(tokens) >= 6 and len(tokens - used) < max(2, len(tokens) * .12):
             continue
         best.append(passage)
         used.update(tokens)
@@ -283,10 +363,13 @@ def fetch_page(url, query='', timeout=8, *, references=None, cancel=None, allow_
                 if document is not None:
                     _left(deadline)
                     if not cancel or not cancel():
+                        if value == 'application/pdf':
+                            document = _pdf_text(document, deadline)
+                            _left(deadline)
                         state['result'] = _extract(current, value, document, query, references)
                     return
                 current = value
-        except (OSError, ValueError, UnicodeError, HTTPException, RecursionError, AssertionError, zlib.error):
+        except (OSError, ValueError, UnicodeError, HTTPException, RuntimeError, ImportError, AssertionError, zlib.error):
             pass
         finally:
             _SLOTS.release()

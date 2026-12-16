@@ -9,6 +9,15 @@
     "link_parameter": "uddg"
   },
   {
+    "endpoint": "https://freeserp.ai/api.php?index=web&size=10",
+    "format": "json",
+    "results": "results",
+    "title": "title",
+    "url": "url",
+    "snippet": "snippet",
+    "interval_ms": "360"
+  },
+  {
     "endpoint": "https://api.mwmbl.org/api/v2/search/",
     "format": "json",
     "results": "results",

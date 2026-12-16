@@ -479,11 +479,13 @@ async function settings(tab='Model'){
    let power=button(r.running?'Unload model':'Start model',async()=>{power.disabled=true;await post('power',{action:r.running?'stop':'start'});await refresh();await settings('Model')});
    nodes=[box('line'+(r.ready?' online':''),el('span','dot'),el('strong','',r.ready?'Ready on this computer':r.running?'Loading local weights':'Offline')),field('Inference model',choose),small('Only one model loads at a time. Switching releases the previous model before starting the next one.'),box('line',apply,power),box('group',el('h3','',r.name),p(fmt(r.context||0)+' tokens of context · '+(r.vision?'Image input enabled':'Text only')),small('Long chats stay on disk. Qwen receives the newest messages and bounded excerpts from recent attachments.'))];
    nodes.splice(4,0,field('Appearance',theme));
-   if(r.selected==='qwen4'){
+   if(['qwen4','iq4'].includes(r.selected)){
      let effort=select([['off','Off · quick replies'],['low','Low'],['high','High']],S.preferences.effort||'high');
      effort.onchange=async()=>{await setPrefs({effort:effort.value})};
      nodes.splice(4,0,field('Qwen4 reasoning',effort),small('High is the default and allows more time to reason. Low uses a smaller reasoning budget. Low and High allow up to 8,192 output tokens including reasoning, subject to the remaining context.'));
    }
+   if(r.selected==='inkling')nodes.push(small('Medium reasoning. The external model drive needs to stay mounted.'));
+   if(r.selected==='iq4')nodes.push(small('The external model drive needs to stay mounted.'));
    if(r.selected==='llama')nodes.push(small('Uses the existing LM Studio files through llama.cpp and the Radeon Vulkan backend.'));
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));
  }

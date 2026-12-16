@@ -110,6 +110,46 @@ class Reader(unittest.TestCase):
             self.assertFalse(reader._url(ROOT+path), path)
         self.assertFalse(reader._url('https://name@docs.example.org/module@1.2'))
 
+    def test_discovery_leads_need_an_actual_matching_page(self):
+        self.search.return_value = [dict(hit(ROOT), kind='lead', text='')]
+        self.request.return_value = ('text/html', '<title>Only a headline.</title>')
+        self.assertFalse(self.collect())
+        self.seen.clear()
+        self.request.return_value = ('text/html', f'<title>Solar cycle</title><p>{TEXT}</p>')
+        row, = self.collect()
+        self.assertEqual(row['kind'], 'page')
+        self.assertEqual(row['text'], TEXT)
+
+    def test_shorter_queries_use_only_literal_terms_and_are_logged(self):
+        query = 'solar cycle archival telescope observation records'
+        self.job['web'] = {'queries': [query]}
+        self.search.side_effect = lambda q, **kwargs: [hit(ROOT)] if q == 'solar cycle' else []
+        self.request.return_value = ('text/html', f'<title>Solar cycle</title><p>{TEXT}</p>')
+        row, = self.collect([query])
+        self.assertEqual(row['kind'], 'page')
+        actual = [call.args[0] for call in self.search.call_args_list]
+        self.assertGreater(len(actual), 1)
+        self.assertLessEqual(len(actual), 3)
+        self.assertCountEqual(actual, self.job['web']['queries'])
+        self.assertTrue(all(set(q.split()) <= set(query.split()) for q in actual))
+        self.assertFalse(reader._shorten(['"solar cycle" archival records'], []))
+        self.assertFalse(reader._shorten(['solar cycle'], []))
+
+    def test_shorter_terms_never_relax_evidence_requirements(self):
+        q = 'solar cycle observational records physical measurements'
+        weak = hit(ROOT, text='An illustration of a solar cycle appeared in the original exhibition on climate.')
+        self.search.side_effect = lambda query, **kwargs: [weak] if query != q else []
+        self.request.return_value = ('text/html', '<title>Solar cycle</title><p>'
+                                     'A solar cycle is the subject of this illustration.</p>')
+        self.assertFalse(self.collect([q]))
+
+    def test_multiple_public_identifiers_matter_independently(self):
+        query = 'AcmeKit SignalMap widget performance'
+        terms = {query: reader._terms(query)}
+        broad = hit(ROOT, title='AcmeKit widget performance', text='A general discussion.')
+        exact = hit(ROOT, title='AcmeKit SignalMap', text='Widget performance analysis.')
+        self.assertGreater(reader._precision(exact, [query], terms), reader._precision(broad, [query], terms))
+
     def test_unsupported_pages_and_fallback_type(self):
         self.search.return_value = [hit(ROOT), hit(EXTERNAL, text='Short unusable result.')]
         self.request.return_value = ('text/html', '<title>Access denied</title><p>' + TEXT + '</p>')

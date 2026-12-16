@@ -1,6 +1,7 @@
 """Reproduce the full HTTPS reader with synthetic DNS, TLS sockets and HTTP replies."""
 from contextlib import ExitStack
 import gzip
+import os
 import io
 import socket
 import ssl
@@ -125,6 +126,84 @@ class Pages(unittest.TestCase):
             self.assertEqual(pages.fetch_page(URL)['text'], BODY)
             for _ in range(3):
                 self.assertIsNone(pages.fetch_page(URL))
+
+    def test_real_pdf_text_is_extracted_only_by_the_sandbox(self):
+        import localtools
+        if not localtools.capabilities().get('python'):
+            self.skipTest('No isolated PDF fixture generator')
+        data = localtools._sandbox('python', stdin=b"""
+import sys, io
+from reportlab.pdfgen import canvas
+data = io.BytesIO()
+c = canvas.Canvas(data)
+c.drawString(55, 650, "An independent test manual")
+c.showPage()
+c.drawString(55, 650, "Optical alignment requires fine rotation of the reference assembly.")
+c.showPage()
+c.save()
+sys.stdout.buffer.write(data.getvalue())
+""", timeout=5)
+        self.responses = [answer('', 'application/pdf') + data]
+        with patch.object(localtools, '_sandbox', wraps=localtools._sandbox) as worker:
+            row = pages.fetch_page(URL + '.pdf', 'optical alignment')
+        self.assertIn('Optical alignment', row['text'])
+        self.assertIn('PDF page 2', row['text'])
+        self.assertEqual(row['kind'], 'page')
+        self.assertEqual(worker.call_args.args[0], 'pdftext')
+        self.assertLessEqual(worker.call_args.kwargs['max_output'], 2_000_000)
+        self.assertFalse(os.path.exists(worker.call_args.kwargs['files']['source']))
+
+    def test_pdf_rejection_and_failure_cleanup(self):
+        import localtools
+        self.responses = [answer('not a document', 'application/pdf'),
+                          answer('%PDF-1.6 fake', 'application/pdf'),
+                          answer('%PDF-1.6 fake %%EOF', 'application/octet-stream'),
+                          answer('%PDF-1.6 fake %%EOF', 'application/pdf')]
+        with patch.object(localtools, '_sandbox', side_effect=RuntimeError('worker unavailable')) as worker:
+            for _ in range(3):
+                self.assertIsNone(pages.fetch_page(URL))
+            worker.assert_not_called()
+            self.assertIsNone(pages.fetch_page(URL))
+            self.assertFalse(os.path.exists(worker.call_args.kwargs['files']['source']))
+
+    def test_visible_leaf_sections_and_figure_captions(self):
+        html = '''<title>Field observations</title><article>
+        <p>Introductory observations describe the observations in detail.</p>
+        <div><div>Monthly measurements show a 24% decrease in chloride.</div></div>
+        <figure><figcaption>The salinity axis uses a logarithmic scale.</figcaption></figure>
+        <div hidden>private material</div></article>'''
+        row = pages._extract(URL, 'text/html', html, 'chloride salinity')
+        self.assertIn('24% decrease', row['text'])
+        self.assertIn('logarithmic', row['text'])
+        self.assertNotIn('private', row['text'])
+
+    def test_reference_opening_beats_navigation_and_related_items(self):
+        links = ''.join(f'<tr><td><a href="/detail{n}">Group::start_more{n}</a> (2.1)</td></tr>'
+                        for n in range(45))
+        html = (f'<title>Group::start</title><table>{links}</table>'
+                '<table><tr><td>value <b>start</b> ( ) ;</td></tr>'
+                '<tr><td>readonly <b>start</b> ( ) const ;</td></tr></table>'
+                '<p>Returns an iterator referring to the opening position.</p>'
+                '<p>Calling it on an uninitialized instance is invalid.</p>'
+                '<h2>More information</h2><p>Group::start_more is a different operation entirely.</p>')
+        row = pages._extract(URL, 'text/html', html, 'Group start start_more difference')
+        for value in ('value start ( ) ;', 'readonly start ( ) const ;', 'Returns an iterator', 'uninitialized instance'):
+            self.assertIn(value, row['text'][:320])
+        self.assertNotIn('start_more0', row['text'])
+
+    def test_actual_title_carries_the_subject_of_the_unnamed_lead(self):
+        html = ('<title>Orbital drift</title><p>It is a gradual change in position relative to a reference frame.</p>'
+                '<h2>Background</h2><p>Much later observations examined orbital drift in detail.</p>')
+        row = pages._extract(URL, 'text/html', html, 'orbital drift')
+        self.assertTrue(row['text'].startswith('Orbital drift — It is a gradual change'))
+
+    def test_anchor_inside_summary_keeps_sibling_description(self):
+        html = ('<title>Collection reference</title><details><summary><section id="head">'
+                '<h4>head()</h4></section></summary><p>Returns the opening member, or nothing if the collection is empty.</p>'
+                '</details><p>Other unrelated information belongs outside this section.</p>')
+        row = pages._extract(URL+'#head', 'text/html', html, 'head() opening member')
+        self.assertIn('if the collection is empty', row['text'])
+        self.assertNotIn('Other unrelated', row['text'])
 
     def test_temporary_gateway_retry_rechecks_dns_but_rate_limits_never_retried(self):
         self.responses = [answer(status=502), answer()]

@@ -15,7 +15,7 @@ The original work here is the desktop shell, orchestration, import adapters, too
 | [Python](https://www.python.org/) and the maintainers of [these pinned packages](packaging/requirements.txt) | Analysis and documents, including pandas, NumPy, Pillow, openpyxl, python-docx, python-pptx, pypdf and ReportLab. The host application also uses Requests, Beautiful Soup, cryptography and markdown-it-py. |
 | [Tailscale](https://tailscale.com/), [Android Open Source Project](https://source.android.com/) and [Android SDK](https://developer.android.com/tools) | Private network connectivity, Android framework and build tools. |
 | [Open WebUI](https://github.com/open-webui/open-webui), [OpenAI](https://openai.com/) | Compatible history sources. Their hosted tools, accounts and interfaces are not included. |
-| [DuckDuckGo](https://duckduckgo.com/), [Mwmbl](https://mwmbl.org/) and [Bing](https://www.bing.com/) | Default general search services. Each answer links to the sources used for that request. |
+| [DuckDuckGo](https://duckduckgo.com/), [FreeSerp](https://freeserp.ai/free-serp-api), [Mwmbl](https://mwmbl.org/) and [Bing](https://www.bing.com/) | Default general search services. Each answer links to the sources used for that request. |
 | [OpenAI GSM8K](https://github.com/openai/grade-school-math), [HumanEval](https://github.com/openai/human-eval) and [tiktoken](https://github.com/openai/tiktoken) | Public evaluation inputs, tests and common token counting. Downloaded separately when running the benchmark. |
 
 Upstream authors retain their rights. Each dependency, package, model, dataset and service is subject to its own terms. A project's inclusion here does not imply affiliation, endorsement or a change to its license.

@@ -8,6 +8,8 @@ if [[ ! -s ../data/engine.key ]]; then
 fi
 case "$(readlink config.json || true)" in
     llama.json) exec ./llama-start.sh ;;
+    iq4.json) exec ./strata-start.sh iq4 ;;
+    inkling.json) exec ./strata-start.sh inkling ;;
     gyro.json) exec ./strata-start.sh gyro ;;
     qwen4.json) exec ./strata-start.sh qwen4 ;;
     *) echo "Choose an installed engine with select.sh" >&2; exit 1 ;;

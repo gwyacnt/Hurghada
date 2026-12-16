@@ -184,7 +184,7 @@ def build_context(c,cid,mid,d,job):
         system+='\nThe evidence check found only partial support. Provide the supported findings and clearly identify the gaps. Do not fill missing details, dates, numbers or conditions from memory. Use general reasoning only where the assumptions and derivation are explicit.'
     if job.get('web',{}).get('status')=='skipped':
         system+='\nThis request did not produce a safe public lookup. Explain this accurately when relevant. Never claim the whole session lacks internet access. Do not invent current prices or dates.'
-    if sources:system+='\nLocal AI supplied online research for this turn. Explain what the evidence establishes, what remains unknown, and why. Preserve the user’s constraints throughout. Do not infer more than a source states. Give a clear conclusion with relevant alternatives, assumptions and checks. Use as much detail as the problem requires.'
+    if sources:system+='\nLocal AI supplied online research for this turn. Explain what the evidence establishes, what remains unknown, and why. Preserve the user’s constraints throughout. Do not infer more than a source states. Answer the exact terms asked, even if a different question is more common. Do not silently substitute a similar term or infer equivalence from similar names. Address each part in proportion to its importance. Prefer a short direct explanation, a worked example or a comparison table to repeated caveats. Use the requested format. An unverified premise is not a reason to omit well-supported context. Do not expand an abbreviation unless certain of every word.'
     if job.get('_research_question') and job.get('_clarified'):
         prompt+='\n\nResearch task including the clarification: '+job['_research_question']
     if sources:prompt+='\n\nSource excerpts for this request:\n'+evidence.prompt_sources(sources)
@@ -259,6 +259,11 @@ def build_context(c,cid,mid,d,job):
         else:
             body['max_tokens']=min(4096,max(64,int(d.get('max_tokens',4096))))
         job['effort']=effort
+    elif config['model'].startswith('inkling-'):
+        body['max_tokens']=min(8192,max(64,int(d.get('max_tokens',8192))))
+        body['reasoning_effort']='medium'
+        body['reasoning_budget_tokens']=min(2048,body['max_tokens']*3//4)
+        job.update(effort='medium',thinkingLimit=body['reasoning_budget_tokens'])
     if config.get('tools') and d.get('tools',pref['tools']) and not (sources or legacy or job.get('web',{}).get('query')):
         if authorized:
             body['tools']=[tool for name,tool in f.TOOLS.items() if name!='python']
@@ -373,6 +378,7 @@ def prepare_web(c,cid,mid,d,job):
     mode=d.get('mode',pref['mode'])
     if setting=='on' or mode=='research':
         try:
+            job['_research_effort']=pref.get('effort','high')
             inquiry.investigate(question,mode,job,last.get('query',''))
             # The planner already wrote a question in the user's language.
             # Do not let a second model call invent a capability limitation.
@@ -455,6 +461,9 @@ def run(job,d):
                     if job.get('web',{}).get('query'):
                         checked=online_research.review(job.get('_research_question',d['text']),answer,job)
                         checked=online_research.finalize(job.get('_research_question',d['text']),checked,job)
+                        if not (d.get('_resume') or d.get('retry') or job.get('_clarified') or files or job.get('tools')) and d.get('mode',preferences(c)['mode']) in ('general','research'):
+                            import scope_review
+                            checked=scope_review.trim(d['text'],checked,job)
                         if d.get('_resume') and not checked.startswith(d['_resume']):
                             job['web'].update(status='unreviewed',revised=False)
                         else:answer=checked
