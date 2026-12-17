@@ -61,6 +61,20 @@ class Project(unittest.TestCase):
             project_index.learn(self.c,'one',self.other,'Azurite uses bronze.',{})
         self.assertEqual(self.request('list'),[])
 
+    def test_checker_gets_current_branch_and_scoped_evidence(self):
+        job=dict(_tracked=True,tools=[])
+        self.request('note',name='Project decision',text='Azurite uses bronze.')
+        with patch.object(inquiry,'_object',return_value={}):
+            chat.build_context(self.c,'a',self.new,dict(tools=False),job)
+        with patch.object(orchestrator.online_research,'_local',return_value='KEEP') as check:
+            orchestrator.review(dict(mode='coding',_auto=True,_orchestrate=True,text='Continue'),job,'Draft',[])
+        data=json.loads(check.call_args.args[1])
+        self.assertIn('Azurite',str(data['context']['conversation']))
+        self.assertIn('bronze',data['context']['sources'])
+        self.assertNotIn('Zeolite',str(data))
+        self.assertNotIn('confidential',str(data))
+        self.assertNotIn('bronze',str(job['verification']))
+
     def test_related_concepts_and_multiple_hits(self):
         with patch.object(inquiry,'_object',return_value=dict(terms=['bronze'])):
             text,_=workspace.recall(self.c,'one','Which alloy?', 'a',1000,True,dict(_tracked=True))

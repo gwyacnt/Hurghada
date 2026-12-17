@@ -566,6 +566,11 @@ def build_context(c,cid,mid,d,job):
             if prior and prior[0]['role']=='user':prior[0]['content']=memo+prior[0]['content']
             else:prior.insert(0,{'role':'user','content':memo})
     if prior and prior[0]['role']=='assistant':prior.insert(0,{'role':'user','content':'Resume the following earlier discussion.'})
+    if job.get('_tracked') and not (d.get('_workflow') or d.get('_resume') or extensions.explicit(d)):
+        # Keep a bounded, text-only copy of the exact selected branch for read-only
+        # checks. Never put this in the trace, a query, or a tool argument.
+        job['_reviewContext']=orchestrator.review_context(prior,notes,
+                                                          job.get('_teamFiles',[]))
     body={'model':config['model'],'messages':[{'role':'system','content':system}]+prior+[user],'temperature':0.35,'max_tokens':min(3072,max(64,int(d.get('max_tokens',2048)))),'stream':True,**config.get('extra_body',{})}
     if sources:
         body['temperature']=0

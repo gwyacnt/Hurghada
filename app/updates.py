@@ -21,7 +21,7 @@ import requests
 import features as f
 
 
-VERSION = "v0.5.0"
+VERSION = "v0.5.1"
 _REPOSITORY = "gwyacnt/Hurghada"
 _API = "https://api.github.com/repos/" + _REPOSITORY
 _ARCHIVE = "https://codeload.github.com/" + _REPOSITORY + "/zip/"
