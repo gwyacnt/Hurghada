@@ -44,12 +44,17 @@ class WorkflowTurns(unittest.TestCase):
         mock(chat.context_fit, 'fit')
         mock(chat.localtools, 'extract_text', return_value='')
         mock(chat.chat_titles, 'suggest', return_value='')
-        self.confirm = mock(control, 'confirm', return_value=False)
+        mock(control, 'confirm', side_effect=AssertionError('unexpected native dialog'))
+        self.confirm = mock(local_references.approvals, 'ask', return_value=False)
         self.native = mock(chat, 'native_tool', side_effect=AssertionError('unexpected desktop action'))
         self.dispatch = mock(f, 'dispatch', side_effect=AssertionError('unexpected tool call'))
         self.web = mock(chat, 'prepare_web', return_value=None)
         self.stream = mock(f, 'stream', side_effect=AssertionError('unexpected text draft'))
-        self.plan = mock(intake, 'decide', return_value=({'steps':['edit']}, 'Combined artwork'))
+        self.plan = mock(intake, 'decide', return_value=(
+            dict(steps=['edit'],base=2,language='en',still='Use the pattern from Image 1 on the balloon in Image 2.'), 'Combined artwork'))
+        self.pass_result = dict(status='pass',summary='The balloon has a patterned surface.',correction='')
+        self.actual_review = media_review.inspect
+        self.review = mock(media_review,'inspect',return_value=self.pass_result)
         self.lookup = mock(photo_lookup, 'lookup', return_value=None)
         self.edit = mock(f, 'generate', side_effect=self.picture)
         self.movie = mock(audiovisual, 'render', side_effect=self.clip)
@@ -113,7 +118,7 @@ class WorkflowTurns(unittest.TestCase):
     def states(workflow):
         return {s['kind']:s['status'] for s in workflow['steps']}
 
-    def test_both_profiles_edit_private_copies_in_request_order(self):
+    def test_both_profiles_preserve_attachment_order_but_render_and_review_the_destination_first(self):
         expected = 'Put the pattern from\nImage 1\non the balloon in\nImage 2'
         for profile in media_profiles.MODES:
             with self.subTest(profile=profile):
@@ -121,13 +126,17 @@ class WorkflowTurns(unittest.TestCase):
                 view, user, reply = self.send()
                 self.assertEqual(view['title'], 'Combined artwork')
                 self.assertEqual(user['content'], self.combine)
+                self.assertEqual(user['trace']['reuseText'],expected)
                 self.assertEqual(self.plan.call_args.args[:2], (expected, 2))
-                self.assertEqual(self.edit.call_args.args[0], expected)
+                self.assertIn('pattern from Image 2 on the balloon in Image 1', self.edit.call_args.args[0])
                 args = self.edit.call_args.kwargs
-                self.assertEqual(args['engine'], media_profiles.DEFAULTS[profile]['image'])
+                self.assertEqual(args['engine'], 'omni8')
                 self.assertEqual(reply['trace']['modelProfile'], profile)
                 copies = self.paths(user)
-                self.assertEqual([args['source'], *args['references']], copies)
+                self.assertEqual([args['source'], *args['references']], copies[::-1])
+                self.assertEqual(self.review.call_args.kwargs['references'], tuple(reversed(copies)))
+                self.assertEqual(reply['trace']['imageOrder'],[2,1])
+                self.assertEqual(self.review.call_args.kwargs['language'],'en')
                 self.assertEqual([p.parent for p in copies], [f.DATA/'uploads']*2)
                 for path, size in zip(copies, ((32, 24), (10, 20))):
                     with Image.open(path) as im:
@@ -135,8 +144,7 @@ class WorkflowTurns(unittest.TestCase):
                 [output] = self.paths(reply)
                 self.assertEqual(output.parent, f.GENERATED)
                 self.assertEqual(reply['attachments'][0]['mime'], 'image/png')
-                self.assertIn('2', reply['content'])
-                self.assertIn('?', reply['content'])
+                self.assertEqual(reply['content'],self.pass_result['summary'])
                 self.assertEqual(self.states(self.snapshots[-1])['edit'], 'running')
                 self.assertEqual(set(self.states(reply['trace']['workflow']).values()), {'done'})
                 chat.delete_chat(self.db, dict(id=view['id'], confirm=True))
@@ -153,12 +161,14 @@ class WorkflowTurns(unittest.TestCase):
         with self.db:
             self.db.execute('INSERT INTO pending VALUES (?,?,?,?,?,?)',
                             (token, 'example.png', str(upload), 'image/png', upload.stat().st_size, time.time()))
+        self.plan.return_value = (dict(steps=['edit'],base=3,still='Transfer the pattern from Image 2 to Image 3, using the palette of Image 1.'), '')
         view, user, _ = self.send(files=[{'kind':'upload', 'id':token}])
         expected = 'Put the pattern from\nImage 2\non the balloon in\nImage 3'
         self.assertEqual(self.plan.call_args.args[:2], (expected, 3))
-        self.assertEqual(self.edit.call_args.args[0], expected)
-        self.assertEqual(self.edit.call_args.kwargs['source'], upload)
-        self.assertEqual(self.edit.call_args.kwargs['references'], tuple(self.paths(user)[1:]))
+        prompt = self.edit.call_args.args[0]
+        self.assertIn('from Image 3 to Image 1, using the palette of Image 2.',prompt)
+        self.assertEqual(self.edit.call_args.kwargs['source'], self.paths(user)[2])
+        self.assertEqual(self.edit.call_args.kwargs['references'], (upload,self.paths(user)[1]))
         self.first.unlink()
         self.second.unlink()
         self.send(id=view['id'], retry=user['id'])
@@ -166,7 +176,7 @@ class WorkflowTurns(unittest.TestCase):
         self.assertEqual(self.edit.call_count, 2)
         original, retry = self.edit.call_args_list
         self.assertEqual(original.kwargs, retry.kwargs)
-        self.assertEqual(retry.args[0], expected)
+        self.assertEqual(retry.args[0], prompt)
 
     def test_unauthorized_paths_stop_before_read_or_render(self):
         with patch.object(local_references, '_copy', side_effect=AssertionError('unexpected file read')) as read:
@@ -219,7 +229,7 @@ class WorkflowTurns(unittest.TestCase):
     def test_new_path_and_previous_image(self):
         first, _, output = self.send()
         previous = self.paths(output)[0]
-        self.plan.return_value = ({'steps':['edit'],'previous':True}, '')
+        self.plan.return_value = ({'steps':['edit'],'previous':True,'base':0}, '')
         self.send(id=first['id'],leaf=output['id'],text=f'Combine {self.second} with the previous image')
         self.assertTrue(self.plan.call_args.args[2])
         self.assertEqual(self.edit.call_args.kwargs['references'],(previous,))
@@ -227,7 +237,7 @@ class WorkflowTurns(unittest.TestCase):
     def test_failed_animation_reuses_checkpointed_photo_and_edit(self):
         text = f'Find a photo of Lake Geneva from 2022, add the balloon in {self.second}, then animate for 15 seconds.'
         plan = dict(steps=['photo','edit','animate'], subject='Lake Geneva', year=2022,
-                    still='Add the supplied balloon above the lake.', motion='Let the balloon float upwards.',
+                    base=2, still='Add the balloon from Image 1 above the lake in Image 2.', motion='Let the balloon float upwards.',
                     seconds=15, sound='generated')
         self.plan.return_value = (plan, 'Balloon above the lake')
         source = 'https://example.org/lake.png'
@@ -243,9 +253,9 @@ class WorkflowTurns(unittest.TestCase):
         self.assertTrue(failed['trace']['photoLookup'])
         self.assertEqual([cp['kind'] for cp in failed['trace']['checkpoints']], ['photo', 'edit'])
         photo, edited = self.paths(failed)
-        self.assertEqual(self.edit.call_args.kwargs['source'], self.paths(user)[0])
-        self.assertEqual(self.edit.call_args.kwargs['references'], (photo,))
-        self.assertEqual(self.edit.call_args.args[0], plan['still'])
+        self.assertEqual(self.edit.call_args.kwargs['source'], photo)
+        self.assertEqual(self.edit.call_args.kwargs['references'], (self.paths(user)[0],))
+        self.assertIn('from Image 2 above the lake in Image 1',self.edit.call_args.args[0])
         self.assertEqual(self.movie.call_args.kwargs['source'], edited)
         self.assertEqual(list(f.GENERATED.iterdir()), [edited])
         self.second.unlink()  # A retry cannot depend on the original desktop drive.
@@ -260,13 +270,14 @@ class WorkflowTurns(unittest.TestCase):
         self.assertEqual(self.movie.call_args.args[:2], (plan['motion'], 'portrait'))
         self.assertEqual(self.movie.call_args.kwargs['source'], edited)
         self.assertTrue(reply['trace']['photoLookup'])
-        self.assertEqual(reply['trace']['imageEngine'], media_profiles.DEFAULTS['normal']['image'])
+        self.assertEqual(reply['trace']['imageEngine'], 'omni8')
         self.assertEqual(reply['trace']['videoEngine'], media_profiles.DEFAULTS['normal']['video'])
         self.assertEqual(reply['trace']['videoSeconds'], 15)
         self.assertEqual(reply['trace']['videoSound'], 'generated')
         self.assertIn(source, reply['content'])
         self.assertTrue(reply['trace']['workflow']['compound'])
-        self.assertEqual(set(self.states(reply['trace']['workflow']).values()), {'done'})
+        self.assertEqual(self.states(reply['trace']['workflow'])['review'], 'skipped')
+        self.assertEqual(self.states(reply['trace']['workflow'])['animate'], 'done')
         photo2, edited2, clip = self.paths(reply)
         self.assertEqual((photo2, edited2), (photo, edited))
         self.assertTrue(clip.is_file() and clip.with_suffix('.jpg').is_file())
@@ -286,9 +297,109 @@ class WorkflowTurns(unittest.TestCase):
         self.assertIn('desktop_python', [x['function']['name'] for x in body['tools']])
         self.assertNotIn(source, json.dumps(body['messages']))
 
+    def test_failed_edit_retries_once_then_stops_before_animation(self):
+        self.plan.return_value=(dict(steps=['edit','animate'],base=2,still='Put Image 1 into Image 2.',
+                                     motion='Float slowly.'),'')
+        self.review.return_value=dict(status='mismatch',summary='The scene was replaced.',
+                                      correction='Keep the base scene intact.')
+        _,_,reply=self.send()
+        self.assertEqual([c.kwargs['engine'] for c in self.edit.call_args_list],['omni8','klein4'])
+        self.movie.assert_not_called()
+        self.assertIn('scene was replaced',reply['content'])
+        self.assertEqual(self.states(reply['trace']['workflow'])['animate'],'skipped')
+        self.assertEqual(self.paths(reply),[])
+        self.assertEqual(list(f.GENERATED.iterdir()),[])
+
+    def test_revised_edit_keeps_only_the_successful_output(self):
+        self.review.side_effect=[dict(status='mismatch',summary='Wrong scene.',correction='Keep framing.'), self.pass_result]
+        _,_,reply=self.send()
+        self.assertIn('Keep framing.',self.edit.call_args.args[0])
+        self.assertEqual(reply['trace']['imageEngine'],'klein4')
+        self.assertEqual(reply['content'],self.pass_result['summary'])
+        self.assertEqual(list(f.GENERATED.iterdir()),self.paths(reply))
+        self.assertEqual(len(self.paths(reply)),1)
+
+    def test_manual_multiple_images_still_bind_roles_and_preserve_explicit_choices(self):
+        _,sources,_=self.send()
+        files=[dict(kind='attachment',id=a['id']) for a in sources['attachments']]
+        options=dict(files=files,picture=True,imageEngine='klein4',pictureShape='square',
+                     text='Put the pattern from Image 1 on the balloon in Image 2.')
+        view,user,reply=self.send(**options)
+        self.assertEqual(self.edit.call_args.kwargs['engine'],'klein4')
+        self.assertEqual(self.edit.call_args.kwargs['shape'],'square')
+        self.assertEqual(self.edit.call_args.kwargs['source'],self.paths(user)[1])
+        self.assertEqual(reply['trace']['imageOrder'],[2,1])
+        self.send(id=view['id'],retry=user['id'])
+        self.assertEqual(self.edit.call_args_list[-1].kwargs,self.edit.call_args_list[-2].kwargs)
+        self.plan.return_value=(dict(steps=['photo','edit'],base=2),'')
+        self.edit.reset_mock()
+        ticket=chat.begin(self.db,dict(**options,_orchestrate=True,_desktop=True,_autoMedia=True))
+        self.assertTrue(chat.lock.acquire(timeout=5))
+        chat.lock.release()
+        self.assertIn('single image',chat.jobs[ticket['job']]['error'])
+        self.lookup.assert_not_called()
+        self.edit.assert_not_called()
+
+    def test_explicit_renderer_and_reviewed_prompts_are_never_silently_changed(self):
+        self.review.return_value=dict(status='mismatch',summary='Wrong scene.',correction='Keep framing.')
+        for options in (dict(imageEngine='klein4'),dict(autoModel=False),dict(promptMode='review')):
+            self.edit.reset_mock()
+            with patch.object(chat.media_prompt,'prepare',return_value='Use the approved version.'):
+                _,_,reply=self.send(**options)
+            self.edit.assert_called_once()
+            self.assertFalse(self.paths(reply))
+
+    def test_ambiguous_transfer_stops_before_render(self):
+        self.plan.return_value=(dict(steps=['edit'],base=-1),'')
+        _,_,reply=self.send()
+        self.edit.assert_not_called()
+        self.assertIn('Which image',reply['content'])
+
+    def test_review_uses_original_numbers_at_both_ui_boundaries(self):
+        def approve(review,job):
+            self.assertIn('Edit Image 2 in place',review['text'])
+            self.assertIn('from Image 1 on the balloon in Image 2',review['text'])
+            return 'Use Image 1 to decorate the balloon in Image 2.'
+        with patch.object(chat.media_prompt,'prepare',side_effect=approve):
+            _,_,reply=self.send(promptMode='review')
+        self.assertIn('Use Image 2 to decorate the balloon in Image 1.', self.edit.call_args.args[0])
+        self.assertEqual(reply['trace']['renderPrompt'],'Use Image 1 to decorate the balloon in Image 2.')
+
+    def test_no_checkpoint_from_sibling_reply(self):
+        import workflow_runner
+        self.plan.return_value = (dict(steps=['edit','animate'],base=2,still='Transfer Image 1 into Image 2.',
+                                       motion='Float up slowly.'), '')
+        self.fail_video=True
+        view,user,first=self.send()
+        _,_,second=self.send(id=view['id'],retry=user['id'],retryFrom='missing')
+        self.assertNotEqual(self.paths(first),self.paths(second))
+        for answer in (first,second):
+            found=workflow_runner._cached(self.db,view['id'],user['id'],answer['id'])
+            self.assertEqual(found['edit'][0],self.paths(answer)[0])
+        self.assertEqual(workflow_runner._cached(self.db,view['id'],user['id'],user['id']),{})
+
+    def test_interrupted_planner_can_reuse_upload_without_reimport(self):
+        token = chat.uid()
+        upload = f.DATA/'uploads'/token
+        Image.new('RGB',(16,16),'green').save(upload,format='PNG')
+        with self.db:
+            self.db.execute('INSERT INTO pending VALUES (?,?,?,?,?,?)',
+                            (token,'sample.png',str(upload),'image/png',upload.stat().st_size,time.time()))
+        self.plan.side_effect=InterruptedError()
+        ticket=chat.begin(self.db,dict(text='Change this to orange.',files=[dict(kind='upload',id=token)],
+                                      _desktop=True,_orchestrate=True,_autoMedia=True))
+        self.assertTrue(chat.lock.acquire(timeout=5))
+        chat.lock.release()
+        self.plan.side_effect=None
+        self.plan.return_value=(dict(steps=['edit']), '')
+        _,_,reply=self.send(id=ticket['chat'],retry=ticket['user'])
+        self.assertEqual(self.edit.call_args.kwargs['source'],upload)
+        self.assertEqual(len(self.paths(reply)),1)
+
     def test_optional_private_preview_and_no_review_fallback(self):
-        feedback=json.dumps({'observation':'The balloon is above the trees.',
-                             'question':'Should the balloon be larger?'})
+        self.review.side_effect=self.actual_review
+        feedback=json.dumps(dict(status='pass',summary='The balloon is above the trees.',language='en',
+                                 scene='preserved',change='visible',correction=''))
         for result in (feedback, 'plain text', TimeoutError()):
             with self.subTest(result=type(result).__name__), patch.object(
                     f, 'config',return_value=dict(model='fixture',name='Test',vision=True)),patch.object(
@@ -305,21 +416,21 @@ class WorkflowTurns(unittest.TestCase):
                     self.assertTrue(reply['trace']['previewReview'])
                     self.assertEqual(status,'done')
                     self.assertIn('above the trees',reply['content'])
-                    self.assertTrue(reply['content'].endswith('larger?'))
+                    self.assertNotIn('?',reply['content'])
                 else:
                     self.assertEqual(status,'skipped')
-                    self.assertTrue(reply['content'].endswith('?'))
+                    self.assertIn('could not verify',reply['content'])
 
     def test_review_uses_only_video_poster_and_never_promotes_model_links(self):
         self.plan.return_value=({'steps':['film']},'A short clip')
         with patch.object(f,'config',return_value=dict(name='Test',vision=True)),patch.object(
-                media_review,'inspect',return_value=('A flower is visible.', 'Use warmer lighting?')) as inspect:
+                media_review,'inspect',return_value=dict(status='pass',summary='A flower is visible.',correction='')) as inspect:
             _, _, reply=self.send(text='Create a movie of a flower')
             self.assertIn('Single-frame preview',reply['content'])
             self.assertEqual(inspect.call_args.args[0],self.paths(reply)[0].with_suffix('.jpg'))
             self.assertTrue(inspect.call_args.args[2])
         for observation in ('<|tool_call>', 'Visit https://invalid.example/path','[link](file:///a)','call:tool{}'):
-            self.assertIsNone(media_review.parse(json.dumps({'observation':observation,'question':'Try again?'})))
+            self.assertIsNone(media_review.parse(json.dumps({'status':'pass','summary':observation})))
 
     def test_only_explicit_visual_questions_import_desktop_images(self):
         self.plan.return_value=({'steps':['answer']},'Image comparison')

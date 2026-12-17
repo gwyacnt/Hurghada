@@ -3,7 +3,7 @@ import contextlib, datetime, json, mimetypes, os, re, secrets, sqlite3, threadin
 from pathlib import Path
 import importer, localtools, control, media_profiles, media_prompt
 import features as f
-import activity, chat_files
+import activity, auto_route, chat_files, reply_language
 import answering, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
 
 DB=importer.DB
@@ -180,6 +180,13 @@ def detail(c,d):
     info.update(conversation_files=assets.get(None,[]),messages=[dict(m,attachments=assets.get(m['id'],[]),trace=traces.get(m['id'])) for m in messages],
                 leaves=leaves,leaf=messages[-1]['id'] if messages else None)
     for message in info['messages']:
+        trace=message.get('trace') or {}
+        if message.get('role')=='user' and trace.get('workflowPlan') and trace.get('sourceImageCount'):
+            import local_references
+            try:
+                trace['reuseText']=local_references.scan(message['content'],offset=trace.get('uploadCount',0))[0]
+            except (ValueError,RuntimeError):
+                pass
         if _legacy_tool_text(message):
             message['invalidToolReply']=True
             message['content']='The model printed a tool request here. It did not run through the app. You can review the original request and send it again.'
@@ -384,7 +391,7 @@ def desktop_access(c,cid,d,job):
 
 def native_tool(c,cid,job,name,args,files):
     if name=='system_info' and job.get('systemInfo'):return job['systemInfo'],None
-    result,photo=control.run(c,cid,name,args,ticket=job['_access'],files=files,cancelled=lambda:job.get('cancel',False))
+    result,photo=control.run(c,cid,name,args,ticket=job['_access'],files=files,job=job,cancelled=lambda:job.get('cancel',False))
     if name=='system_info':job['systemInfo']=result
     return result,photo
 
@@ -400,6 +407,8 @@ def build_context(c,cid,mid,d,job):
     system+=' When quoting identifiers, dates, filenames and numbers, copy every character exactly, including the final digit. For calculations, use Python if available. Check units, assumptions, order of operations and limiting cases before concluding. When reasoning is needed, explain the decisive steps clearly. Never manufacture evidence.'
     if d.get('_autoMedia') and d.get('_modelProfile') in media_profiles.MODES:
         system+=media_profiles.guidance(c,d['_modelProfile'])
+    if d.get('_language'):
+        system+='\nWrite the entire reply, including headings and any follow-up, in '+f.DICTATION_LANGUAGES.get(d['_language'],d['_language'])+'. Preserve requested translations, code, proper names and quotations. Do not copy the language of tools or sources.'
     if pref['memory']:system+='\nUser’s saved notes:\n'+pref['memory'][:4000]
     if project:system+='\nProject: '+project['name']+'\n'+(project['instructions'] or '')[:2200]
     history=[m for m in importer.history(c,cid,mid) if not _legacy_tool_text(m)]
@@ -535,6 +544,8 @@ def build_context(c,cid,mid,d,job):
         body['temperature']=0
     if config['model'].startswith('qwen4-'):
         effort=pref.get('effort','high')
+        if d.get('_auto'):
+            effort='low' if d.get('_experts')==['writing'] and not sources else 'high'
         if effort in ('low','high'):
             # Qwen4 gives an explicit no-thinking template priority over the effort knob.
             body.pop('chat_template_kwargs',None)
@@ -714,16 +725,24 @@ def run(job,d):
     started=time.monotonic()
     pending_media=()
     visual=flow=None
+    if d.get('_desktop') is True:job['_desktop']=True
     saved=False
     def notify(s):job.update(stage=s)
     try:
-        with contextlib.closing(connect()) as c:
+        slot=contextlib.nullcontext() if d.get('_workflow') else auto_route.gate()
+        with slot, contextlib.closing(connect()) as c, contextlib.ExitStack() as lease:
             cid,mid=job['chat'],job['user']
             if d.get('_orchestrate'):
                 import workflow_runner
+                lease.enter_context(auto_route.reasoning(job,d.get('_auto')))
                 flow=job['_progress']=workflow_runner.Progress(job)
-                if d.get('_dispatch'):
+                if d.get('_pinnedEdit'):
+                    visual=workflow_runner.explicit_edit(c,d,job)
+                elif d.get('_dispatch'):
                     visual=workflow_runner.route(c,d,job)
+                    # Preserve the selected creative voice for pure writing in the alternate profile.
+                    if d['_modelProfile']=='unrestricted' and d.get('_experts')==['writing']:
+                        lease.close()
             # Name the chat while the local engine is available, before a long
             # answer or a render pauses it. Never hold a DB write lock over inference.
             first=d.pop('_titleSource',None)
@@ -742,7 +761,7 @@ def run(job,d):
             outputs=[]
             latest=None
             media_options={'source':d['_mediaSource']} if d.get('_mediaSource') else {}
-            if d.get('video') or d.get('picture'):
+            if not visual and (d.get('video') or d.get('picture')):
                 if flow:
                     if d.get('video'):flow.begin('animate' if media_options else 'film',media_profiles.VIDEO_NAMES[d['videoEngine']])
                     else:flow.begin('edit' if media_options else 'draw',media_profiles.image_name(d['imageEngine'],bool(media_options)))
@@ -925,10 +944,18 @@ def run(job,d):
                 if d.get('continue'):
                     trace['continuedFrom']=d['continue']
                     trace['priorUsage']=d.get('_priorUsage')
+            if not visual and d.get('_language') and not (d.get('_resume') or d.get('sources') or job.get('web')):
+                answer=reply_language.finish(answer,d['_language'],job)
             f.validate_model_text(answer)
             if flow:
                 flow.end()
                 trace['workflow']=job['workflow']
+            lease.close()
+            if job.get('cancel'):raise InterruptedError()
+            trace['seconds']=round(time.monotonic()-started,2)
+            if job.get('restartWarning') and not trace.get('restartWarning'):
+                trace['restartWarning']=True
+                answer+='\n\nThe selected chat model could not restart. Choose Start model in Settings.'
             job['stage']='Saving reply'
             timeline=activity.snapshot(job)
             if timeline:trace['activity']=timeline
@@ -1023,6 +1050,7 @@ def _begin(c,d):
         d['_dispatch']=bool(d.get('_orchestrate') and not d.get('_resume') and (
             d.get('_savedPlan') or original.get('intakePending') or
             not (d.get('retry') or d.get('textOnly') or d.get('sources') or d.get('picture') or d.get('video'))))
+        d['_auto']=bool(d['_dispatch'] and d.get('autoModel',True) is True)
         if d['_dispatch']:
             if type(d.get('video',False)) is not bool or type(d.get('picture',False)) is not bool:
                 raise ValueError('Choose a valid image or video option.')
@@ -1031,6 +1059,9 @@ def _begin(c,d):
             d['_accessRevision']=control.revision()
         else:
             _prepare_media(c,d,original)
+            if d.get('_orchestrate') and d.get('picture') and d.get('_mediaRefs'):
+                d['_pinnedEdit']=True
+                d['_auto']=d.get('autoModel',True) is True
         if not d.get('video') and not d.get('picture') and not f.online():raise ValueError('The engine is still starting. Your draft is unchanged.')
         cid=d.get('id')
         body=d.get('text','').strip()
@@ -1078,6 +1109,10 @@ def _begin(c,d):
 
 def run_workflow(title,prompt):
     """Run one user-enabled schedule through the same authenticated local inference engine."""
+    with auto_route.gate(wait=True):
+        return _scheduled_turn(title,prompt)
+
+def _scheduled_turn(title,prompt):
     init()
     if not f.online() and not f.service('start'):raise RuntimeError('Model failed to start.')
     for _ in range(120):

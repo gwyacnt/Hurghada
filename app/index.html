@@ -46,7 +46,6 @@
     <header>
       <button id="expand" class="icon" title="Open sidebar" aria-label="Open sidebar" data-icon="panel"></button>
       <div id="title"></div>
-      <button id="model" title="Model and connection"><span class="dot"></span><span id="modelName">Connecting</span><i data-icon="down"></i></button>
       <button id="quickNew" aria-label="New chat" title="New chat" class="icon" data-icon="write"></button>
       <button id="openInfo" type="button" class="icon" title="Open chat sidebar" aria-label="Open chat sidebar" aria-controls="chatInfo" aria-expanded="false" data-icon="panelRight"></button>
     </header>
@@ -67,10 +66,11 @@
           <button class="primary" id="missing">Import history</button>
           <button class="danger-text" id="removeTitle">Remove title</button>
         </section>
-        <button type="button" id="returnToReview" hidden><i data-icon="write"></i>Return to prompt review<i data-icon="arrow"></i></button>
+        <div id="approvals"></div>
+        <button type="button" id="returnToReview" hidden><i data-icon="write"></i>Return to review<i data-icon="arrow"></i></button>
         <form id="composer">
           <div id="attachments"></div>
-          <textarea id="draft" rows="1" dir="auto" placeholder="Message Local AI" aria-label="Message Local AI"></textarea>
+          <textarea id="draft" rows="1" dir="auto" placeholder="Ask anything" aria-label="Message Local AI"></textarea>
           <div id="voiceProblem" hidden>
             <span id="voiceError" role="status"></span>
             <button type="button" class="click" id="voiceConfigure">Dictation settings</button>
@@ -88,12 +88,11 @@
             </div>
           </div>
           <div class="controls">
-            <button type="button" class="icon" id="add" data-icon="plus" title="Attach files or create media" aria-label="Attach files or create media" aria-haspopup="dialog"></button>
-            <button type="button" id="tools"><i data-icon="sliders"></i>Tools</button>
+            <button type="button" class="icon" id="add" data-icon="plus" title="Add files, tools and settings" aria-label="Add files, tools and settings" aria-haspopup="dialog"></button>
+            <button type="button" id="model" aria-haspopup="dialog" title="Choose model"><span id="modelName">Auto</span></button>
             <div class="push" id="hint" role="status"></div>
             <div class="voice-buttons">
               <button type="button" id="mic" class="icon" data-icon="mic" title="Dictate (Ctrl+Shift+D)" aria-label="Dictate" hidden></button>
-              <button type="button" id="micSettings" class="icon" data-icon="down" title="Dictation settings" aria-label="Dictation settings" aria-haspopup="dialog"></button>
             </div>
             <button id="send" class="icon" aria-label="Send message" title="Send message" data-icon="up" disabled></button>
           </div>
@@ -105,24 +104,30 @@
             <button type="button" id="renderSound" aria-haspopup="dialog"><i data-icon="volume"></i><span></span><i data-icon="down"></i></button>
             <button type="button" id="renderPromptMode" aria-haspopup="dialog"><i data-icon="write"></i><span></span><i data-icon="down"></i></button>
           </div>
-          <div id="composerOptions" role="group" aria-label="Chat options">
-            <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>
-            <button type="button" id="agentMode" aria-haspopup="dialog" title="Agent delegation"><i data-icon="agents"></i><span id="agentLabel">Auto agents</span><i data-icon="down"></i></button>
-            <button type="button" id="profileMode" role="switch" aria-label="Unrestricted model mode" aria-checked="false" title="Switch model mode"><span class="modeTrack" aria-hidden="true"></span><span id="profileLabel">Normal</span></button>
-          </div>
           <div id="footnote"></div>
         </div>
         <section id="resume"></section>
       </div>
     </div>
   </main>
+  <div id="optionDock" hidden>
+    <div id="moreOptions">
+      <button type="button" class="row" id="tools"><i data-icon="sliders"></i>Tools and skills</button>
+      <button type="button" class="row" id="micSettings"><i data-icon="mic"></i>Dictation settings</button>
+      <div id="composerOptions" role="group" aria-label="Chat options">
+        <button type="button" id="webMode" title="Web search options" aria-haspopup="dialog"><i data-icon="globe"></i><span id="webLabel">Web on</span><i data-icon="down"></i></button>
+        <button type="button" id="agentMode" aria-haspopup="dialog" title="Agent delegation"><i data-icon="agents"></i><span id="agentLabel">Auto agents</span><i data-icon="down"></i></button>
+        <button type="button" id="profileMode" role="switch" aria-label="Unrestricted model mode" aria-checked="false" title="Switch model mode"><span class="modeTrack" aria-hidden="true"></span><span id="profileLabel">Normal</span></button>
+      </div>
+    </div>
+  </div>
   <div id="chatMenu" role="menu" aria-label="Chat options" hidden></div>
   <button id="infoShade" type="button" tabindex="-1" aria-label="Close chat sidebar" hidden></button>
   <aside id="chatInfo" aria-labelledby="infoHeading" hidden>
     <div class="info-head"><h2 id="infoHeading">Chat details</h2><button class="icon" id="closeInfo" title="Close chat sidebar" aria-label="Close chat sidebar" data-icon="x"></button></div>
     <div class="info-tabs" role="tablist" aria-label="Chat details">
       <button type="button" id="overviewTab" role="tab" aria-controls="infoBody" aria-selected="true">Overview</button>
-      <button type="button" id="resourcesTab" role="tab" aria-controls="infoBody" aria-selected="false" tabindex="-1">Files &amp; links</button>
+      <button type="button" id="resourcesTab" role="tab" aria-controls="infoBody" aria-selected="false" tabindex="-1">Files</button>
       <button type="button" id="activityTab" role="tab" aria-controls="infoBody" aria-selected="false" tabindex="-1">Activity</button>
     </div>
     <div id="infoBody" role="tabpanel" aria-labelledby="overviewTab" tabindex="0"></div>

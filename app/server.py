@@ -4,9 +4,9 @@ import contextlib, hashlib, hmac, http.cookies, http.server, json, mimetypes, os
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 import stat
-import chat, features as f, importer, localtools, control, mobile as phone, threading
+import chat, features as f, importer, localtools, control, mobile as phone, threading, approvals
 from markdown_it import MarkdownIt
-import flowchart, evidence, answering, dictation, model_profiles, stats, media_profiles
+import auto_route, flowchart, evidence, answering, dictation, model_profiles, stats, media_profiles
 
 PORT=18765
 HOST='127.0.0.1:'+str(PORT)
@@ -90,6 +90,19 @@ def choice(c,d):
     return chat.preferences(c)
 
 def api(c,key,d):
+    try:
+        review=None
+        if key in ('desktop','python') and (d.get('inlineReview') is True or 'permissionToken' in d):
+            review=approvals.manual(key,d)
+        return _api(c,key,d,review)
+    except approvals.Review as challenge:
+        return challenge.response
+
+def _api(c,key,d,review):
+    if key=='permission':
+        if d.get('_desktop') is not True:raise ValueError('Review this request on the desktop.')
+        if not isinstance(d.get('id'),str):raise ValueError('Choose an active request.')
+        return approvals.decide(chat.jobs.get(d['id']),d)
     if key=='screenshot':
         if d.get('_desktop') is not True:raise ValueError('Screenshots are available on the desktop only.')
         return control.capture_draft(c)
@@ -125,28 +138,29 @@ def api(c,key,d):
         cid=d.get('id')
         if d.get('draft') is True or d.get('desktopDraft'):
             pending=control.draft(d,new=True)
-            settings=control.configure(c,pending,d)
+            settings=control.configure(c,pending,d,review=review)
             return dict(settings,desktopDraft=pending.token if settings['override'] else '')
         if cid:chat.getrow(c,'SELECT id FROM chats WHERE id=?',(cid,))
         if not cid and 'mode' in d and 'defaultMode' not in d:
             cid=chat.uid()
             def create():
                 c.execute("INSERT INTO chats VALUES(?,?,?,?,?,'local',NULL)",(cid,'New chat',d.get('project') or None,time.time(),time.time()))
-            return dict(control.configure(c,cid,d,create=create),id=cid)
-        return control.configure(c,cid,d)
+            return dict(control.configure(c,cid,d,create=create,review=review),id=cid)
+        return control.configure(c,cid,d,review=review)
     if key=='models':return options()
     if key in ('switch','profiles'):
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
         try:
             if key=='switch' and 'id' not in d:raise ValueError('Choose a model.')
-            prefs=model_profiles.apply(c,d,options())
+            with auto_route.gate():prefs=model_profiles.apply(c,d,options())
         finally:chat.lock.release()
         return media_profiles.status(c,status(),prefs)
     if key=='power':
         if d.get('action') not in ['start','stop','restart']:raise ValueError('Unknown action.')
         if not chat.lock.acquire(False):raise ValueError('Wait for the current task to finish.')
         try:
-            if not f.service(d['action']):raise ValueError('Could not control the model service.')
+            with auto_route.gate():
+                if not f.service(d['action']):raise ValueError('Could not control the model service.')
             return media_profiles.status(c,status(),model_profiles.read(c))
         finally:chat.lock.release()
     if key=='list':return chat.list_chats(c,d)
@@ -212,6 +226,7 @@ def api(c,key,d):
         if not rows:raise ValueError('Search returned no usable HTTPS links. Try another query.')
         return rows
     if key=='send':
+        if type(d.get('autoModel',True)) is not bool:raise ValueError('Choose whether to select the model automatically.')
         d.pop('_approvedDraft',None)
         if d.get('desktopDraft'):
             with control.sending_draft(d):return chat.begin(c,d)
@@ -225,8 +240,11 @@ def api(c,key,d):
         j=chat.jobs.get(d['id'])
         if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')
         if key=='stop': j['cancel']=True
-        result={name:value for name,value in j.items() if not name.startswith('_')}
-        if not d.get('_desktop'):
+        result={name:value for name,value in j.copy().items()
+                if not name.startswith('_') and name not in ('command','permission')}
+        if d.get('_desktop') is True:
+            result.update(approvals.snapshot(j))
+        else:
             result.pop('systemInfo',None)
             if result.get('trace'):result['trace']={k:v for k,v in result['trace'].items() if k!='systemInfo'}
         return result
@@ -247,7 +265,7 @@ def api(c,key,d):
             ticket=(execution,control.revision())
             if execution not in ('ask','full') or control.state(c,cid)['mode']!=execution:
                 raise ValueError('Desktop access changed. Reopen Python to check the current setting.')
-            output,_=control.run(c,cid,'desktop_python',{'code':d['code']},ticket=ticket)
+            output,_=control.run(c,cid,'desktop_python',{'code':d['code']},ticket=ticket,review=review)
             return {'output':output}
         return {'output':localtools.run_python(str(d['code'])[:16000])[:32000]}
     raise ValueError('Unknown action.')
@@ -380,7 +398,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route=urlparse(self.path).path
         if not route.startswith('/api/'):return self.denied()
         key=route[len('/api/'):]
-        if self.mobile and key in ('screenshot','login','close-window','schedule','desktop','phone','pairing','revoke-phone','rotate-phone','activate-tailnet'):return self.denied()
+        if self.mobile and key in ('permission','screenshot','login','close-window','schedule','desktop','phone','pairing','revoke-phone','rotate-phone','activate-tailnet'):return self.denied()
         try:
             size=int(self.headers.get('Content-Length','-1'))
             limit={'import':16*1024**3,'upload':MAX_FILE,'dictate':6*1024**2}.get(key,1024**2)
@@ -444,6 +462,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     os.umask(0o077)
+    auto_route.recover()
     chat.init()
     httpd=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
     threading.Thread(target=phone.run,args=(Handler,),daemon=True).start()

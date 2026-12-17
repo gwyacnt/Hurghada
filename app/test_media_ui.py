@@ -452,7 +452,7 @@ async function exercise(){
  const twoPhotos={...original,content:'Synthetic reference set',trace:{picture:true,sourceImage:true,sourceImageCount:2,imageEngine:'klein9'},
                   attachments:[{...source,id:'b'}, {...source,id:'a'}]};
  const numberedTurn=addTurn(twoPhotos);
- check(numbers(numberedTurn)==='1,2','saved photos numbered in conversation order');
+ check(numbers(numberedTurn)==='1,2'&&numberedTurn.querySelectorAll('.user-thumbnails .image-card').length===2,'ordered saved reference thumbnails');
  find(numberedTurn,'Edit prompt').click();
  check(pendingNames()==='b,a'&&$('renderModel').textContent==='FLUX.2 Klein 9B','edit prompt keeps both references and renderer');
  await send();
@@ -461,7 +461,7 @@ async function exercise(){
  const lookup=addTurn({...reply,trace:{photoLookup:true},attachments:[source],html:'<p>Test photo · <a href="https://example.invalid/">Source</a></p>'});
  check(lookup.querySelectorAll('.image-card').length===1&&lookup.querySelector('.image-card + .body a')?.rel.includes('noreferrer')&&
        lookup.querySelector('.photo-caption')&&!find(lookup,'Reuse prompt'),'lookup places one photo above linked caption');
- check(imageReply.querySelector('.body + .image-card')&&!imageReply.querySelector('.photo-caption'),'ordinary image order unchanged');
+ check(imageReply.querySelector('.image-card + .body')&&!imageReply.querySelector('.photo-caption'),'generated image appears above its summary');
  find(imageReply,'Reuse prompt').click();
  check(pendingNames()==='b,a'&&draft.value===twoPhotos.content,'image result reuses ordered references');
  chat.messages=previousMessages;
@@ -567,6 +567,7 @@ async function exercise(){
  const editor=$('reviewPrompt'),pane=editor.closest('.prompt-review'),generate=find(pane,'Generate');
  check(editor.value===proposal.proposed&&pane.querySelector('.review-original p').textContent===proposal.original&&
        !pane.querySelector('tag,b')&&pane.textContent.includes('15 minutes'),'review includes original and safe editable proposal');
+ check($('approvals').contains(pane)&&pane.getBoundingClientRect().bottom<=$('composer').getBoundingClientRect().top+1,'approval above composer');
  within(pane);within(pane.querySelector('.review-actions'));within($('messages'));
  editor.value='   ';editor.dispatchEvent(new Event('input'));check(generate.disabled,'blank approval rejected');
  editor.value='x'.repeat(16001);editor.dispatchEvent(new Event('input'));check(generate.disabled,'prompt length limit');
@@ -597,7 +598,7 @@ async function exercise(){
  check(!$('reviewPrompt')&&document.querySelector('.media-progress')&&approvals.length===3,'old poll does not bring back approval');
  reviewState.done=true;await resumed.pending;
  const freshReview=await resumeReview(proposal);
- const abandon=find($('messages').querySelector('.prompt-review'),'Cancel');abandon.click();abandon.click();
+ const abandon=find($('approvals').querySelector('.prompt-review'),'Cancel');abandon.click();abandon.click();
  await freshReview.pending;
  check(cancelled===1&&approvals.length===3&&!job&&!$('reviewPrompt'),'cancel without generating');
  for(const promptMode of ['enhanced','review']){

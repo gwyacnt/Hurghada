@@ -45,17 +45,17 @@ class TestMobile(unittest.TestCase):
  def test_privilege_gates(self):
   with self.assertRaises(ValueError):server.api(None,'desktop',{'mode':'full','_desktop':False})
   with self.assertRaises(ValueError):server.api(None,'desktop',{'defaultMode':'full','_desktop':False})
- def test_terminal_cancel(self):
-  with tempfile.TemporaryDirectory() as td,patch('builtins.input',return_value=''),patch('builtins.print'),patch.object(control.subprocess,'run') as run:
+ def test_terminal_missing_confirmation(self):
+  with tempfile.TemporaryDirectory() as td,patch('builtins.print'),patch.object(control.subprocess,'run') as run:
    script=Path(td)/'request.sh';script.write_text('id -u')
    control.terminal_review(script)
    run.assert_not_called()
    self.assertFalse((script.parent/'result').exists())
  def test_terminal_confirm_one_command(self):
-  with tempfile.TemporaryDirectory() as td,patch('builtins.input',return_value='RUN'),patch('builtins.print'),patch.object(control.subprocess,'run') as run:
+  with tempfile.TemporaryDirectory() as td,patch('builtins.print'),patch.object(control.subprocess,'run') as run:
    script=Path(td)/'request.sh';script.write_text('id -u')
    run.return_value.returncode=0
-   control.terminal_review(script)
+   control.terminal_review(script,digest=hashlib.sha256(b'id -u').hexdigest())
    run.assert_called_once()
    self.assertEqual(run.call_args.args[0],['/usr/bin/sudo','-k','--','/bin/bash','--noprofile','--norc','-s'])
    self.assertEqual(run.call_args.kwargs['input'],b'id -u')

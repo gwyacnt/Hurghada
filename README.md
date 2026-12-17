@@ -18,7 +18,7 @@ With a Git checkout, `./setup` and `./.setup` run the same installer. Setup brin
 
 You need an internet connection during setup and administrator access for missing system packages. Debian may ask for your password and confirmation. A user without access to the GPU devices may need an administrator to grant access and a fresh login. Setup leaves accounts and device permissions alone. Keep your models, credentials and chat databases outside the source checkout.
 
-Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. Switch modes below the composer. The app uses one resident chat model across all chats and the paired phone. These are the defaults on a fresh, complete install.
+Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. Click **+** in the message box to switch between **Normal** and **Unrestricted**. The PC runs one chat model at a time for the desktop and paired phone. These are the profile defaults on a fresh install.
 
 | Mode | Chat · 16,384 tokens | Images and edits | Video · 10 seconds with sound |
 | --- | --- | --- | --- |
@@ -29,22 +29,36 @@ Change chat assignments in **Settings and tools → Model → Apply models**. To
 
 Web search and local tools are on by default. Local media rendering needs no online service. Switching models preserves the current web, microphone and desktop settings. Each chat model can decline requests. Desktop access has its own controls. Setup saves the verified [Android companion](PHONE.md) in the installation’s `android` directory. Account imports, phone pairing and system shutdown permissions are separate user choices. The installer cannot copy another installation’s personal settings, fonts, keys or conversations.
 
-Select the **bar chart** next to the model for context, branch totals, speed, VRAM and RAM. Change Qwen4 reasoning between Off, Low and High in Model settings. The Gemma installer converts the original BF16 checkpoint on the CPU and compares all 11,959,730,224 source values before removing the redundant download. Its conversion needs up to 55 GB of the space estimate above.
+Select the **bar chart** in the header to inspect context use, token counts, speed, VRAM and RAM. The Gemma installer converts the original BF16 checkpoint on the CPU and compares all 11,959,730,224 source values before removing the redundant download. Its conversion needs up to 55 GB of the space estimate above.
+
+## Choose a model
+
+**Auto** is selected when you open the app. In ordinary chat, it uses Qwen4 when installed for planning, checking and most answers. Qwen4 uses High effort by default and Low for straightforward writing. In Unrestricted mode, pure writing requests use the chat model assigned to that mode. Temporary model switches can take time and leave your profile settings intact.
+
+Click **Auto** beside the microphone to choose a model manually. This turns off automatic engine selection. Select **Auto** again to restore it. Set manual Qwen4 effort in **Settings and tools → Model**. The **+** menu also holds tools, desktop access, web search, delegation and dictation settings.
+
+For visual requests, [automatic routing](app/auto_route.py) prefers installed Omni Turbo for multiple images or requested lettering. Other images normally use the mode’s Klein editor. Video choices depend on the mode, duration, sound and available models. Use the explicit creation controls to pick a particular renderer.
 
 ## Send a multi-step request
 
 Send one message in either **Normal** or **Unrestricted**. For example, attach a photo of a desk and a photo of a lamp, then ask “Place the lamp from the second picture on the desk in the first. Then animate the result for five seconds with sound. Keep the camera still and let the lamp flicker.”
 
-1. The active local chat model proposes a plan and, for a new conversation, a title. The app validates the steps against its available actions. Your model and access settings determine what can actually run.
-2. Expand the progress list to see pending, running and completed steps, the active model, elapsed time and any failure. The same view is available on the phone. Activity reports what ran and keeps the model’s private reasoning out of the conversation.
-3. For an edit followed by animation, the app passes the saved image directly to the video renderer. It can also find a public photo first or research the requested visual subject. A request can produce one still and one video. The chat engine pauses once during consecutive renders to free GPU memory.
-4. Open the resulting files in the reply. If a later step fails, **Try again** can reuse a verified photo or image from that attempt. You can also send a follow-up to change the result. If the active chat model supports vision, it reviews a local thumbnail of the finished image or a single video preview frame and can suggest a specific adjustment. Review the details yourself. The model can miss errors, and a single frame cannot verify motion or sound.
+1. The planner proposes a plan and, for a new conversation, a title. The app validates the steps against its available actions. Your model and access settings determine what can actually run.
+2. Click the current operation to see steps, model names and elapsed time. After completion, expand **Worked for…** to review them. The same progress view is available on the phone.
+3. The app can research a subject or retrieve a public photo before editing. The editor and video renderer run separately so the chat model can check the still before animation. An uncertain visual match stops the request before video rendering.
+4. The finished files appear above the reply. If a later step fails, **Try again** can reuse a verified photo or image. You can also send a follow-up to change the result.
+
+For a clear edit mismatch, Auto can try one correction, using another compatible editor if available. Explicit renders, manual model selection, prompt **Review** and retries skip this extra attempt. Inspect the result yourself. A model can miss visual errors, and a single video preview frame cannot verify motion or sound.
 
 On the desktop you can paste absolute image paths or local file URLs directly into a message. Put each path on its own line or in quotes. Enable **Allow local tools** and choose **Review commands** or **Full access**. Review mode asks before copying. The app makes private copies in the chat and leaves the originals untouched. Uploaded images come first, then paths in reading order. To correct a rejected or unavailable path, send a new message. In Isolated mode or on the phone, use attachments. If an older reply printed a tool request, choose **Review original request**, check the text and send it again. The app preserves the original message in the database and never runs a printed tool call.
 
 ## Create and edit media
 
-Describe what you want in a normal message. Attach up to eight files in a message. For an edit, select up to four images together and refer to them by the numbers on the thumbnails. The first sets the default output shape. The image editor receives the images in that order. Use one image for a video or a selected-area edit. You can also refer to the latest local picture on the current chat branch. For new media without a picture, **+ → Create image** and **+ → Create video** open the creation controls. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
+You can attach up to eight files in one message, including up to four images for an edit. Refer to the numbered thumbnails in upload order. Name the destination picture and what to take from each reference. For example, “Move the lamp from Image 1 into Image 2. Keep the room in Image 2.” The app can put the destination first for the editor while keeping the original numbers in chat. Use one image for a video or a selected-area edit. You can also refer to the latest local picture on the current chat branch.
+
+To choose a renderer yourself, start with **+ → Create image** or **+ → Create video** before attaching a picture. Choose the renderer, duration or sound below the message box and select **Use for this draft**. **Use defaults** restores the mode’s settings. The chat model pauses during rendering to free GPU memory and restarts afterward. You can follow progress or stop a render in chat.
+
+To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**.
 
 ### Find an existing photo
 
@@ -54,7 +68,7 @@ With web access on, ask for a photo of a named public subject in a regular chat 
 
 **Qwen Image 2.1 Omni Turbo** generates an image from text or edits one to four uploaded images using an eight-step adapter. The [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE) limits use to noncommercial research and evaluation unless you obtain a separate license. Review the [component terms](CREDITS.md#media-model-terms) before downloading.
 
-Run `./setup --with-omni-turbo`. Setup keeps your current model choices. To try it once, choose **+ → Create image**, attach your reference images if editing, click the model in the composer, select Omni Turbo and choose **Use for this draft**. To save it for a profile, open **Settings and tools → Media**. Choose **Image model** for new images or **Image to image** for edits, then **Save media defaults**.
+Run `./setup --with-omni-turbo`. Setup keeps your current model choices. To try it once, choose **+ → Create image**, attach your reference images if editing, click the renderer below the message box, select Omni Turbo and choose **Use for this draft**. To save it for a profile, open **Settings and tools → Media**. Choose **Image model** for new images or **Image to image** for edits, then **Save media defaults**.
 
 For a combined edit, name each subject and give its image number. Specify which details to keep and where each subject belongs. Check the result for omissions, duplicates and changes in framing. A selected-area edit takes one reference.
 
@@ -66,11 +80,11 @@ Review the [model terms](CREDITS.md#media-model-terms), then run `./setup --with
 
 ### Choose how to handle prompts
 
-In **Settings → Media**, choose **Prompt mode** for Normal or Unrestricted, then select **Save media defaults**. This applies to new images, edits, videos and animations, including requests recognized from an ordinary message. For one request, choose **Create image** or **Create video**, click the prompt setting below the composer and choose **Use for this draft**.
+In **Settings and tools → Media**, choose **Prompt mode** for Normal or Unrestricted, then select **Save media defaults**. This applies to new images, edits, videos and animations, including requests recognized from an ordinary message. For one request, choose **Create image** or **Create video**, click the prompt setting below the composer and choose **Use for this draft**.
 
-- **Original** sends your wording directly to the renderer. This is the default.
+- **Original** skips the optional rewrite. For combined edits and multi-step requests, the planner still separates instructions for each stage and aligns the image numbers with the renderer’s input order. This is the default.
 - **Enhanced** asks the active local chat model to refine the wording and renders immediately. The model may change details. If it cannot produce a valid draft, the app stops.
-- **Review** shows both versions. Edit the suggestion and select **Generate**, choose **Use original** to render your own words immediately, or select **Cancel**. The app waits up to 15 minutes without rendering and holds the current task slot. If the rewrite fails, you can still edit and approve the original. Retrying a reviewed request requires fresh approval.
+- **Review** shows both versions above the message box. Edit the suggestion and select **Generate**, choose **Use original** to render your own words immediately, or select **Cancel**. The app waits up to 15 minutes without rendering and holds the current task slot. If the rewrite fails, you can still edit and approve the original. Retrying a reviewed request requires fresh approval.
 
 The rewriter receives the message and media settings, including whether there is a reference or selection. It has no access to the source image, earlier messages, web search or desktop tools. Your message stays in chat. Expand **Enhanced prompt used** or **Reviewed prompt used** below a result to inspect and copy the wording sent to the renderer.
 
@@ -133,13 +147,13 @@ For a **Titles only** entry, open it and choose **Remove title**. This only remo
 
 A spinner marks work in progress. A blue dot marks a new reply until it appears in a focused chat. These markers and pins are shared with paired devices.
 
-Use the panel button at the upper right for a conversation outline, files, links and **Activity**. Enable **Show thinking** to put expandable progress details alongside replies. These report observed steps, time and model-reported token counts when available. They do not contain hidden reasoning. Older messages may have limited statistics.
+Open the right sidebar to find **Outputs** and **Sources** for the current branch under **Files**. **Overview** has a conversation outline. **Activity** shows steps, timing and model-reported token counts when available. Choose **Show thinking** for expanded live activity. This displays public operations without exposing private reasoning. Older messages may have limited statistics.
 
 ## Dictation
 
 Desktop capture uses the audio service in your signed-in session. It works with PulseAudio or PipeWire’s PulseAudio compatibility service (`pipewire-pulse`). Setup installs Debian’s `pulseaudio-utils` for input selection (`pactl`) and recording (`parec`). It includes local Whisper Base transcription by default. Use `./setup --skip-voice` to omit Whisper and keep the microphone test and read-aloud.
 
-1. Open **Settings and tools → Dictation**, or click the arrow beside the microphone. Choose **System default** or a specific **Microphone**. If that input disconnects, reconnect it or choose another and click **Refresh inputs**.
+1. Open **+ → Dictation settings** or **Settings and tools → Dictation**. Choose **System default** or a specific **Microphone**. If that input disconnects, reconnect it or choose another and click **Refresh inputs**.
 2. Click **Test microphone** and speak. Watch the level meter for up to 10 seconds. The test discards the audio without transcribing it. If the meter stays flat, check the mute switch and system input volume.
 3. Choose **Spoken language** or **Automatic detection**, set a **Recording limit** of 30 seconds to 3 minutes, then click **Save dictation settings**.
 4. Click the microphone or press **Ctrl+Shift+D** to start. Click the checkmark or use the shortcut again to finish. Press **Esc** while recording to discard. The recording ends automatically at the limit. Review the transcript in the draft before sending it.
@@ -148,25 +162,25 @@ The app keeps audio in memory and transcribes it on the PC. The [paired Android 
 
 ## Delegate a question
 
-Use the **Auto agents** control below the composer, or **Settings and tools → Tools → Agent delegation**. The choice applies across chats. **Auto agents** lets the local planner select up to three specialties across research, software, systems, data analysis, writing, design, science and independent review. A single specialty guides the main answer. For multiple specialties, each gets a separate pass. **Agents on** requests independent checks on eligible turns, including short questions. **Agents off** keeps the main assistant and the normal routing of media requests.
+Choose **+ → Auto agents** or **Settings and tools → Tools → Agent delegation**. The choice applies across chats. **Auto agents** lets the local planner select up to three specialties across research, software, systems, data analysis, writing, design, science and independent review. A single specialty guides the main answer. For multiple specialties, each gets a separate pass. **Agents on** requests independent checks on eligible turns, including short questions. **Agents off** keeps the main assistant and the normal routing of media requests.
 
 For example, when comparing two proposals, the planner can ask the **Analyst** to check the totals and the **Reviewer** to look for missing assumptions. They use the same local model one at a time, with separate contexts. With tools enabled, each may request one read-only lookup in supplied text, attachment previews or already retrieved sources. The Analyst and Data analyst can use that request for arithmetic. Workers cannot browse, run commands, open other files or change desktop permissions. The main assistant handles any authorized actions and combines the findings into one reply.
 
-Expand the agent report beneath a reply to see roles, status, tool counts and available token totals. Extra passes take time and can repeat the same mistake. If a check fails, the main assistant can continue. Direct renders, recording previews, continued answers and scheduled workflows skip delegation.
+Expand **Worked for…** and the agent report beneath a reply to see roles, status, tool counts and available token totals. Extra passes take time and can repeat the same mistake. If a check fails, the main assistant can continue. Direct renders, recording previews, continued answers and scheduled workflows skip delegation.
 
 ## Explanations, source links and diagrams
 
-Qwen4 now defaults to **High** reasoning. The model can use up to 4,096 reasoning tokens within an 8,192-token completion. The app checks long prompts against the running engine’s token counter and makes room for a reply. This can leave older turns out of the model input. The original conversation stays in your local database. Choose **Low** or **Off** in Model settings to reduce reasoning time.
+Qwen4 now defaults to **High** reasoning. The model can use up to 4,096 reasoning tokens within an 8,192-token completion. The app checks long prompts against the running engine’s token counter and makes room for a reply. This can leave older turns out of the model input. The original conversation stays in your local database. When you choose Qwen4 manually, use **Low** or **Off** in Model settings to reduce reasoning time.
 
 - **Web on** is the default. The local model decides whether a request needs research or a clarification. Local calculations and writing can stay on the PC. A question with both a desktop inspection and a public research request can use both, provided desktop access and local tools are enabled.
 - **Research** breaks a question into facts to check. The planner tries to preserve exact names, check each side of a comparison and search for exceptions. It can run up to three passes for a simple question or five for a complex one. On sparse results it can try up to two shorter searches per pass, using words from the public queries. The reader can open public HTTPS pages and extract text from PDFs up to 4 MB in the isolated document worker. A search result and a verified page are labeled separately.
 - **High reasoning** gives the planner and source reviewer separate thinking budgets. For each requirement, the app checks that a supporting excerpt actually occurs in a page it opened. A match confirms the text is present. The model still has to judge whether that text supports the claim. The final review checks the exact request, calculations and citations. On longer general or research answers with sources, an optional final check can trim one unrelated closing paragraph. It can only return an existing prefix of the reply. These extra calls take time and can still miss a fact or draw a wrong conclusion.
 - **Inspect the evidence** by opening a numbered citation or **Search and excerpts** under the answer. The saved record includes search terms, time, pages and passages. A search snippet has a different label from a page the app opened. Weak or incomplete evidence is flagged. Using the same model to check its own work cannot guarantee correctness. Timings depend on the question and the available evidence.
-- **Web auto** favors short factual lookups. **Web off** stops automatic internet requests. The globe under the message box controls this preference across chats. The standalone search panel is always an explicit request to send your query.
+- **Web auto** favors short factual lookups. **Web off** stops automatic internet requests. Use **+ → Web on** to change the preference across chats. The standalone search panel is always an explicit request to send your query.
 - **Choose search providers** by editing the installed copy of [search_providers.json](app/search_providers.json). It is an ordered list of public HTTPS endpoints with HTML, JSON or RSS format settings. A fresh setup includes DuckDuckGo, FreeSerp’s web index, Mwmbl and Bing RSS. Only the public search phrases are sent to those providers. To pace a provider, use the optional string field `interval_ms` in its configuration. An upgrade keeps your provider list. Compare it with the linked file to opt into any new provider. Remove entries you do not want or use an empty array to disable these providers. The app reads this file for each search. Updates preserve your installed configuration. A user-supplied link can still be fetched with Web on. Use Web off to disable all automatic lookups.
 
 - **Research the web** lets you submit an exact query even with automatic research off. Choose **Add results to draft** to attach search snippets. Prior replies keep their saved source snapshots. Retrying or continuing a text reply with saved sources does not perform a new search. A visual workflow may repeat a lookup if its source was unavailable. Send a new message for a fresh lookup.
-- Choose **Tools > Diagrams** for a process explanation. Or ask for a diagram in normal chat. A fenced `flow` block with a chain such as `Client -> Router -> Server` becomes an accessible local SVG. Unsupported diagrams stay as code. No script, remote image or arbitrary SVG from the model is executed.
+- Choose **+ → Tools and skills → Diagrams** for a process explanation. Or ask for a diagram in normal chat. A fenced `flow` block with a chain such as `Client -> Router -> Server` becomes an accessible local SVG. Unsupported diagrams stay as code. No script, remote image or arbitrary SVG from the model is executed.
 - The desktop uses platform fonts by default. If you have permission to use OpenAI Sans, put your own WOFF2 files in the private installation’s `data/fonts` directory. Start with `OpenAISans-Regular.woff2`. Optional faces are Light, Medium, Semibold and Bold, with an optional Italic suffix on all five weights. The package does not include or download font files.
 - **Continue answer** finishes a cut-off reply on a separate branch without rerunning tools. **New answer** regenerates from the original question with the selected settings. Review command examples before use, particularly any proposal to change administrator permissions.
 
@@ -180,7 +194,7 @@ Ordinary automatic research skips host-only questions, new attachments, direct i
 
 ### Desktop access
 
-Click the access label below the message box or open **Settings and tools → Desktop**. Pick **This chat** for a single conversation or **Desktop default** for new and existing chats without their own setting. Select a level and apply it. **Use desktop default** removes a chat’s override. Access persists until you change it, including across app restarts. Fresh installations start in **Isolated** mode. A draft choice applies when the first message is sent. An unsent access choice expires if the app is closed.
+Choose **+** and click the current access level, or open **Settings and tools → Desktop**. Pick **This chat** for a single conversation or **Desktop default** for new and existing chats without their own setting. Select a level and apply it. **Use desktop default** removes a chat’s override. Access persists until you change it, including across app restarts. Fresh installations start in **Isolated** mode. A draft choice applies when the first message is sent. An unsent access choice expires if the app is closed.
 
 | Level | What runs on your desktop |
 | --- | --- |
@@ -188,13 +202,15 @@ Click the access label below the message box or open **Settings and tools → De
 | **Review commands** | The assistant can read live hardware measurements. Approve image imports and review commands or Python scripts before they run as your signed-in Linux user. |
 | **Full access** | Confirm your choice once locally. Explicit local image references can be copied into the conversation. Shell commands and Python run with your Linux user’s permissions, filesystem and network access. The app does not ask again for each command or impose a 30-minute expiry. |
 
-Enable local tools in **Tools** for chat requests. In either direct mode, ask about your PC’s hardware and expand **System readings** under the answer. The overview reads Linux CPU, memory, graphics, board, storage and filesystem information. Where firmware exposes it, the memory report distinguishes slot occupancy, configured transfer rate and stored memory profiles. It omits module serial numbers. A stored profile does not prove that the profile is active. Some hardware details depend on the drivers and firmware data available. The **Open Python** panel follows the same access level.
+Review cards appear above the message box for desktop actions. Read the file list, command or script before approving. Click **Deny** to decline. The app shows a running command only in its active chat. For **Full access** and **Open Python**, the panel temporarily closes so you can review above the message box. Press **Esc** to decline and return to the panel. Approved script output appears in the Python editor. Switching chats cancels a pending manual review. Desktop reviews expire after two minutes. Linux password prompts and the screen picker remain in the operating system.
+
+Enable local tools in **+ → Tools and skills** for chat requests. In either direct mode, ask about your PC’s hardware and expand **System readings** under the answer. The overview reads Linux CPU, memory, graphics, board, storage and filesystem information. Where firmware exposes it, the memory report distinguishes slot occupancy, configured transfer rate and stored memory profiles. It omits module serial numbers. A stored profile does not prove that the profile is active. Some hardware details depend on the drivers and firmware data available. The **Open Python** panel follows the same access level.
 
 **Full access** can change or delete files, use credentials, launch applications and send requests online. Use it with trusted instructions and content. Restrict its scope by choosing **This chat**. Turn it off by selecting **Isolated** or choose **Review commands**. Changing the default leaves explicit overrides intact. Linux permissions still apply. The administrator tool uses GNOME Terminal for sudo authentication. Never type passwords into chat. The desktop does not install passwordless sudo rules. Screen capture uses the operating system picker. Web research runs separately from desktop tools. Phones and scheduled workflows cannot issue host commands.
 
 ## Workflow measurements
 
-On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
+These timings predate automatic engine selection and corrective edits. On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
 
 | Configuration | Time to saved reply | Image |
 | --- | ---: | --- |
@@ -221,7 +237,7 @@ The source image was identical between the two editing runs and between the two 
 
 The paired videos use 512 × 288 pixels, 24 fps and 48 kHz stereo AAC. The 10- and 20-second outputs decoded to 240 and 480 frames. The 15-second portrait trial produced 360 frames and correctly omitted audio when requested. A separate FastWan run took 125.1 seconds to save 81 silent frames at 832 × 480. Compare these as different output formats.
 
-On a whole-order arithmetic task, Qwen completed a direct answer in 38.5 seconds and an Auto run in 53.6 seconds. Gemma took 571.8 seconds with Auto. Both Auto runs planned, checked two assignments and synthesized the right total. This checks delegation and overhead on one example. It does not measure a general accuracy gain.
+On a whole-order arithmetic task, Qwen completed a direct answer in 38.5 seconds and an Auto agents run in 53.6 seconds. Gemma took 571.8 seconds with Auto agents. Both delegated runs planned, checked two assignments and synthesized the right total. This checks delegation and overhead on one example. It does not measure a general accuracy gain.
 
 ### Optional Omni Turbo measurements
 

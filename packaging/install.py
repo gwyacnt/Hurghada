@@ -25,7 +25,7 @@ zenity build-essential mesa-vulkan-drivers libvulkan1 zstd libgomp1 libjpeg62-tu
 libpng16-16t64 libwebp7 libtiff6 libopenjp2-7 libarchive13t64 libgif7 desktop-file-utils
 ca-certificates iproute2 libcurl4t64 openssl libatomic1 libnuma1 libdrm-amdgpu1 libstdc++6
 systemd libpam-systemd dbus-user-session sudo util-linux gzip tar xz-utils tzdata
-fontconfig fonts-liberation fonts-noto-core fonts-noto-color-emoji ffmpeg
+fontconfig libexttextcat-data fonts-liberation fonts-noto-core fonts-noto-color-emoji ffmpeg
 gir1.2-gtk-3.0 gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk""".split()
 VIDEO_DEPENDENCIES = """gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-gl""".split()

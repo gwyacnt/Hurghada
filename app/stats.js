@@ -148,8 +148,8 @@
     content.replaceChildren(...parts);
   }
   function install(post, currentChat) {
-    const model = document.getElementById('model');
-    if (!model || document.getElementById('statsButton')) return;
+    const quickNew = document.getElementById('quickNew');
+    if (!quickNew || document.getElementById('statsButton')) return;
     const toggle = button('Chat statistics', 'M4 20V12M10 20V4M16 20V9M22 20V15');
     toggle.id = 'statsButton';
     toggle.setAttribute('aria-haspopup', 'dialog');
@@ -168,7 +168,7 @@
     const content = element('div', 'stats-scroller');
     content.tabIndex = 0;
     panel.append(head, content);
-    model.after(toggle, panel);
+    quickNew.before(toggle, panel);
     let timer, session = 0;
     function position() {
       const box = toggle.getBoundingClientRect();

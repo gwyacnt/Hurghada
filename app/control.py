@@ -1,8 +1,8 @@
 """Desktop-only host tools with persistent, user-selected access. Never accepts or stores passwords."""
-import contextlib, os, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading
+import contextlib, hashlib, os, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading
 from pathlib import Path
 from urllib.parse import urlparse,unquote
-if __name__!='__main__':import features as f
+if __name__!='__main__':import features as f, approvals
 HOME=Path.home()
 PERMISSION_LOCK=threading.Lock()
 REVISION=0
@@ -74,7 +74,7 @@ def state(c,cid):
     return {'mode':row[0] if row else default,'defaultMode':default,'override':bool(row),
             'terminal':bool(shutil.which('gnome-terminal') and shutil.which('sudo'))}
 
-def configure(c,cid,d,*,create=None):
+def configure(c,cid,d,*,create=None,review=None):
     """Called only by the authenticated desktop endpoint, never by model tools."""
     global_choice='defaultMode' in d
     if not global_choice and 'mode' not in d:return state(c,cid)
@@ -85,7 +85,8 @@ def configure(c,cid,d,*,create=None):
         raise ValueError('Unknown desktop access level.')
     before=revision()
     current=state(c,cid)
-    if choice=='full' and (current['defaultMode']!='full' if global_choice else current['mode']!='full' or not current['override']):
+    full=choice=='full' or (choice=='default' and current['defaultMode']=='full')
+    if full and (current['defaultMode']!='full' if global_choice else current['mode']!='full' or not current['override']):
         scope='all desktop chats that use the default' if global_choice else 'this desktop chat'
         persistence=('This applies to the draft now and is saved with the first message. '
                      if isinstance(cid,_Draft) and not global_choice else
@@ -96,7 +97,7 @@ def configure(c,cid,d,*,create=None):
                  'open apps and access the network. Only use this with trusted content.\n\n'
                  +persistence+
                  'Linux permissions and sudo authentication still apply. Phone and scheduled requests cannot run desktop commands.')
-        if not confirm('Local AI · Full access',message,'Enable Full access'):
+        if not (review or confirm)('Full access',message,'Enable Full access'):
             raise ValueError('Full access was not enabled.')
     if revision()!=before:raise ValueError('Desktop settings changed. Please retry.')
     if isinstance(cid,_Draft) and not global_choice:
@@ -124,7 +125,7 @@ def configure(c,cid,d,*,create=None):
     return state(c,cid)
 
 def confirm(title,description,button='Allow once'):
-    # A native, local-only dialog cannot be confirmed by a remote API or chat token.
+    # Legacy desktop clients lack inline reviews. Never use this for a chat job.
     try:
         p=subprocess.run(['/usr/bin/zenity','--text-info','--title',title,'--width=660','--height=400',
                          '--ok-label='+button,'--cancel-label=Cancel','--timeout=100','--font=Monospace 11'],
@@ -163,24 +164,31 @@ def run_admin(command,full=False):
     if not shutil.which('gnome-terminal') or not shutil.which('sudo'):return 'Administrator terminal unavailable.'
     with tempfile.TemporaryDirectory(dir=f.DATA) as temp:
         script=Path(temp)/'request.sh'
-        script.write_text(command)
+        payload=command.encode()
+        digest=hashlib.sha256(payload).hexdigest()
+        script.write_bytes(payload)
         script.chmod(0o600)
         try:
             r=subprocess.run(['/usr/bin/gnome-terminal','--wait','--title=Local AI · Administrator command','--',
-                            '/usr/bin/python3','-I',str(Path(__file__).resolve()),'admin-full' if full else 'admin-review',str(script)],
+                            '/usr/bin/python3','-I',str(Path(__file__).resolve()),'admin-full' if full else 'admin-review',str(script),digest],
                             timeout=300,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             out=Path(temp)/'result'
             return out.read_text(errors='replace')[:10000] if out.exists() else 'No administrator action was confirmed.'
         except subprocess.TimeoutExpired:return 'The local administrator terminal did not finish in time. Check it before retrying.'
-def terminal_review(path,full=False):
-    script=path.read_text()
+def terminal_review(path,full=False,digest=None):
+    payload=path.read_bytes()
+    if digest is not None and not secrets.compare_digest(hashlib.sha256(payload).hexdigest(),digest):
+        print('The approved command changed. No action was taken.')
+        return
+    script=payload.decode()
     print('Local AI requests administrator access for this exact command.\n')
     print(''.join(c if c.isprintable() or c in '\n\t' else repr(c)[1:-1] for c in script))
     print('\nThe output will be returned to your local chat. Never type a password into chat.')
-    if not full and input('Type RUN to continue, or press Enter to cancel.  ')!='RUN':return
+    # A reviewed request already had explicit consent for these exact bytes.
+    if not full and digest is None:return
     # Full mode follows normal sudo policy. Reviewed mode also requires a fresh login.
     with tempfile.TemporaryFile() as output:
-        result=subprocess.run(['/usr/bin/sudo']+([] if full else ['-k'])+['--','/bin/bash','--noprofile','--norc','-s'],input=script.encode(),
+        result=subprocess.run(['/usr/bin/sudo']+([] if full else ['-k'])+['--','/bin/bash','--noprofile','--norc','-s'],input=payload,
                               stdout=output,stderr=subprocess.STDOUT,cwd=HOME,timeout=150)
         output.seek(0)
         (path.parent/'result').write_bytes(('Exit '+str(result.returncode)+'\n').encode()+output.read(10000))
@@ -255,32 +263,52 @@ def native_python(code,files):
     inputs={str(k):str(v) for k,v in files.items()}
     return shlex.quote(str(executable))+" - <<'"+end+"'\ninputs = "+repr(inputs)+"\n"+code+'\n'+end+'\n'
 
-def run(c,cid,name,args,*,ticket,files=None,cancelled=lambda:False):
+def run(c,cid,name,args,*,ticket,files=None,cancelled=lambda:False,job=None,review=None):
     mode,epoch=ticket
     def active():
+        if job is not None and name!='system_info' and not approvals.live(job,epoch):return False
         return (not cancelled() and revision()==epoch and mode in ('ask','full')
                 and state(c,cid)['mode']==mode)
     if not active():raise ValueError('Desktop access changed or was revoked.')
     if name=='system_info':
         import host_specs
         return host_specs.snapshot(),None
-    if name=='desktop_python':
-        args={'command':native_python(args.get('code'),files or {})}
-        name='desktop_command'
-    if name=='desktop_view':
-        if mode=='ask' and not confirm('Local AI · Screen sharing','Share a screenshot with this local conversation? The GNOME portal will let you choose the area.','Choose area'):return 'Screenshot declined.',None
-        if not active():return 'Access expired.',None
-        return 'The user shared the selected view.',screenshot()
-    if name!='desktop_command':raise ValueError('Unknown desktop tool.')
-    command=args.get('command')
-    if not isinstance(command,str) or not command.strip() or len(command)>12000 or '\x00' in command:raise ValueError('Invalid command.')
-    admin=args.get('admin') is True
-    if mode=='ask':
-        title='Local AI · Administrator request' if admin else 'Local AI · Review shell command'
-        if not confirm(title,'Check this command before allowing it to run. The output will be returned to the local model.\n\n'+command,
-                       'Open administrator terminal' if admin else 'Run once'):return 'The user declined this action.',None
-    if not active():return 'Access expired.',None
-    return (run_admin(command,full=mode=='full') if admin else run_regular(command)),None
+    if job is not None and (job.get('_desktop') is not True or job.get('chat')!=cid):
+        raise ValueError('This desktop request is no longer available.')
 
-if __name__=='__main__' and len(sys.argv)==3 and sys.argv[1] in ('admin-review','admin-full'):
-    terminal_review(Path(sys.argv[2]),sys.argv[1]=='admin-full')
+    def allowed(title,message,label,command=None):
+        if mode=='full':return True
+        if job is not None:
+            return approvals.ask(job,epoch,title,message,label,command=command)
+        if review:
+            # The panel already shows the Python source. Keep its confirmation
+            # tied to that source, not a freshly generated shell delimiter.
+            return review(title,message,label,command=code)
+        return confirm(title,message+('\n\n'+command if command else ''),label)
+
+    code=args.get('code') if name=='desktop_python' else None
+    if name=='desktop_view':
+        if not allowed('Share screen','Share a screenshot with this local conversation? The system picker will let you choose the area.','Choose area'):
+            return 'Screenshot declined.',None
+        if not active():return 'Access expired.',None
+        image=screenshot()
+        if not active():return 'Access expired.',None
+        return 'The user shared the selected view.',image
+    if name not in ('desktop_command','desktop_python'):raise ValueError('Unknown desktop tool.')
+    command=native_python(code,files or {}) if name=='desktop_python' else args.get('command')
+    if (not isinstance(command,str) or not command.strip() or len(command)>12000
+            or any(not ch.isprintable() and ch not in '\n\t' for ch in command)):
+        raise ValueError('Invalid command.')
+    admin=name=='desktop_command' and args.get('admin') is True
+    title='Administrator request' if admin else 'Review Python script' if code is not None else 'Review shell command'
+    message='This runs on your PC. The output will be returned to the local model.' if job is not None else 'This runs on your PC.'
+    with approvals.command(job,epoch,command):
+        if not allowed(title,message,'Open administrator terminal' if admin else 'Run once',command):
+            return 'The user declined this action.',None
+        if not active():return 'Access expired.',None
+        output=run_admin(command,full=mode=='full') if admin else run_regular(command)
+        if not active():return 'Access expired.',None
+        return output,None
+
+if __name__=='__main__' and len(sys.argv)==4 and sys.argv[1] in ('admin-review','admin-full'):
+    terminal_review(Path(sys.argv[2]),sys.argv[1]=='admin-full',sys.argv[3])

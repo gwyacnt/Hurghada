@@ -65,7 +65,7 @@ class Import(unittest.TestCase):
         self.enterContext(patch.multiple(f, DATA=self.data, GENERATED=self.data/'generated'))
         self.enterContext(patch.multiple(chat, DB=self.data/'test.sqlite', jobs={}))
         self.enterContext(patch.object(control, 'REVISION', 5))
-        self.confirm = self.enterContext(patch.object(control, 'confirm', return_value=True))
+        self.confirm = self.enterContext(patch.object(refs.approvals, 'ask', return_value=True))
         self.request = {'_desktop': True, '_accessRevision': control.revision()}
         self.job = {'chat': 'example'}
         chat.init()
@@ -141,7 +141,7 @@ class Import(unittest.TestCase):
         self.empty()
         self.confirm.assert_called_once()
         for path in self.paths:
-            self.assertIn(str(path), self.confirm.call_args.args[1])
+            self.assertIn(str(path), self.confirm.call_args.args[3])
         self.confirm.return_value = True
         self.assertEqual(len(self.read()), 2)
         self.assertEqual(self.confirm.call_count, 2)

@@ -7,6 +7,8 @@ import time
 _LIMIT = 64
 # Exact app-owned stages only. A new stage needs an explicit display decision.
 _LABELS = {label: label for label in (
+    'Check the image', 'Check the revised image', 'Waiting for desktop approval',
+    'Loading reasoning model', 'Checking reply language', 'Checking image roles', 'Refining the edit',
     'Preparing', 'Reading context', 'Checking this computer', 'Waiting for the local model',
     'Plan request', 'Prepare reference images', 'Find and verify a photo', 'Research public sources',
     'Create image', 'Edit image', 'Create video', 'Animate image', 'Write response', 'Check the result',

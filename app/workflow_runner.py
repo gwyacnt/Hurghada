@@ -5,6 +5,8 @@ from pathlib import Path
 import secrets
 import time
 
+import auto_route
+import edit_spec
 import chat_titles
 import evidence
 import features as f
@@ -77,6 +79,21 @@ def _recent(c,d,mid):
     return chat._recent_images(c,dict(id=d['id'],leaf=parent)) if parent else []
 
 
+def explicit_edit(c,d,job):
+    """Manual multi-image drafts pin the editor and scope. Only infer reference roles."""
+    rows=selected_images(c,job['chat'],job['user'])
+    if len(rows)!=1+len(d['_mediaRefs']):
+        raise ValueError('Please reattach the images to edit.')
+    text,refs=local_references.scan(d['text'],offset=len(rows))
+    if refs:
+        raise ValueError('Attach all source images in Create image, or send the paths in a regular message.')
+    proposed,_=intake.decide(text,len(rows),False,False,job)
+    if proposed['steps']!=['edit'] or 'base' not in proposed:
+        raise ValueError('Describe how to combine the attached pictures into a single image.')
+    plan={k:proposed[k] for k in ('steps','base','still','language') if k in proposed}
+    return Visual(c,d,job,plan,text,[],rows,[])
+
+
 def route(c,d,job):
     """Make the model choose intent only. No raw file paths, shell or model identifiers in the plan."""
     cid,mid=job['chat'],job['user']
@@ -109,6 +126,7 @@ def route(c,d,job):
             job.pop('_priorTopic',None)
     if job.get('cancel'):raise InterruptedError()
     steps=plan['steps']
+    d['_language']=plan.get('language','')
     if title and first:
         with c:c.execute("UPDATE chats SET title=? WHERE id=? AND source='local' AND current_id=? AND title=?",
                          (title,cid,mid,chat_titles.fallback(first)))
@@ -132,11 +150,12 @@ def route(c,d,job):
     return Visual(c,d,job,plan,text,refs,rows,prior)
 
 
-def _cached(c,cid,mid):
-    """Only reuse completed steps from the latest unsuccessful reply to this exact user turn."""
+def _cached(c,cid,mid,reply=None):
+    """Bind the checkpoint to the failed reply on this branch and this exact user turn."""
+    if reply is not None and not isinstance(reply,str):return {}
     row=c.execute("""SELECT m.id,t.data FROM messages m JOIN traces t ON t.mid=m.id
         WHERE m.chat_id=? AND m.parent_id=? AND m.role='assistant' AND m.source='local'
-        ORDER BY m.rowid DESC LIMIT 1""",(cid,mid)).fetchone()
+        AND (? IS NULL OR m.id=?) ORDER BY m.rowid DESC LIMIT 1""",(cid,mid,reply,reply)).fetchone()
     if not row:return {}
     prior=json.loads(row[1])
     if not any(x.get('status')=='failed' for x in prior.get('workflow',{}).get('steps',[])):return {}
@@ -165,13 +184,20 @@ class Visual:
         self.new=[]
         self.items=[]
         self.flags={'uploadCount':d.get('_savedOptions',{}).get('uploadCount',len(rows))}
+        if d.get('_pinnedEdit'):
+            self.flags['explicitShape']=d.get('pictureShape','auto')
+        elif 'explicitShape' in d.get('_savedOptions',{}):
+            self.flags['explicitShape']=d['_savedOptions']['explicitShape']
         self.receipts=[]
         self.credit=''
         self.model=f.config()['name']
-        self.cache=_cached(c,self.cid,self.mid) if d.get('retry') else {}
+        self.cache=_cached(c,self.cid,self.mid,d.get('retryFrom')) if d.get('retry') else {}
         self.images=[]
         self.settings=dict(d.get('_savedOptions',{}).get('renderSettings',{}))
         self.shape='landscape'
+        self.edit=None
+        self.auto=d.get('_auto',False)
+        self.language=plan.get('language','')
         self.plan_steps()
 
     def plan_steps(self):
@@ -180,10 +206,12 @@ class Visual:
         for action in self.steps:
             if action not in intake.MEDIA:self.flow.add(action)
         if intake.MEDIA.intersection(self.steps):self.flow.add('prompt')
+        self.review=bool(f.config().get('vision'))
         for action in self.steps:
-            if action in intake.MEDIA:self.flow.add(action)
-        self.review=bool(intake.MEDIA.intersection(self.steps) and f.config().get('vision'))
-        if self.review:self.flow.add('review','Check the video preview' if intake.VIDEO.intersection(self.steps) else 'Review the image')
+            if action in intake.MEDIA:
+                self.flow.add(action)
+                if self.review or action=='edit':
+                    self.flow.add('review','Check the video preview' if action in intake.VIDEO else 'Check the image')
         self.flow.add('finish')
 
     def check(self):
@@ -193,13 +221,13 @@ class Visual:
         import chat
         if not any(x['kind']=='files' for x in self.flow.steps):return
         self.flow.begin('files')
-        if self.d.get('retry') and self.d['_savedOptions'].get('unboundPaths'):
+        if self.d.get('retry') and (self.refs or self.d.get('_savedOptions',{}).get('unboundPaths')):
             raise ValueError('Please send a new request to authorize those paths, or attach the images directly.')
         if self.refs:
             local_references.import_images(self.c,self.cid,self.mid,self.d,self.refs,self.job)
             self.rows=selected_images(self.c,self.cid,self.mid)
             self.refs=[]
-        if (self.prior and 'photo' not in self.steps and (not self.rows or self.plan.get('previous'))
+        if (self.prior and (self.plan.get('previous') or (not self.rows and 'photo' not in self.steps))
                 and ('edit' in self.steps or 'animate' in self.steps)):
             # A generated still is the most recent image of a compound reply.
             previous=self.prior[0]
@@ -277,14 +305,14 @@ class Visual:
                 json.dumps([str(r.get('text',''))[:650] for r in rows[:5]]),self.job,170)
             if not brief:raise ValueError('I couldn’t extract visual details from the sources.')
             self.brief='Visual facts from the research: '+' '.join(brief.split())
-            self.receipts.append('I consulted '+str(len(rows))+' sources.')
+
         self.flow.end(detail='Reused the saved result' if kind in self.cache else None)
 
     def options(self,kind):
         pic=kind in intake.PICTURE
         bound=kind in ('edit','animate')
         q={'_modelProfile':self.profile, 'picture':pic, 'video':not pic,
-           'pictureShape':self.plan.get('shape','auto'),'videoShape':self.plan.get('shape',self.shape)}
+           'pictureShape':self.flags.get('explicitShape',self.plan.get('shape','auto')),'videoShape':self.plan.get('shape',self.shape)}
         if bound:q['_mediaSource']=True
         if kind=='edit' and len(self.images)>1:q['_mediaRefs']=self.images[1:]
         for key in ('promptMode','videoEngine','videoSound','videoSeconds','imageEngine'):
@@ -297,9 +325,11 @@ class Visual:
         if kind in self.cache and pic and previous.get('imageEngine') in media_profiles.IMAGE_NAMES:
             return {**q,**previous}
         if previous:q['retry']=True
+        elif self.auto:auto_route.choose(self.c,q,self.plan)
         media_profiles.resolve(self.c,q,previous)
         self.settings[kind]={k:q[k] for k in ('imageEngine','videoEngine','videoSeconds','videoSound','promptMode') if k in q}
         q['text']=self.plan.get('still' if pic else 'motion') or self.text
+        if kind=='edit' and self.edit:q['text']=self.edit.prompt
         if 'research' in self.steps:q['text']+='\n'+self.brief
         return q
 
@@ -308,32 +338,87 @@ class Visual:
         if q['picture']:return media_profiles.image_name(q['imageEngine'],kind=='edit')
         return media_profiles.VIDEO_NAMES[q['videoEngine']]
 
-    def render(self,kind,q,prompt):
-        import chat
+    def examine(self,kind,q,path,refs,prompt):
+        video=kind in intake.VIDEO
+        if not self.review and kind!='edit':return None
+        self.flow.begin('review',f.config()['name'] if self.review else None)
         self.check()
-        pic=q['picture']
-        if pic:
-            self.model=self.renderer(kind,q)
-            if kind in self.cache:
-                path=self.cache[kind][0]
-                self.receipts.append('I reused the saved image.')
-            else:
-                if kind=='edit' and not self.images:raise ValueError('Attach the image you want edited.')
-                if len(self.images)>media_profiles.MAX_IMAGES:raise ValueError('Use at most four source images, including retrieved photos.')
+        result=media_review.inspect(path.with_suffix('.jpg') if video else path,
+            prompt,video,self.job,references=refs,language=self.language,
+            directional=bool(kind=='edit' and self.edit and self.edit.directional),
+            shape=q.get('pictureShape','auto') if not video else 'auto')
+        self.check()
+        if result['status']!='uncertain':self.flags['previewReview']=True
+        self.flags.setdefault('reviews',[]).append({'kind':kind,'status':result['status']})
+        return result
+
+    def correction(self,kind,q,attempt,result):
+        if (kind!='edit' or not self.auto or attempt or self.job.get('restartWarning')
+                or q['promptMode']=='review' or not result.get('correction')
+                or self.d.get('imageEngine') or self.d.get('retry')):
+            return None
+        # One bounded retry with a different installed editor if available.
+        candidates=auto_route.editors(self.profile,multiple=len(self.images)>1,lettering=self.plan.get('lettering'))
+        alternate=next((key for key in candidates if key!=q['imageEngine']),q['imageEngine'])
+        prompt=q['text']+'\n'+result['correction']
+        try:media_render.validate_prompt(prompt)
+        except ValueError:return None
+        q['imageEngine']=self.settings[kind]['imageEngine']=alternate
+        self.save_plan()
+        self.flow.end(detail='The edit missed the request. Trying one more pass.')
+        index=next((i for i,row in enumerate(self.flow.steps) if row['status']=='pending'),len(self.flow.steps))
+        for offset,(key,label) in enumerate((('edit','Refining the edit'),('review','Check the revised image'))):
+            self.flow.steps.insert(index+offset,dict(id=str(len(self.flow.steps)+1),kind=key,label=label,status='pending'))
+        self.flow.begin(kind,self.renderer(kind,q))
+        return prompt
+
+    def picture(self,kind,q,prompt):
+        import chat
+        refs=tuple(self.images)
+        if kind in self.cache:
+            path=self.cache[kind][0]
+            self.flow.end(detail='Reused the saved result')
+            if self.review or kind=='edit':
+                self.flow.begin('review')
+                self.flow.end('skipped','Previously checked')
+        else:
+            for attempt in range(2):
+                self.check()
+                self.model=self.renderer(kind,q)
                 args={'engine':q['imageEngine'],'shape':q['pictureShape']}
-                if self.images:args.update(source=self.images[0],references=tuple(self.images[1:]))
+                if refs:args.update(source=refs[0],references=refs[1:])
                 path=f.generate(prompt,self.notify,self.job,**args)
                 self.new.append(path)
                 self.check()
                 media_render.read_source(path)
-                self.job['tools'].append('Image editing' if self.images else 'Image generation')
-                count=len(self.images)
-                self.receipts.append(('I combined '+str(count)+' references into an edited image.' if count>1 else
-                    'I edited the supplied image.' if count else 'I created an image.'))
-            self.items.append((kind,path))
-            self.images=[path]
-            self.shape=chat._source_image({'path':str(path)})[1]
-            self.flags.update(picture=True,imageEngine=q['imageEngine'],pictureShape=q['pictureShape'])
+                self.job['tools'].append('Image editing' if refs else 'Image generation')
+                self.flow.end(detail='Image file opened')
+                result=self.examine(kind,q,path,refs,prompt)
+                if not result:break
+                if result['status']=='mismatch':
+                    retry=self.correction(kind,q,attempt,result)
+                    if retry:
+                        prompt=retry
+                        continue
+                    raise ValueError(result['summary'] or 'The output did not match the requested edit.')
+                if result['status']=='uncertain':
+                    if 'animate' in self.steps:
+                        raise ValueError(result['summary'] or 'I could not confirm the requested edit before animation.')
+                    self.flow.end('skipped','Visual match unconfirmed')
+                else:self.flow.end(detail='Compared with the request')
+                if result['summary']:self.receipts.append(result['summary'])
+                break
+        self.items.append((kind,path))
+        self.images=[path]
+        self.shape=chat._source_image({'path':str(path)})[1]
+        self.flags.update(picture=True,imageEngine=q['imageEngine'],pictureShape=q['pictureShape'])
+        return prompt
+
+    def render(self,kind,q,prompt):
+        self.check()
+        if q['picture']:
+            self.model=self.renderer(kind,q)
+            prompt=self.picture(kind,q,prompt)
         else:
             import video
             self.model=self.renderer(kind,q)
@@ -355,39 +440,41 @@ class Visual:
             self.items.append((kind,path))
             self.flags.update({k:q[k] for k in ('video','videoShape','videoSeconds','videoSound','videoEngine')})
             self.job['tools'].append('Video generation')
-            self.receipts.append(('I animated the image' if source else 'I made a video')+' for '+str(q['videoSeconds'])+
-                                 ' seconds '+('with audio.' if q['videoSound']=='generated' else 'without audio.'))
+            self.flow.end(detail='Video file and poster opened')
+            result=self.examine(kind,q,path,(),prompt)
+            if result:
+                self.flow.end('skipped' if result['status']!='pass' else 'done','One preview frame')
+                if result['summary']:
+                    self.receipts.append(('**Single-frame preview**\n\n' if self.language in ('','en') else '')+result['summary'])
+            if self.language in ('','en'):
+                self.receipts.append(str(q['videoSeconds'])+' seconds '+('with audio.' if q['videoSound']=='generated' else 'without audio.'))
         self.flags['promptMode']=q['promptMode']
-        if q['promptMode']!='original':self.flags['renderPrompt']=prompt
-        self.flow.end(detail='Reused the saved result' if kind in self.cache else 'Output verified')
+        if q['promptMode']!='original':
+            self.flags['renderPrompt']=self.edit.display(prompt) if kind=='edit' else prompt
 
     def notify(self,stage):
         self.job['stage']=stage
 
-    def review_output(self):
-        if not self.review:return
-        kind,path=self.items[-1]
-        video=kind in intake.VIDEO
-        self.flow.begin('review',f.config()['name'])
-        try:
-            result=media_review.inspect(path.with_suffix('.jpg') if video else path,self.text,video,self.job)
-        except InterruptedError:raise
-        except Exception:
-            # The output has already passed renderer validation. Optional
-            # feedback cannot invalidate a usable file or require a new render.
-            result=None
-        self.check()
-        if not result:
-            self.flow.end('skipped','No visual review available')
-            return
-        self.flow.end(detail='One preview frame' if video else 'Generated image')
-        self.flags['previewReview']=True
-        observation,question=result
-        if video:
-            self.receipts.append('**Single-frame preview**\n\n'+observation)
-        else:
-            self.receipts.append(observation)
-        return question
+    def bind_edit(self):
+        if 'edit' not in self.steps:return
+        # Pre-upgrade retries had no stored destination. Never reinterpret
+        # an already completed checkpoint or renumber the user's attachments.
+        if len(self.images)>1 and 'base' not in self.plan:
+            if self.auto and 'edit' not in self.cache:
+                self.notify('Checking image roles')
+                fresh,_=intake.decide(self.text,len(self.images),False,False,self.job)
+                if 'edit' not in fresh['steps'] or 'base' not in fresh:
+                    raise ValueError('Which image should I edit and which details should I transfer?')
+                if not self.language and fresh.get('language'):
+                    self.language=self.plan['language']=fresh['language']
+                for k in ('still','base'):
+                    if k in fresh:self.plan[k]=fresh[k]
+            else:self.plan['base']=0
+        self.edit=edit_spec.bind(self.images,self.plan,self.text)
+        self.images=list(self.edit.images)
+        self.flags['imageOrder']=list(self.edit.order)
+        self.flags['baseImage']=self.plan.get('base',1)
+        self.notify('Checking image roles')
 
     def execute(self):
         try:
@@ -404,36 +491,32 @@ class Visual:
             # Resolve all required models and approvals before taking the GPU.
             queued=[]
             if renders:self.flow.begin('prompt')
+            self.bind_edit()
             for kind in renders:
                 q=self.options(kind)
                 self.save_plan()
                 self.job.update(picture=q['picture'],video=q['video'])
-                prompt='' if kind in self.cache else media_prompt.prepare(q,self.job)
+                if kind in self.cache:
+                    prompt=''
+                elif kind=='edit' and q['promptMode']!='original':
+                    # Only the renderer and reviewer use the reordered IDs.
+                    display=dict(q,text=self.edit.display(q['text']))
+                    prompt=self.edit.render(media_prompt.prepare(display,self.job))
+                else:
+                    prompt=media_prompt.prepare(q,self.job)
                 if prompt:media_render.validate_prompt(prompt)
                 queued.append((kind,q,prompt))
-            if renders:
-                self.flow.end()
-                self.flow.begin(renders[0],self.renderer(*queued[0][:2]))
-            lease=media_render.batch(self.notify,self.job) if len(queued)>1 else contextlib.nullcontext()
-            with lease:
-                for index,(kind,q,prompt) in enumerate(queued):
-                    if index:self.flow.begin(kind,self.renderer(kind,q))
-                    self.job.update(picture=q['picture'],video=q['video'])
-                    self.render(kind,q,prompt)
+            if renders:self.flow.end(detail=self.edit.detail if self.edit else None)
+            # Release the GPU after each visual stage. Check the actual still
+            # before using it as input to the much more expensive animation.
+            for kind,q,prompt in queued:
+                self.flow.begin(kind,self.renderer(kind,q))
+                self.job.update(picture=q['picture'],video=q['video'])
+                self.render(kind,q,prompt)
             self.check()
-            followup=self.review_output()
             self.flow.begin('finish')
-            if renders:
-                last=renders[-1]
-                if followup:
-                    question=followup
-                elif last in intake.VIDEO:
-                    question='Would you like to change the motion, timing or sound?'
-                elif last=='edit':
-                    question='Does the edit look right, or would you like me to adjust anything?'
-                else:
-                    question='Would you like to change the composition or try another style?'
-                self.receipts.append(question)
+            if renders and not self.receipts:
+                self.receipts.append('I saved the result. I couldn’t verify the visual details.')
             self.flow.end()
         except InterruptedError:
             self.flow.end('cancelled')
@@ -442,8 +525,6 @@ class Visual:
             self.flow.end('failed')
             self.receipts.append(str(error)[:350] if isinstance(error,ValueError) else 'This step could not finish. Check the model and available resources.')
             if self.items:self.receipts.append('I kept the completed files. Retry to continue from the saved result.')
-        if self.job.get('restartWarning'):
-            self.receipts.append('The chat model could not restart. Choose Start model in Settings.')
         if self.job.get('web'):self.flags['web']=self.job['web']
         if self.credit and self.items:self.receipts.insert(0,self.credit)
         return '\n\n'.join(self.receipts),self.model

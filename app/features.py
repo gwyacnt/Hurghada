@@ -2,6 +2,7 @@
 import fcntl, base64, datetime, io, json, os, re, secrets, shutil, subprocess, tempfile, time
 from pathlib import Path
 from contextlib import contextmanager
+from contextvars import ContextVar
 import requests
 from PIL import Image, ImageOps
 import importer
@@ -30,7 +31,10 @@ def service(action,name='local-ai-engine'):
     return subprocess.run(['systemctl','--user',action,name+'.service'],stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60).returncode==0
 
+TURN_CONFIG=ContextVar('turn_config',default=None)
+
 def config():
+    if TURN_CONFIG.get() is not None:return TURN_CONFIG.get()
     p=ROOT/'engine/config.json'
     return json.loads(p.read_bytes()) if p.is_file() else {'name':'Strata · starting','model':'local','context':16384,'vision':False,'tools':False}
 

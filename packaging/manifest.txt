@@ -12,7 +12,9 @@ android/src/org/localai/companion/Pairing.java
 android/src/org/localai/companion/Transport.java
 android/tests/TransportTest.java
 answering.py
+approvals.py
 audiovisual.py
+auto_route.py
 benchmarks/assisted.py
 benchmarks/compare.py
 benchmarks/continuity.py
@@ -25,6 +27,7 @@ control.py
 creations.py
 desktop.py
 dictation.py
+edit_spec.py
 engine/bench.py
 engine/bin/strata
 engine/gemma-start.sh
@@ -73,6 +76,7 @@ page_metadata.py
 phone-access.sh
 photo_lookup.py
 photo_request.py
+reply_language.py
 research_reader.py
 scope_review.py
 search_providers.json
@@ -86,6 +90,8 @@ sync_history.py
 test_activity.py
 test_agent_team.py
 test_answers.py
+test_approvals.py
+test_auto_route.py
 test_chat_sidebar.py
 test_chat_titles.py
 test_chat_ui.py
@@ -105,6 +111,7 @@ test_link_research.py
 test_local_references.py
 test_localtools.py
 test_media_input.py
+test_media_review.py
 test_media_ui.py
 test_microphone.py
 test_mobile.py

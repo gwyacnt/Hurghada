@@ -9,6 +9,7 @@ from urllib.parse import unquote
 
 from PIL import Image, ImageOps
 
+import approvals
 import control
 import features as f
 import media_profiles
@@ -123,7 +124,7 @@ def import_images(c, cid, mid, d, refs, job):
     if mode == 'ask':
         message = ('Copy these images into this chat for local processing? The originals stay unchanged.\n\n'
                    + '\n'.join(str(p) for p in refs))
-        if not control.confirm('Local AI · Review image files', message, 'Import images'):
+        if not approvals.ask(job, epoch, 'Review image files', message, 'Import images'):
             raise ValueError('Image import was declined.')
 
     check()

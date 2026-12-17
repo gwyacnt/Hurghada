@@ -41,6 +41,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const date=(v,full=false)=>v?new Date(v*1000).toLocaleString(undefined,full?{dateStyle:'medium',timeStyle:'short'}:{dateStyle:'medium'}):'';
 const size=b=>b>1048576?(b/1048576).toFixed(1)+' MiB':b>1024?Math.round(b/1024)+' KiB':(b||0)+' B';
 const fmt=n=>n.toLocaleString();
+let autoModel=true,permissionReview=null,manualReview=null;
 let profileLoading=false,refreshSequence=0;
 const mediaShapes=[['landscape','Landscape'],['portrait','Portrait'],['square','Square']];
 const shapeOf=trace=>mediaShapes.find(([key])=>key===trace?.videoShape)?.[0]||'landscape';
@@ -57,10 +58,23 @@ const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
 window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
 async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Error(msg||'Local AI could not finish this action.')}return k==='speech'?r.blob():r.json()}
-function dialog(title,...nodes){stopInputTest();if(recorder)recorder(true);$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
+function putOptionsBack(){
+ if($('moreOptions').parentNode!==$('optionDock'))$('optionDock').append($('moreOptions'));
+ modal.classList.remove('popover');
+ modal.style.removeProperty('top');modal.style.removeProperty('left');
+}
+function popover(anchor,title,...nodes){
+ dialog(title,...nodes);
+ modal.classList.add('popover');
+ const rect=anchor.getBoundingClientRect();
+ const left=anchor===$('add')?rect.left-8:rect.right-modal.offsetWidth;
+ modal.style.left=Math.max(8,Math.min(innerWidth-modal.offsetWidth-8,left))+'px';
+ modal.style.top=Math.max(8,rect.top-modal.offsetHeight-12)+'px'
+}
+function dialog(title,...nodes){manualReview?.finish?.(null);putOptionsBack();stopInputTest();if(recorder)recorder(true);$('modalHeading').textContent=title;$('tabs').replaceChildren();content.replaceChildren(...nodes);if(!modal.open)modal.showModal();content.scrollTop=0}
 function close(){modal.close()}
 $('close').onclick=close;
-modal.addEventListener('close',()=>{for(const player of content.querySelectorAll('video'))player.pause()});
+modal.addEventListener('close',()=>{if(!modal.open)putOptionsBack();for(const player of content.querySelectorAll('video'))player.pause()});
 modal.addEventListener('click',e=>{if(e.target===modal){let r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
 function narrow(){return matchMedia('(max-width:850px)').matches}
 function hideNav(){document.body.classList.remove('open');closeChatMenu();scheduleRead()}
@@ -343,7 +357,7 @@ function confirmDelete(item,titleOnly=false){
  if(!titleOnly&&item.source!=='local')message.append(' The original archive is kept. Reimporting it can restore the original messages, but local replies will be lost.');
  dialog(titleOnly?'Remove title?':'Delete chat?',message,box('line delete-actions',cancel,confirm));cancel.focus()
 }
-let infoTab='overview',activityId='',liveTurn=null,activityKey='',panelChat='';
+let infoTab='resources',activityId='',liveTurn=null,activityKey='',panelChat='';
 const drawerMedia=matchMedia('(max-width:1100px)');
 function panelCoversChat(){return !$('chatInfo').hidden&&drawerMedia.matches}
 function syncInfoLayout(){
@@ -438,35 +452,48 @@ function overviewPanel(root){
  const remove=panelRow('Delete chat','trash',()=>confirmDelete(chat));remove.classList.add('danger-text','info-delete');root.append(remove)
 }
 function resourcesPanel(root){
- const attachments=[...(chat?.conversation_files||[]),...(chat?.messages||[]).flatMap(m=>m.attachments||[])];
- const links=new Map();
+ // Keep generated files separate from the user's inputs, on the selected branch.
+ const card=box('resource-card');
+ const section=(title,buttonTitle,fn)=>{
+  const heading=infoHeading(title);
+  heading.append(action('plus',buttonTitle,fn));
+  const group=box('resource-group',heading);card.append(group);return group
+ };
+ function list(group,assets){
+  for(const a of assets){
+   const image=isImage(a),video=a.mime==='video/mp4',name=el('span','resource-name',a.name);
+   const item=el(a.available?'a':'div','resource-link');
+   if(a.available){
+    item.href=fileURL(a,'attachment');item.title='Save '+a.name;
+    if(image){
+     const preview=el('img');preview.alt='';preview.loading='lazy';preview.src=fileURL(a,'',true);
+     item.append(preview)
+    }
+   }
+   if(!item.childNodes.length)item.append(icon(video?'video':image?'image':'file'));
+   item.append(name,small(a.available?image?'Image':video?'Video':size(a.size||0):'Unavailable'));group.append(item)
+  }
+ }
+ const outputs=section('Outputs','Create an image or video',()=>{closeInfo(false);$('add').click()});
+ const sources=section('Sources','Attach files',()=>{closeInfo(false);mediaChoices()[0].click()});
+ list(sources,chat?.conversation_files||[]);
+ for(const m of chat?.messages||[])list(m.role==='assistant'?outputs:sources,m.attachments||[]);
+ const seen=new Set();
  for(const a of $('messages').querySelectorAll('.body a[href],.ref-link[href]')){
   try{
    const url=new URL(a.href);
-   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||links.has(url.href))continue;
+   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||seen.has(url.href))continue;
+   seen.add(url.href);
    const name=compactText(a.querySelector('.ref-name')?.textContent||a.textContent);
-   links.set(url.href,{host:url.hostname.replace(/^www\./,''),name})
+   const host=url.hostname.replace(/^www\./,''),link=el('a','resource-link');
+   link.href=url.href;link.rel='noopener noreferrer';link.title=url.href;
+   link.append(icon('globe'),el('span','resource-name',!name||/^\[?\d+\]?$/.test(name)?host:name),icon('external'));
+   sources.append(link)
   }catch{}
  }
- if(!attachments.length&&!links.size){
-  root.append(panelEmpty('files','No files or links yet','Attachments and sources on this branch will appear here.'));return
- }
- if(attachments.length)root.append(infoHeading('Files',attachments.length));
- for(const a of attachments){
-  const link=el(a.available?'a':'div','resource-link');
-  if(a.available)link.href=fileURL(a,'attachment');
-  link.append(icon(isImage(a)?'image':a.mime==='video/mp4'?'video':'file'),
-    box('resource-name',el('span','',a.name),small(a.available?size(a.size||0):'Unavailable')));
-  if(a.available){link.append(icon('download'));link.title='Save '+a.name}
-  root.append(link)
- }
- if(links.size)root.append(infoHeading('Links',links.size));
- for(const [url,{host,name}] of links){
-  const link=el('a','resource-link');link.href=url;link.rel='noopener noreferrer';
-  link.title=url;
-  link.append(icon('globe'),box('resource-name',el('span','',!name||/^\[?\d+\]?$/.test(name)?host:name),small(host)),icon('external'));
-  root.append(link)
- }
+ if(outputs.childElementCount===1)outputs.append(small('Created files will appear here'));
+ if(sources.childElementCount===1)sources.append(small('Attach files or add links'));
+ root.append(card)
 }
 function elapsedText(value){
  const t=Math.max(0,Math.floor(value||0));
@@ -508,20 +535,22 @@ function workflowCard(trace,live=false,card=null){
   const summary=el('summary'),label=el('span','workflow-title');
   label.setAttribute('role','status');
   summary.append(icon('outline'),label,small(''),icon('down'));
-  card.append(summary);card.open=live||!!failed
+  card.append(summary);card.open=!!failed||live&&!!S.preferences?.showThinking;
+  card.classList.toggle('live',live)
  }
  const stopping=live&&stoppingJob;
  const done=steps.filter(s=>s.status==='done').length;
- const status=stopping?'Stopping…':live?active?.label||trace.stage||'Working…':
+ const status=stopping?'Stopping…':live?(trace.stage!=='Working'&&trace.stage)||active?.label||'Working…':
   failed?(failed.status==='failed'?'Failed':'Stopped')+' at step '+(steps.indexOf(failed)+1):
+  Number.isFinite(trace.seconds)?'Worked for '+elapsedText(trace.seconds):
   done===steps.length?done+(done===1?' step completed':' steps completed'):done+' of '+steps.length+' steps completed';
  const title=card.querySelector('.workflow-title');
  if(title.textContent!==status)title.textContent=status;
  card.classList.toggle('has-error',!!failed);
  const first=steps.find(s=>Number.isFinite(s.started)&&s.started>0);
  const elapsed=live&&first?Date.now()/1000-first.started:trace.seconds;
- const count=live&&active&&steps.length>1?(steps.indexOf(active)+1)+' / '+steps.length:'';
- const timing=[count,Number.isFinite(elapsed)?elapsedText(elapsed):''].filter(Boolean).join(' · ');
+ const count=live&&active&&steps.length>1&&!/\d+\s*(?:of|\/)\s*\d+/i.test(status)?(steps.indexOf(active)+1)+' / '+steps.length:'';
+ const timing=[count,(live||failed)&&Number.isFinite(elapsed)?elapsedText(elapsed):''].filter(Boolean).join(' · ');
  const meta=card.querySelector('summary small');
  if(meta.textContent!==timing)meta.textContent=timing;
  const stage=live&&!stopping?trace.stage:'';
@@ -596,6 +625,7 @@ function activityPanel(root){
  }
 }
 function repaintPanel(reset=false){
+ $('chatInfo').dataset.tab=infoTab;
  const toggle=$('thinkingToggle');
  toggle.setAttribute('aria-checked',String(!!S.preferences?.showThinking));
  document.body.classList.toggle('show-thinking',!!S.preferences?.showThinking);
@@ -630,6 +660,8 @@ $('thinkingToggle').onclick=async()=>{
  try{
   await setPrefs({showThinking:!S.preferences?.showThinking});
   repaintPanel();
+  const current=$('messages').querySelector('.workflow-card.live');
+  if(current)current.open=!!S.preferences.showThinking;
   const live=$('messages').querySelector('.live-thinking');if(live)live.open=!!S.preferences.showThinking;
   if(S.preferences.showThinking&&!live){
    const saved=$('messages').querySelectorAll('.thinking-details');
@@ -682,7 +714,8 @@ function switchDraft(key,carry=false){
  fit();chips()
 }
 function idleLayout(empty,missingTitle=false){
- isMissing=missingTitle;$('desktopFlag')?.remove();
+ manualReview?.finish?.(null);
+ isMissing=missingTitle;$('desktopFlag')?.remove();$('approvals').replaceChildren();
  document.body.classList.toggle('empty',empty);$('greet').hidden=!empty||missingTitle;$('placeholder').hidden=!missingTitle;$('composer').hidden=missingTitle;$('resume').hidden=!empty||missingTitle;$('composerMeta').hidden=missingTitle;
  $('jump').hidden=true;$('title').replaceChildren();$('scope').replaceChildren();$('messages').replaceChildren();$('resume').replaceChildren();
  if(empty&&!missingTitle){
@@ -722,12 +755,13 @@ function videoCard(a,m){
 }
 function photoNumber(index){
  const tag=el('span','photo-number',String(index));
- tag.title=index===1?'Image 1 · Main image for edits':'Image '+index+' · Reference';
+ tag.title='Image '+index;
  tag.setAttribute('aria-label',tag.title);return tag
 }
 function showFiles(node,assets,m){
  const h=box('filechips');
- const numbered=m?.role==='user'&&assets.filter(isImage).length>1;
+ const photos=m?.role==='user'?box('user-thumbnails'):null;
+ const numbered=photos&&assets.filter(isImage).length>1;
  let photo=0;
  for(let a of assets){
   const index=numbered&&isImage(a)?++photo:0;
@@ -743,9 +777,19 @@ function showFiles(node,assets,m){
    const preview=button('',()=>previewImage(file),'open-image');
    preview.append(img);preview.setAttribute('aria-label','View image, select an area or mark an edit location');
    if(index){preview.prepend(photoNumber(index));preview.setAttribute('aria-label','View image '+index+' · '+a.name)}
-   node.append(box('image-card',preview,actions))
+   link.setAttribute('aria-label',link.title);
+   const card=box('image-card',preview,actions);
+   if(photos)photos.append(card);
+   else{
+    // Match the overlay to the displayed photo, including narrow portraits.
+    img.addEventListener('load',()=>{
+     if(img.naturalHeight)card.style.setProperty('--ratio',String(img.naturalWidth/img.naturalHeight))
+    });
+    node.append(card)
+   }
   }else h.append(link,add)
  }
+ if(photos?.childNodes.length)node.append(photos);
  if(h.childNodes.length)node.append(h)
 }
 async function copyText(s){
@@ -788,9 +832,7 @@ function showReferences(article,items,web){
 }
 function addTurn(m){
  let isUser=m.role==='user',n=el('article','turn '+(isUser?'user':'assistant'));n.dataset.id=m.id;
- let top=box('meta');
- if(!isUser){let logo=el('img');logo.src='/logo.svg';logo.alt='';top.append(logo)}
- top.append(document.createTextNode((isUser?'You':m.role==='assistant'?(m.trace?.model||'Assistant'):m.role)+'  ·  '+date(m.created,true)));n.append(top);
+ n.setAttribute('aria-label',isUser?'Your message':'Assistant response');
  let body=el('div','body');body.dir='auto';if(m.html&&!isUser){body.innerHTML=m.html;for(let a of body.querySelectorAll('a')){if(!/^https?:\/\//i.test(a.getAttribute('href')||''))a.removeAttribute('href');a.rel='noreferrer noopener'}}else{body.textContent=m.content;body.classList.add('plain')}
  if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
@@ -799,8 +841,8 @@ function addTurn(m){
   if(card)n.append(card);
   if(!card||m.trace.activity?.length)n.append(thinkingDetails(m.trace))
  }
- const photoFirst=m.role==='assistant'&&m.trace?.photoLookup===true&&!compoundWorkflow(m.trace)&&m.attachments?.length;
- if(photoFirst){showFiles(n,m.attachments,m);body.classList.add('photo-caption')}
+ if(m.attachments?.length)showFiles(n,m.attachments,m);
+ if(!isUser&&m.trace?.photoLookup&&!compoundWorkflow(m.trace))body.classList.add('photo-caption')
  n.append(body);
  if(!isUser&&m.trace?.team){const report=agentReport(m.trace.team);if(report)n.append(report)}
  if(!isUser&&Array.isArray(m.trace?.mediaNotes)){
@@ -812,7 +854,6 @@ function addTurn(m){
   n.append(readings)
  }
  for(const [reply,source] of m.trace?.referenceChecks||[])n.append(el('div','statusline warning','Check the reference “'+reply+'”. Your input included “'+source+'”.'));
- if(!photoFirst&&m.attachments?.length)showFiles(n,m.attachments,m);
  if(m.role==='assistant'&&typeof m.trace?.renderPrompt==='string'&&m.trace.renderPrompt.trim()){
   const prompt=m.trace.renderPrompt,details=el('details','ref-details render-prompt');
   const sent=el('p','',prompt);sent.dir='auto';
@@ -873,11 +914,9 @@ function addTurn(m){
   },'','write'))
  }
  if(m.role==='assistant'&&hasActivity(m.trace)){
-  if(m.parent_id&&workflowFailure(workflowSteps(m.trace)))actions.append(button('Try again',()=>send(m.parent_id),'','retry'));
+  if(m.parent_id&&workflowFailure(workflowSteps(m.trace)))actions.append(button('Try again',()=>send(m.parent_id,null,false,m.id),'','retry'));
   actions.append(action('activity','View response activity',()=>openInfo('activity',m.id)))
  }
- if(m.trace?.usage){let u=m.trace.usage,usage=el('span','',fmt(u.input)+' in · '+fmt(u.output)+' out'+(u.reasoning?' ('+fmt(u.reasoning)+' reasoning)':''));usage.title='Model tokens across '+u.requests+' request(s), including instructions, chat context and tools.'+(m.trace.effort?' Reasoning level '+m.trace.effort+'.':'')+(u.reasoning?' Output includes '+fmt(u.reasoning)+' reasoning tokens.':'');actions.append(usage)}
- if(m.trace?.seconds)actions.append(el('span','',[m.trace.continuedFrom?'Continuation':'',(m.trace.tools||[]).join(' · ').replaceAll('_',' '),m.trace.seconds+' s'].filter(Boolean).join('  ·  ')));
  n.append(actions);return n
 }
 async function openChat(id,leaf=null,keep=false){
@@ -891,7 +930,7 @@ async function openChat(id,leaf=null,keep=false){
   let pairs=chat.leaves.map((b,i)=>[b.id,'Branch '+(i+1)+' · '+date(b.created,true)+' · '+b.preview]);if(!pairs.some(x=>x[0]===chat.leaf))pairs.unshift([chat.leaf,'New branch from this message']);
   let s=select(pairs,chat.leaf);s.onchange=()=>openChat(chat.id,s.value);frag.append(box('branches',icon('branch'),s))
  }
- if(chat.conversation_files?.length){let a=box('statusline','Conversation files');showFiles(a,chat.conversation_files);frag.append(a)}
+ if(chat.conversation_files?.length)frag.append(button('Conversation files',()=>openInfo('resources'),'conversation-files','files'));
  for(let m of chat.messages)frag.append(addTurn(m));
  const last=chat.messages.at(-1);
  if(last?.role==='user'&&!job&&!data.running)frag.append(box('statusline',last.trace?.video?'No video was saved on this branch. ':'This message has no saved answer on this branch. ',button(last.trace?.video?'Create video':'Get an answer',()=>send(chat.leaf),'click')));
@@ -903,14 +942,14 @@ async function openChat(id,leaf=null,keep=false){
 function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
 function updateSend(){
  let busy=!!job;
- $('mic').disabled=busy||voicePending||!!recorder;
- $('send').disabled=profileLoading||job==='starting'||stoppingJob||!busy&&(!draft.value.trim()&&(!files.length||picture||!!videoShape)||!!recorder||uploadsInFlight>0||voicePending);
+ $('mic').disabled=busy||!!manualReview||voicePending||!!recorder;
+ $('send').disabled=!!manualReview&&!busy||profileLoading||job==='starting'||stoppingJob||!busy&&(!draft.value.trim()&&(!files.length||picture||!!videoShape)||!!recorder||uploadsInFlight>0||voicePending);
  $('send').classList.toggle('stop',busy);setIcon($('send'),busy?'stop':'up');
  $('send').title=busy?(mediaJob?'Stop '+mediaJob+' generation (Esc)':'Stop response'):videoShape?'Create video':picture?'Create image':'Send message';
  $('send').setAttribute('aria-label',$('send').title);
- const waiting=mediaReview&&!mediaReview.accepted&&!stoppingJob;
- $('returnToReview').hidden=!waiting||chat?.id===mediaReview.chat&&chat.leaf===mediaReview.user;
- mediaReview?.update();
+ const review=permissionReview||mediaReview,waiting=review&&!review.accepted&&!stoppingJob;
+ $('returnToReview').hidden=!waiting||chat?.id===review.chat&&chat.leaf===review.user;
+ mediaReview?.update();permissionReview?.update();
  $('hint').textContent=stoppingJob?'Stopping…':waiting?'Review prompt':job==='starting'&&!mediaJob?'Preparing message…':busy?(mediaJob?'Creating '+mediaJob+'…':'Generating…'):videoShape||picture?'':!tools?'Tools off':mode!=='general'?S.modes?.[mode]||mode:'';
  if(uploadsInFlight&&!busy)$('hint').textContent='Attaching '+uploadsInFlight+(uploadsInFlight===1?' file…':' files…');
  $('composerOptions').hidden=!!videoShape||picture;
@@ -926,7 +965,7 @@ function updateSend(){
  paintProfile();
  paintAgents();paintRender();
  $('footnote').textContent=videoShape?'Local MP4 · Web and tools off':picture?'Local image generation · Web and tools off':'';
- draft.placeholder=videoShape?(files.length?'Describe how the image should move':'Describe the scene and how it moves'):picture?(files.length?'Describe what to change in the image':'Describe an image to create'):'Message Local AI'
+ draft.placeholder=videoShape?(files.length?'Describe how the image should move':'Describe the scene and how it moves'):picture?(files.length?'Describe what to change in the image':'Describe an image to create'):'Ask anything'
  if(picture&&files.length>1){
   draft.placeholder='Describe how to edit image 1 using the other images';
   $('footnote').textContent='Image 1 is the main image · '+(files.length===2?'Image 2 is a reference':'Images 2–'+files.length+' are references')
@@ -1102,7 +1141,10 @@ function mediaChoices(){
  }
  return choices
 }
-$('add').onclick=()=>dialog('Add to chat',box('stack',...mediaChoices()));
+$('add').onclick=()=>{
+ const items=box('stack add-items',...mediaChoices());
+ popover($('add'),'Add to chat',items,$('moreOptions'))
+};
 for(let ev of ['dragover','drop'])document.body.addEventListener(ev,e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();if(ev==='drop'&&!modal.open)upload(Array.from(e.dataTransfer.files))}});
 draft.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();upload(Array.from(e.clipboardData.files))}};
 draft.oninput=fit;
@@ -1113,10 +1155,10 @@ async function stopJob(){
  try{await post('stop',{id})}catch(e){if(id===job){stoppingJob=false;updateSend();notify(e.message)}}
 }
 $('composer').onsubmit=e=>{e.preventDefault();if(job)stopJob();else send()};
-function clearJob(){liveTurn=null;activityKey='';mediaReview?.node.remove();mediaReview=null;job='';mediaJob='';stoppingJob=false;updateSend();repaintPanel()}
-async function send(retry=null,continuation=null,textOnly=false){
+function clearJob(){permissionReview?.node.remove();permissionReview=null;liveTurn=null;activityKey='';mediaReview?.node.remove();mediaReview=null;job='';mediaJob='';stoppingJob=false;updateSend();repaintPanel()}
+async function send(retry=null,continuation=null,textOnly=false,retryFrom=null){
  const reuse=retry||continuation;
- if(profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
+ if(manualReview||profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
  // A retry belongs to the saved user turn. Never include a different draft in its request.
  const original=retry&&chat?.messages.find(m=>m.id===retry&&m.role==='user');
  if(retry&&!original){notify('Reopen the original message to try again.');return}
@@ -1138,7 +1180,7 @@ async function send(retry=null,continuation=null,textOnly=false){
  if(render)overrides.promptMode=render.promptMode;
  job='starting';mediaJob=shape?'video':image?'image':'';updateSend();
  try{
-  let resp=await post('send',{textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,continue:continuation});
+  let resp=await post('send',{autoModel,textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,retryFrom,continue:continuation});
   if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
   job=resp.job;mediaJob=jobType(resp)||mediaJob;updateSend();
   if(!reuse)acknowledgeDraft(draftKey,submitted);
@@ -1150,11 +1192,91 @@ async function send(retry=null,continuation=null,textOnly=false){
  }catch(e){clearJob();throw e}
 }
 $('returnToReview').onclick=()=>{
- const pending=mediaReview;
+ const pending=permissionReview||mediaReview;
  if(pending&&!pending.accepted&&!stoppingJob)return openChat(pending.chat,pending.user)
 };
-// A review belongs to one server challenge, not to the draft for the next message.
-// Keep its live editor between polls and reattach it after a branch change.
+// Only the active challenge can authorize its exact request. Never insert a
+// command as markup or display a previous chat's prompt in the current one.
+function permissionCard(prompt,decide){
+ const title=el('strong','',prompt.title),description=el('p','',prompt.description);
+ const node=box('permission-card',box('line',icon('shield'),title),description);
+ node.setAttribute('role','group');node.setAttribute('aria-label',prompt.title);
+ if(prompt.command)node.append(el('pre','live-command',prompt.command));
+ const error=el('div','warning');error.setAttribute('role','status');
+ const deny=button('Deny',()=>decide(false)),allow=button(prompt.allowLabel||'Allow once',()=>decide(true),'primary');
+ node.append(error,box('permission-actions',deny,allow));
+ return {node,error,disable:locked=>{deny.disabled=allow.disabled=locked}}
+}
+function makePermissionReview(id,j){
+ const {token,expires}=j.permission;
+ const card=permissionCard(j.permission,submit);
+ const request={...card,chat:j.chat,user:j.user,token,accepted:false,update};
+ let pending=false;
+ function update(){
+  const expired=expires&&expires<=Date.now()/1000;
+  if(expired)card.error.textContent='Review expired.';
+  card.disable(!!(pending||request.accepted||stoppingJob||expired))
+ }
+ async function submit(allow){
+  if(permissionReview!==request||job!==id||stoppingJob||pending||request.accepted||!card.node.isConnected||
+     chat?.id!==j.chat||chat.leaf!==j.user||expires&&expires<=Date.now()/1000)return;
+  pending=true;update();
+  try{
+   const result=await post('permission',{id,token,allow});
+   if(!result?.ok)throw Error('This review is no longer available.');
+   if(permissionReview!==request)return;
+   request.accepted=true;card.node.remove();updateSend()
+  }catch(e){card.error.textContent=e.message}
+  finally{pending=false;update()}
+ }
+ return request
+}
+// Temporarily dismiss the panel without replacing its controls. An approval
+// belongs to this exact panel, branch and server challenge.
+async function reviewedAction(endpoint,body,anchor){
+ if(!S.desktop)return post(endpoint,body);
+ if(manualReview)throw Error('Finish the current review first.');
+ if(!modal.open||!content.contains(anchor))return;
+ const data={...body,inlineReview:true},key=composerKey,branch=detailCounter;
+ const request=manualReview={};
+ const current=()=>manualReview===request&&key===composerKey&&branch===detailCounter&&content.contains(anchor);
+ try{
+  const first=await post(endpoint,data);
+  if(!first.permission)return first;
+  if(!current()||!modal.open)return;
+  if(job||permissionReview||mediaReview)throw Error('Finish the current task before approving another action.');
+  const prompt=first.permission,scroll=content.scrollTop;
+  const expires=prompt.expires?prompt.expires*1000:Date.now()+120000;
+  if(!prompt.token||expires<=Date.now())throw Error('Review expired. Try again.');
+  close();hideNav();
+  if(panelCoversChat())closeInfo(false);
+  const allow=await new Promise(resolve=>{
+   const card=permissionCard(prompt,finish);
+   const timeout=setTimeout(()=>finish(false),Math.min(120000,expires-Date.now()));
+   function finish(ok){
+    if(!request.finish)return;
+    const valid=card.node.isConnected&&current()&&!modal.open&&!job;
+    clearTimeout(timeout);request.finish=null;
+    card.node.remove();
+    resolve(valid?ok&&Date.now()<expires:null)
+   }
+   request.finish=finish;
+   $('approvals').append(card.node);updateSend();
+   card.node.querySelector('button').focus({preventScroll:true});
+   card.node.scrollIntoView({block:'nearest'})
+  });
+  if(allow===null||!current()||modal.open||job)return;
+  modal.showModal();content.scrollTop=scroll;
+  if(!allow)return;
+  const response=await post(endpoint,{...data,permissionToken:prompt.token,allow:true});
+  if(response.permission||response.denied)throw Error('Approval expired. Review the action again.');
+  return response
+ }finally{
+  if(manualReview===request){manualReview=null;updateSend()}
+ }
+}
+
+// Preserve the live editor between polls and reattach it after a branch change.
 function makePromptReview(id,j){
  const {original,proposed,token,warning}=j.promptReview;
  const node=el('article','turn assistant prompt-review'),title=el('h3','','Review prompt');
@@ -1223,6 +1345,16 @@ async function follow(id){
    break
   }
   setLiveActivity(j);
+  const challenge=S.desktop?j.permission:null;
+  if(permissionReview&&challenge?.token!==permissionReview.token){
+   retired.add(permissionReview.token);permissionReview.node.remove();permissionReview=null;updateSend()
+  }
+  if(!permissionReview&&challenge?.token&&!retired.has(challenge.token)&&!stoppingJob){
+   permissionReview=makePermissionReview(id,j);updateSend()
+  }
+  if(permissionReview&&!permissionReview.accepted&&chat?.id===j.chat&&chat.leaf===j.user&&!permissionReview.node.isConnected){
+   $('approvals').append(permissionReview.node)
+  }
   const question=j.promptReview;
   if(mediaReview&&question?.token!==mediaReview.token){
    retired.add(mediaReview.token);mediaReview.node.remove();mediaReview=null;updateSend()
@@ -1233,10 +1365,11 @@ async function follow(id){
   }
   if(chat?.id===j.chat&&chat.leaf===j.user)flow=workflowCard(j,true,flow);
   if(chat?.id===j.chat&&chat.leaf===j.user&&mediaReview&&!mediaReview.accepted){
-   if(flow&&flow.parentNode!==mediaReview.node)mediaReview.node.prepend(flow);
+   if(flow&&!flow.isConnected)$('messages').append(flow);
    if(!mediaReview.node.isConnected){
+    if(flow&&target?.contains(flow))target.before(flow);
     target?.remove();target=null;
-    $('messages').append(mediaReview.node);scrollEnd();
+    $('approvals').append(mediaReview.node);scrollEnd();
     if(!modal.open&&document.activeElement===draft&&!draft.value&&!narrow())$('reviewPrompt').focus({preventScroll:true})
    }
   }else if(chat?.id===j.chat&&chat.leaf===j.user){
@@ -1259,6 +1392,12 @@ async function follow(id){
    }
    if(flow&&flow.parentNode!==target)target.prepend(flow);
    label.hidden=!!flow;
+   // Commands are ephemeral and displayed as literal text only in their own chat.
+   let command=target.querySelector('.live-command');
+   if(typeof j.command==='string'&&j.command&&!j.permission){
+    if(!command){command=el('pre','live-command');target.append(command)}
+    if(command.textContent!==j.command)command.textContent=j.command
+   }else command?.remove();
    const status=stoppingJob?'Stopping…':(j.stage||(mediaJob?'Creating '+mediaJob:'Generating'))+'…';
    if(label.textContent!==status)label.textContent=status;
    if(standalone){
@@ -1529,7 +1668,13 @@ async function selectMedia(kind,{original,source,guidance,region}={}){
  const replacing=files.some(a=>!items.some(b=>a.kind===b.kind&&a.id===b.id));
  function apply(){
   if(key!==composerKey||!canCreate(kind,items))return;
-  if(original)draft.value=original.content;
+  if(original)draft.value=original.trace?.reuseText||original.content;
+  if(original?.trace?.workflowPlan){
+   // A previous automatic edit must go back through role assignment. Keep
+   // the original user numbering and reference copies, never import twice.
+   renderDraft=null;files=items;picture=false;videoShape='';pictureShape='';editSelection=null;
+   close();hideNav();chips();fit();draft.focus();return
+  }
   if(guidance)draft.value=guidance+' '+draft.value;
   if(original){
    renderDraft=restoredRender(original.trace);
@@ -1762,8 +1907,11 @@ async function pythonPanel(){
  const description=direct?'This script runs on your PC with your files and network available. '+(access.mode==='full'?'Full access runs it immediately.':'You will review the command first.'):'Offline Python has no access to your home folder.';
  const run=button(direct?'Run on this PC':'Run in sandbox',async()=>{
   run.disabled=true;out.textContent='Running…';
-  try{out.textContent=(await post('python',{...target,execution:access.mode,code:code.value})).output||'(No output)'}
-  catch(e){out.textContent=e.message}finally{run.disabled=false}
+  code.readOnly=true;
+  try{
+   const result=await reviewedAction('python',{...target,execution:access.mode,code:code.value},run);
+   out.textContent=result?(result.output||'(No output)'):'Cancelled'
+  }catch(e){out.textContent=e.message}finally{run.disabled=false;code.readOnly=false}
  },'primary','code');
  dialog(direct?'Python on this PC':'Python sandbox',p(description),code,run,out)
 }
@@ -1829,6 +1977,37 @@ function paintProfile(){
  $('profileLabel').textContent=profileLoading?'Loading…':unrestricted?'Unrestricted':'Normal';
  toggle.title=profileLoading?'Loading the model…':(unrestricted?'Switch to Normal':'Switch to Unrestricted')+' · Configure models in Settings';
 }
+function paintModel(){
+ const label=autoModel?'Auto':engine.name||engine.selected||'Model';
+ $('modelName').textContent=label;
+ $('model').classList.toggle('online',!!engine.ready);
+ $('model').title=(autoModel?'Automatic selection':'Selected model')+' · '+(engine.name||'Offline')+' · '+$('profileLabel').textContent;
+ $('model').setAttribute('aria-label',$('model').title)
+}
+async function modelPanel(){
+ const choose=button('Auto',()=>{autoModel=true;paintModel();close();draft.focus()},'row',autoModel?'check':'agents');
+ choose.append(small('Choose for each request'));
+ const installed=box('stack model-list');
+ const profile=button($('profileLabel').textContent+' mode',()=>$('profileMode').click(),'row','sliders');
+ profile.disabled=$('profileMode').disabled;
+ profile.append(small('Switch mode'));
+ const settingsButton=button('Model settings',()=>settings('Model'),'row','settings');
+ popover($('model'),'Choose model',choose,installed,profile,settingsButton);
+ try{
+  const models=await post('models');
+  if(!installed.isConnected||!modal.open)return;
+  for(const m of models){
+   const selected=m.id===engine.selected;
+   const option=button(m.name,async()=>{
+    if(selected&&engine.ready){autoModel=false;paintModel();close();draft.focus();return}
+    await setProfile({id:m.id})
+   },'row',selected&&!autoModel?'check':'bars');
+   option.disabled=!!job||profileLoading;installed.append(option)
+  }
+  modal.style.top=Math.max(8,$('model').getBoundingClientRect().top-modal.offsetHeight-12)+'px'
+ }catch{installed.append(small('Model list unavailable.'))}
+}
+
 async function setProfile(options){
  if(job||profileLoading)return;
  profileLoading=true;refreshSequence++;updateSend();
@@ -1837,6 +2016,7 @@ async function setProfile(options){
  $('progressText').textContent='Loading the selected model. Your draft is saved.';
  try{
   engine=await post('profiles',options);
+  if(options.id||options.normal||options.unrestricted)autoModel=false;
   if(modal.open)close();
   notify((engine.profiles.active==='normal'?'Normal':'Unrestricted')+' · '+engine.name);
  }catch(e){notify(e.message||'Could not switch model.')}
@@ -1850,10 +2030,10 @@ async function refresh(){
  try{fresh=await post('status')}catch{fresh={ready:false,name:'Disconnected'}}
  if(seq!==refreshSequence)return engine;
  engine=fresh;paintProfile();paintRender();
- $('modelName').textContent=engine.name;$('model').classList.toggle('online',!!engine.ready);
- $('model').title=engine.ready?'Local model ready':'Open model settings';
- $('mic').hidden=!engine.voice;
- setIcon($('micSettings'),engine.voice?'down':'mic');
+ paintModel();
+ $('mic').hidden=false;
+ $('mic').title=engine.voice?'Dictate (Ctrl+Shift+D)':'Dictation settings';
+ $('mic').setAttribute('aria-label',$('mic').title);
  $('progress').hidden=!!engine.ready||mediaReady();
  $('progressText').textContent=engine.running?'Loading the model…':engine.name==='Disconnected'?'Connection interrupted. Press Ctrl+R to reconnect.':'The model is stopped. Start it in Settings.';
  return engine
@@ -1967,7 +2147,8 @@ async function settings(tab='Model'){
    const global=scope.value==='default';
    scope.disabled=levels.disabled=apply.disabled=reset.disabled=true;
    try{
-    const response=await post('desktop',{...target,...(global?{defaultMode:value}:{mode:value})});
+    const response=await reviewedAction('desktop',{...target,...(global?{defaultMode:value}:{mode:value})},apply);
+    if(!response){showScope();return}
     if(!id){
      if(response.desktopDraft)pendingAccess.set(key,response.desktopDraft);
      else pendingAccess.delete(key)
@@ -2000,7 +2181,8 @@ async function settings(tab='Model'){
  }
  if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
 }
-$('settings').onclick=$('model').onclick=$('details').onclick=()=>settings();
+$('settings').onclick=$('details').onclick=()=>settings();
+$('model').onclick=modelPanel;
 function wav(samples,rate){
  const n=Math.floor(samples.length*16000/rate),out=new ArrayBuffer(44+n*2),v=new DataView(out);
  const label=(i,t)=>[...t].forEach((s,j)=>v.setUint8(i+j,s.charCodeAt(0)));
@@ -2114,7 +2296,7 @@ function drawVoice(value){
 }
 async function startDictation(){
  if(recorder){await recorder();return}
- if(voicePending||modal.open||job||isMissing)return;
+ if(manualReview||voicePending||modal.open||job||isMissing)return;
  if(!engine.voice){await settings('Dictation');return}
  stopInputTest();voiceMessage();
  const version=composerVersion;
@@ -2222,20 +2404,21 @@ async function startDictation(){
   else fail(e)
  }
 }
-$('mic').onclick=startDictation;
+$('mic').onclick=()=>engine.voice?startDictation():settings('Dictation');
 $('finishDictation').onclick=()=>recorder?.();
 $('cancelDictation').onclick=()=>recorder?.(true);
 $('micSettings').onclick=$('voiceConfigure').onclick=()=>settings('Dictation');
 $('clearVoiceError').onclick=()=>voiceMessage();
-window.addEventListener('pagehide',()=>{stopInputTest();if(recorder)recorder(true)});
+window.addEventListener('pagehide',()=>{manualReview?.finish?.(null);stopInputTest();if(recorder)recorder(true)});
 document.addEventListener('keydown',e=>{
  if(modal.open||e.isComposing)return;
  if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}
  if(e.key==='Escape'){
+  if(manualReview?.finish){e.preventDefault();manualReview.finish(false);return}
   if(chatMenuAnchor){e.preventDefault();closeChatMenu(true);return}
   if(!$('chatInfo').hidden&&!document.fullscreenElement){e.preventDefault();closeInfo();return}
   if(recorder)recorder(true);
-  else if((mediaJob||mediaReview)&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')||mediaReview?.node.contains(e.target)))stopJob();
+  else if((mediaJob||mediaReview||permissionReview)&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')||mediaReview?.node.contains(e.target)||permissionReview?.node.contains(e.target)))stopJob();
   hideNav()
  }
  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();if(panelCoversChat())closeInfo(false);fresh()}
@@ -2263,7 +2446,10 @@ async function boot(){
  setInterval(refresh,8000);setInterval(desktopStatus,60000);
  setInterval(syncSidebar,3500);
  window.addEventListener('focus',syncSidebar);document.addEventListener('visibilitychange',syncSidebar);
- window.addEventListener('resize',()=>{closeChatMenu();scheduleRead()});
+ window.addEventListener('resize',()=>{
+  closeChatMenu();scheduleRead();fit();
+  if(modal.open&&modal.classList.contains('popover'))close()
+ });
  modal.addEventListener('close',scheduleRead)
 }
 boot().catch(e=>{document.body.dataset.ready='failed';$('modelName').textContent='Offline';$('progress').hidden=false;$('progressText').textContent=e.message;notify('Reopen Local AI from the application menu or press Ctrl+R.')});

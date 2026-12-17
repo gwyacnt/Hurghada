@@ -79,9 +79,8 @@ async function exerciseWorkflow(){
   if(count++===0)return {...base,stage:'Planning',workflow:wf([plan])};
   if(count===2){
    card=$('messages').querySelector('.workflow-card');
-   check(card?.open&&card.offsetHeight&&!sampleState.preferences.showThinking,'live steps independent of thinking setting');
-   check(card.querySelector('.workflow-title').textContent===plan.label,'initial planning progress');
-   card.querySelector('summary').click();
+   check(card&&!card.open&&card.offsetHeight&&!sampleState.preferences.showThinking,'live steps independent of thinking setting');
+   check(card.querySelector('.workflow-title').textContent==='Planning','initial planning progress');
    return {...base,picture:true,stage:'Rendering · step 3 of 8',workflow:wf(steps)}
   }
   if(count===3){
@@ -105,7 +104,7 @@ async function exerciseWorkflow(){
  const result=$('messages').querySelector('[data-id="complete"]');
  const saved=result.querySelector('.workflow-card');
  check(!$('messages').querySelector('[data-id="task"]').textContent.includes('Edit prompt'),'no single-render edit for compound prompt');
- check(saved&&!saved.open&&saved.textContent.includes('3 steps completed')&&saved.textContent.includes('1m 00s'),'saved summary');
+ check(saved&&!saved.open&&saved.querySelector('summary').textContent==='Worked for 1m 00s','saved summary');
  check(result.querySelector('.video-card')&&result.querySelector('.image-card')&&!result.textContent.includes('Reuse prompt'),'independent workflow outputs');
  check($('panelLog')?.querySelectorAll('.workflow-step').length===3,'saved steps available in activity panel');
  closeInfo();
@@ -125,6 +124,7 @@ async function exerciseWorkflow(){
   return api(k,d)
  };
  draft.value='A different draft';fit();await again.onclick();post=api;
+ check(retry.autoModel===true,'automatic selection sent');
  check(retry.retry==='task'&&retry.files.length===0&&!retry.text&&draft.value==='A different draft','retry targets original turn only');
  check(!retry.video&&!retry.picture,'retry runs the plan instead of forcing one renderer');
  prompt.trace={picture:true,workflowPlan:{steps:['edit']}};
@@ -137,9 +137,107 @@ async function exerciseWorkflow(){
  draft.value='Keep this draft';restore.click();check(draft.value==='Keep this draft','old action cannot overwrite draft');
  draft.value='';restore.click();check(draft.value===prompt.content&&!job,'recovery restores plain text without execution')
 }
+async function exerciseApprovals(){
+ const api=post,base={chat:'a',user:'task'},now=Date.now()/1000;
+ const prompt={token:'action',title:'Review action',description:'Read the project',command:'read <tag> '+('long'.repeat(60)),allowLabel:'Allow once',expires:now+120};
+ const decisions=[];let i=0;
+ job='test';await openChat('a','task');
+ post=async(k,d)=>{
+  if(k==='permission'){decisions.push(d);return {ok:true}}
+  if(k!=='job')return api(k,d);
+  if(i++===0)return {...base,permission:prompt};
+  if(i===2){
+   const card=$('approvals').querySelector('.permission-card');
+   check(card.isConnected&&!card.querySelector('tag')&&card.querySelector('pre').textContent===prompt.command,'exact inert command');
+   check(card.scrollWidth<=card.clientWidth+1&&card.getBoundingClientRect().bottom<=$('composer').getBoundingClientRect().top+1,'permission fits over composer');
+   const accept=card.querySelector('.primary');
+   accept.click();accept.click();await wait(20);
+   check(decisions.length===1&&decisions[0].token==='action'&&decisions[0].allow&&decisions[0].id==='test','approve exact job only once');
+   return {...base,command:prompt.command}
+  }
+  if(i===3){
+   check(!$('approvals').childNodes.length&&$('messages').querySelector('.live-command')?.textContent===prompt.command,'current command displayed');
+   return {...base,permission:{...prompt,token:'next'}}
+  }
+  const deny=$('approvals').querySelector('.permission-actions button');
+  await deny.onclick();check(decisions.length===2&&!decisions[1].allow&&decisions[1].token==='next','deny exact review');
+  return {...base,done:true,reply:'complete'}
+ };
+ await follow('test');
+ check(!$('approvals').childNodes.length&&!$('messages').textContent.includes(prompt.command),'command removed on completion');
+ draft.value='Unsent text';fit();
+ const inputs=[],access=[];
+ let full=false;
+ post=async(k,d)=>{
+  if(k==='python'){
+   inputs.push(d);
+   return d.permissionToken?{output:'OK'}:{permission:{...prompt,command:d.code}}
+  }
+  if(k==='desktop'){
+   if(!d.mode)return {mode:full?'full':'ask',defaultMode:'ask'};
+   access.push(d);
+   if(!d.permissionToken)return {permission:{...prompt,token:'full',title:'Full access',allowLabel:'Enable Full access'}};
+   full=true;return {mode:'full'}
+  }
+  return api(k,d)
+ };
+ await pythonPanel();const code=content.querySelector('textarea'),run=content.querySelector('button.primary');
+ code.value='print(1)';
+ const pending=run.onclick();await wait(25);
+ const action=$('approvals').querySelector('.permission-card');
+ check(inputs.length===1&&inputs[0].inlineReview&&!modal.open&&action?.querySelector('pre').textContent===code.value,'Python review appears in chat');
+ check(action.getBoundingClientRect().bottom<=$('composer').getBoundingClientRect().top+1&&$('send').disabled,'review above composer');
+ check(document.activeElement===action.querySelector('button'),'deny focused initially');
+ await send();check(!job&&draft.value==='Unsent text','pending review guards drafts');
+ let blocked=false;
+ try{await reviewedAction('python',{code:'print(2)'},run)}catch{blocked=true}
+ check(blocked&&inputs.length===1,'only one manual action at a time');
+ const approve=action.querySelector('.primary');approve.click();approve.click();
+ await pending;
+ check(inputs.length===2&&inputs[1].permissionToken==='action'&&inputs[1].allow&&inputs[1].code==='print(1)','same action confirmed once');
+ check(modal.open&&content.querySelector('textarea')===code&&code.value==='print(1)'&&content.querySelector('pre').textContent==='OK','Python editor and result restored');
+ await settings('Desktop');
+ const fullOption=content.querySelector('input[value="full"]');
+ fullOption.checked=true;
+ const cancelled=$('desktopApply').onclick();await wait(25);
+ const fullApproval=$('approvals').querySelector('.primary');
+ check(!modal.open&&fullApproval?.textContent==='Enable Full access','Full access above composer');
+ document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
+ await cancelled;fullApproval.click();
+ check(modal.open&&access.length===1&&!fullOption.checked&&!full,'Escape restores current access and retires approval');
+ fullOption.checked=true;
+ const approved=$('desktopApply').onclick();await wait(25);
+ $('approvals').querySelector('.primary').click();await approved;
+ check(!modal.open&&full&&access.length===3&&access[2].permissionToken==='full'&&access[2].mode==='full'&&access[2].allow,'exact Full access action confirmed');
+ check(draft.value==='Unsent text'&&!$('send').disabled,'draft and send restored');
+ full=false;await pythonPanel();
+ const abandoned=content.querySelector('button.primary').onclick();await wait(25);
+ const stale=$('approvals').querySelector('.primary');
+ await fresh(false);stale.click();await abandoned;
+ check(!modal.open&&!$('approvals').childNodes.length&&inputs.length===3&&!manualReview,'navigation invalidates pending review');
+ await openChat('a','complete');
+ check(draft.value==='Unsent text','draft survives navigation during review');
+ post=api
+}
+
 async function exercise(){
  await setupSample();
+ check($('modelName').textContent==='Auto'&&$('composer').contains($('model')),'automatic model in composer');
+ check($('composer').offsetHeight<=56&&$('draft').offsetWidth>110,'single-line pill composer');
+ check(!$('composerOptions').offsetHeight&&!$('messages').querySelector('.meta'),'quiet default view');
+ $('add').click();
+ check(content.contains($('micSettings'))&&content.contains($('desktopFlag'))&&content.contains($('profileMode'))&&content.contains($('tools')),'plus menu groups the controls');
+ check(modal.scrollWidth<=modal.clientWidth+1&&modal.getBoundingClientRect().right<=innerWidth+1,'plus menu fits');
+ close();await wait(30);
  check($('footnote').textContent===''&&!$('footnote').offsetHeight,'general composer footnote');
+ const originalPost=post;
+ engine.selected='fixture';post=async(k,d)=>k==='models'?[{id:'fixture',name:'Sample model'}]:originalPost(k,d);
+ await modelPanel();
+ content.querySelector('.model-list button').click();
+ check(!autoModel&&$('modelName').textContent===engine.name,'manual model selected');
+ await wait(25);await modelPanel();content.querySelector('button').click();
+ check(autoModel&&$('modelName').textContent==='Auto','restore automatic selection');
+ post=originalPost;await wait(25);
  check(getComputedStyle(document.querySelector('main>header')).backgroundColor==='rgb(24, 24, 24)','dark header');
  setTheme('light');check(document.querySelector('meta[name=theme-color]').content==='#ffffff','light chrome');setTheme('dark');
  check($('pinnedItems').contains(rowOf('a'))&&document.querySelectorAll('button[data-id="a"]').length===1,'pin has one row');
@@ -180,6 +278,8 @@ async function exercise(){
  focused=true;await markVisibleRead();
  check(declaredRead.length===1&&declaredRead[0].reply==='answer'&&!rowOf('c').querySelector('.new-message'),'reading a visible reply');
  $('openInfo').click();
+ check($('resourcesTab').getAttribute('aria-selected')==='true'&&$('infoBody').textContent.includes('Outputs')&&$('infoBody').textContent.includes('Sources'),'outputs and sources by default');
+ $('overviewTab').click();
  check(!$('chatInfo').hidden&&$('infoBody').querySelectorAll('.outline-row').length===2,'overview');
  check($('chatInfo').getBoundingClientRect().right<=innerWidth+1&&$('infoBody').scrollWidth<=$('infoBody').clientWidth+1,'drawer fits');
  check(panelCoversChat()===(innerWidth<=1100),'overlay breakpoint');
@@ -228,6 +328,7 @@ async function exercise(){
  $('confirmDelete').click();await wait(30);
  check(!titles.length&&!isMissing&&deletes.length===2,'remove only missing title');
  await exerciseWorkflow();
+ await exerciseApprovals();
  check(document.body.scrollWidth<=innerWidth+1,'no page overflow');
  return 'PASS'
 }
@@ -276,7 +377,7 @@ class ChatControls(unittest.TestCase):
                     return True
                 web.load_html(page(SCENARIO),None)
                 timer=GLib.timeout_add(100,poll)
-                timeout=GLib.timeout_add_seconds(12,lambda:(loop.quit(),True)[1])
+                timeout=GLib.timeout_add_seconds(18,lambda:(loop.quit(),True)[1])
                 try:
                     loop.run()
                     self.assertEqual(result,['PASS'])

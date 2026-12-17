@@ -12,6 +12,14 @@ The Android companion opens your existing workspace on your PC. It does not keep
 
 A self-signed certificate is pinned to the PC's Tailscale IPv4 address. If that address changes or the certificate expires, replace the pairing key and repeat pairing. The setup expects an active physical network interface with an IPv4 broadcast address for wake. For wired wake, verify the chosen Ethernet interface and broadcast address before relying on it.
 
+## Chat from your phone
+
+Tap **+** to attach files, switch modes or open dictation settings. Use the phone microphone to dictate into the draft. The PC handles speech recognition. Choose **Auto** beside the microphone to [select a model](README.md#choose-a-model). Changing the active profile also affects the desktop.
+
+Tap the current operation to follow progress, or **Worked for…** to inspect a completed run. The right sidebar groups **Outputs** and **Sources** under **Files**. When prompt **Review** is enabled, check the proposed wording above the message box before generating.
+
+Use attachments for local images. Desktop access changes, host commands and their approval cards are available only on the PC. The phone’s Python panel uses an isolated worker.
+
 ## Wake on the same LAN
 
 Enable Wake-on-LAN in the PC firmware and the wired NIC's power settings. Check that Ethernet stays powered after shutdown. Choose **Wake PC and connect** while attached to the same Wi-Fi network. The app first attempts a normal connection. An authentication or TLS error stops the operation. Only an unreachable PC causes a wake attempt. The phone retries the secure connection for up to three minutes.
