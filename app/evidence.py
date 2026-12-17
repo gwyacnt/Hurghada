@@ -1,6 +1,7 @@
 """Local, per-turn source snapshots. No fetching, DNS lookups or model calls."""
 from __future__ import annotations
 
+from datetime import date
 from html import escape
 from html.parser import HTMLParser
 import ipaddress
@@ -84,6 +85,18 @@ def _legacy(value):
         yield {'title': title[len(prefix):], 'url': url, 'text': text}
 
 
+def _publication(row, kind):
+    """Only carry a canonical calendar date from an actual page into evidence."""
+    value = row.get('published')
+    if kind == 'page' and isinstance(value, str) and len(value) == 10:
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return {'published': value}
+        except ValueError:
+            pass
+    return {}
+
+
 def normalize_sources(value):
     """Return a bounded, JSON-ready snapshot without cutting or rewriting URLs."""
     if isinstance(value, str):
@@ -100,7 +113,8 @@ def normalize_sources(value):
         result.append({'title': _clean(row.get('title') or urlsplit(url).hostname, 180)
                        or urlsplit(url).hostname[:180],
                        'url': url, 'text': _clean(row.get('text'), 2600 if row.get('kind')=='page' else 550),
-                       'kind': row.get('kind') if row.get('kind') in ('page','offline') else 'search'})
+                       'kind': row.get('kind') if row.get('kind') in ('page','offline') else 'search',
+                       **_publication(row, row.get('kind'))})
     return result
 
 
@@ -118,6 +132,8 @@ def prompt_sources(sources):
         host = urlsplit(row['url']).hostname
         site = f' · {host}' if len(host) <= 64 else ''
         label = row['kind']
+        if 'published' in row:
+            label += ' · published ' + row['published']
         title = _clean(row['title'], 155)
         header = f"[{i}] {label}{site} · {title}\n"
         lines.append(header + row['text'][:per_source - len(header)])
@@ -133,6 +149,7 @@ class _Citations(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.html = html
         self.hrefs = {str(i): escape(row['url'], quote=True) for i, row in enumerate(rows, 1)}
+        self.published = {str(i): row['published'] for i, row in enumerate(rows, 1) if 'published' in row}
         self.line_offsets = [0] + [m.end() for m in re.finditer('\n', html)]
         self.blocked = []
         self.parts = []
@@ -158,8 +175,10 @@ class _Citations(HTMLParser):
             if len(self.parts) >= 256:  # Bound expansion even for repeated long URLs.
                 return
             self.parts.append(self.html[self.last:start + marker.start()])
+            day = self.published.get(number)
+            title = f' title="Published {day}"' if day else ''
             self.parts.append(f'<a class="citation" href="{self.hrefs[number]}" '
-                              f'rel="noreferrer noopener">[{number}]</a>')
+                              f'rel="noreferrer noopener"{title}>[{number}]</a>')
             self.last = start + marker.end()
 
 

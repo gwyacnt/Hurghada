@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import evidence
 import research_reader as reader
 import web_pages
 
@@ -31,6 +32,37 @@ class Reader(unittest.TestCase):
 
     def collect(self, queries=('solar cycle',), **kwargs):
         return reader.collect_round(list(queries), self.job, self.seen, **kwargs)
+
+    def test_filter_before_rank_and_do_not_expand_approved_searches(self):
+        queries=['solar cycle studies']
+        self.job.update(_approvedTopics=queries,_publicationWindow={'start':'2026-01-01','end':'2026-04-02'})
+        self.search.return_value=[hit(ROOT),hit(ARTICLE),hit(EXTERNAL)]
+        def document(url,*args,**kwargs):
+            stamp={ROOT:'2025-01-01',ARTICLE:'2026-03-30'}.get(url)
+            meta=f'<meta property="article:published_time" content="{stamp}">' if stamp else ''
+            return 'text/html',f'<html><head>{meta}<title>Solar cycle studies</title></head><body><p>{TEXT}</p></body></html>'
+        self.request.side_effect=document
+        rows=self.collect(queries)
+        self.assertEqual([r['url'] for r in rows],[ARTICLE])
+        self.assertEqual(self.job['web']['outsideWindow'],1)
+        self.assertEqual(self.job['web']['dateUnknown'],1)
+        self.assertEqual([c.args[0] for c in self.search.call_args_list],queries)
+
+    def test_page_publication_survives_ranking_prompt_and_citation(self):
+        self.search.return_value = [dict(hit(ROOT), published='2026-12-10')]
+        self.request.return_value = ('text/html', '<meta property="article:published_time" '
+                                     'content="2026-11-30T12:05:12Z"><article><p>'+TEXT+'</p></article>')
+        rows = self.collect()
+        self.assertEqual(rows[0]['published'], '2026-11-30')
+        self.assertEqual(evidence.normalize_sources(rows), rows)
+        self.assertIn('published 2026-11-30', evidence.prompt_sources(rows))
+        self.assertIn('title="Published 2026-11-30"', evidence.link_citations('[1]', rows))
+        for kind, day in [('search','2026-11-29'), ('offline','2026-10-25'),
+                          ('page','2026-02-30'), ('page','2026-11-19" onclick="bad')]:
+            source = dict(hit(ROOT), kind=kind, published=day)
+            self.assertNotIn('published', evidence.normalize_sources([source])[0])
+            self.assertNotIn('title=', evidence.link_citations('[1]', [source]))
+        self.assertNotIn('published', reader._normalize(dict(hit(ROOT), published='2026-11-29'), 'search'))
 
     def test_generic_primary_source_prioritized_distinct_pages_and_duplicate_text(self):
         blog = 'https://blog.example.com/article'

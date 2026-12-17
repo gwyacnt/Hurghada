@@ -827,6 +827,14 @@ async function speech(m,b){
  currentAudio={id:m.id,stop};a.onended=stop;a.onerror=()=>{stop();notify('Audio playback was unavailable.')};setIcon(b,'stop');await a.play()
 }
 function docPanel(m){const bar=box('radio-row');for(let ext of ['pdf','docx','xlsx','pptx'])bar.append(button(ext.toUpperCase(),async e=>{e.currentTarget.disabled=true;const a=await post('document',{id:m.id,format:ext});content.append(dl(a));await openChat(chat.id,chat.leaf,true)},''));dialog('Save a copy',p('Export this message. Spreadsheets work best with CSV or tab-separated rows. Slide titles use Markdown headings.'),bar)}
+function showDateFilter(panel,web){
+ const range=web?.publicationWindow;
+ if(!range)return;
+ const counts=[];
+ if(web.outsideWindow)counts.push(web.outsideWindow+' outside the range');
+ if(web.dateUnknown)counts.push(web.dateUnknown+' without a confirmed date');
+ panel.append(el('p','','Published '+range.start+' – '+range.end+(counts.length?' · Excluded '+counts.join(' and '):'')));
+}
 function showReferences(article,items,web){
  const read=items.filter(item=>item.kind==='page').length;
  const panel=box('references');
@@ -839,7 +847,7 @@ function showReferences(article,items,web){
   link.href=item.url;link.rel='noopener noreferrer';
   const site=new URL(item.url).hostname.replace(/^www\./,'');
   link.append(el('strong','',String(index+1)),el('span','',site),el('span','ref-name',item.title.replace(/^.*? · /,'')));
-  link.title=item.title+'\n'+item.text;
+  link.title=item.title+'\n'+(item.published?'Published '+item.published+'\n':'')+item.text;
   links.append(link)
  }
  panel.append(links);
@@ -847,10 +855,11 @@ function showReferences(article,items,web){
  const summary=el('summary','',offline?'Read saved notes':web?.query?'Search and excerpts':'Review excerpts');
  details.append(summary);
  if(web?.rounds)details.append(el('p','',web.rounds+' research pass'+(web.rounds===1?'':'es')+' · '+(web.queries||[]).length+' searches · '+(web.pagesRead||0)+' pages read'+((web.images_inspected||web.photos)?' · '+(web.images_inspected||web.photos)+' images inspected':'')+(web.incomplete?' · some checks failed':'')));
+ showDateFilter(details,web);
  if(web?.critique)details.append(small('A second local pass checked the draft against the request and its evidence.'))
  if(web?.finalCheck)details.append(small(web.finalCheck==='incomplete'?'The last review did not finish. Check these sources.':web.finalCheck==='kept'?'High reasoning rechecked the conclusion.':'High reasoning revised the conclusion after checking the evidence.'));
  if(web?.query)details.append(el('p','',(web.reused?'Saved search · ':'Search · ')+(web.queries||[web.query]).join(' · ')+(web.at?' · '+new Date(web.at).toLocaleString():'')));
- for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+(item.kind==='page'?'Page excerpt':item.kind==='offline'?'Saved note':'Search snippet')+' · '+item.text));
+ for(const [index,item] of items.entries())details.append(el('p','',String(index+1)+'. '+(item.kind==='page'?'Page excerpt':item.kind==='offline'?'Saved note':'Search snippet')+(item.published?' · Published '+item.published:'')+' · '+item.text));
  details.append(small(offline?'These notes are saved locally. No live search ran. Open the links to check for updates.':'These are saved excerpts. Open each source to see its full context and date.'));
  panel.append(details);article.append(panel)
 }
@@ -909,6 +918,7 @@ function addTurn(m){
   if(web.rounds&&web.queries?.length&&!m.trace?.sources?.length){
    const log=el('details','ref-details');
    log.append(el('summary','',web.queries.length+' searches · '+(web.pagesRead||0)+' pages read · no supporting sources'));
+   showDateFilter(log,web);
    for(const q of web.queries)log.append(el('p','',q));
    n.append(log)
   }

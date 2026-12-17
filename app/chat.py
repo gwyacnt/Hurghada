@@ -7,6 +7,7 @@ import extensions
 import tasks
 import workspace, orchestrator, goal_loop, project_index
 import activity, auto_route, chat_files, image_history, reply_language, predictions
+import research_context
 import answering, number_review, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
 
 DB=importer.DB
@@ -463,6 +464,13 @@ def build_context(c,cid,mid,d,job):
     if job.get('web',{}).get('status')=='skipped':
         system+='\nThis request did not produce a safe public lookup. Explain this accurately when relevant. Never claim the whole session lacks internet access. Do not invent current prices or dates.'
     if sources:system+='\nHurghada supplied online research for this turn. Explain what the evidence establishes, what remains unknown, and why. Preserve the user’s constraints throughout. Do not infer more than a source states. Answer the exact terms asked, even if a different question is more common. Do not silently substitute a similar term or infer equivalence from similar names. Address each part in proportion to its importance. Prefer a short direct explanation, a worked example or a comparison table to repeated caveats. Use the requested format. An unverified premise is not a reason to omit well-supported context. Do not expand an abbreviation unless certain of every word.'
+    window=job.get('web',{}).get('publicationWindow')
+    if window:
+        system+=('\nOnly use the new source excerpts as evidence. Earlier answers, dates and citation numbers '
+                 'are superseded. Identify original publication dates inline for new sources. '
+                 'If none qualify, say you found no verifiably dated sources in the requested period. '
+                 'Do not ask what topic to research if the subject is specified.')
+        prompt+=f"\n\nRequired publication dates: {window['start']} through {window['end']}, inclusive."
     if job.get('_research_question') and job.get('_clarified'):
         prompt+='\n\nResearch task including the clarification: '+job['_research_question']
     if job.get('web',{}).get('conflict'):
@@ -684,17 +692,20 @@ def prepare_web(c,cid,mid,d,job):
             if job.pop('_stayLocal',False):return
             job['_reviewQueries']=False
             job['_approvedTopics']=reviewed
+            job['_publicationWindow']=research_context.publication_window(row['content'])
             inquiry.investigate(' '.join(reviewed),'research',job)
             if job.get('web',{}).get('query'):
                 job['web']['withFiles']=True
-                job['_research_question']=row['content']
+                job['_research_question']=research_context.describe(row['content'],job.get('_publicationWindow'))
         except TimeoutError as e:raise ValueError(str(e)) from None
         finally:
             job.pop('searchPlan',None)
             job.pop('_approvedTopics',None)
         return
-    previous=c.execute("""SELECT t.data FROM messages m JOIN traces t ON t.mid=m.id
-        WHERE m.id=? AND m.chat_id=? AND m.role='assistant' AND m.source='local'""",(row['parent_id'],cid)).fetchone()
+    previous=c.execute("""SELECT t.data,trim(u.content)=trim(?) COLLATE NOCASE FROM messages m JOIN traces t ON t.mid=m.id
+        LEFT JOIN messages u ON u.id=m.parent_id AND u.chat_id=m.chat_id AND u.role='user'
+        WHERE m.id=? AND m.chat_id=? AND m.role='assistant' AND m.source='local'""",
+        (row['content'],row['parent_id'],cid)).fetchone()
     previous_data=json.loads(previous[0]) if previous else {}
     last=previous_data.get('web') or {}
     question=row['content']
@@ -711,12 +722,29 @@ def prepare_web(c,cid,mid,d,job):
     refs=evidence.normalize_sources(previous_data.get('sources'))
     asks_refs=re.search(r'(?i)\b(?:those|these|previous|your|the same) (?:sources?|references?|citations?|links?)\b',question)
     refresh=re.search(r'(?i)\b(?:latest|again|fresh|refresh|search|recheck|update|find more)\b',question)
-    if refs and len(question)<=500 and asks_refs and not refresh:
+    # A new evidence constraint can supersede an explicit reference to old sources.
+    # Only public search terms from the selected branch are available to the planner.
+    mode=d.get('mode',pref['mode'])
+    topic=''
+    if previous and not previous[1] and not host and not (setting=='auto' and mode in ('writing','analysis')):
+        topic=research_context.resolve(last,question,job)
+    window=research_context.publication_window(question,refinement=bool(topic))
+    if refs and len(question)<=500 and asks_refs and not (refresh or window or topic):
         job['sources']=refs
-        job['web']={k:v for k,v in last.items() if k in ('query','queries','at','sites','pages')}
+        job['web']={k:v for k,v in last.items() if k in ('query','queries','at','sites','pages','publicationWindow','withFiles')}
         job['web'].update(reused=True,status='unreviewed' if last.get('pages') else 'snippets')
         return
-    if last.get('pending') and len(question)<=220 and not online_research.sensitive(question) and not host:
+    if last.get('pending') and previous[1] and len(question)<=1200 and not online_research.sensitive(question) and not host:
+        # A previous version may already have asked for the topic. Recover a
+        # repeated refinement without walking past an unrelated user turn.
+        earlier=c.execute('''SELECT t.data FROM messages a JOIN messages u ON u.id=a.parent_id
+          JOIN messages b ON b.id=u.parent_id JOIN traces t ON t.mid=b.id
+          WHERE a.chat_id=? AND a.id=? AND u.chat_id=a.chat_id AND u.role='user' AND u.source='local'
+          AND b.chat_id=a.chat_id AND b.role='assistant' AND b.source='local' ''',(cid,row['parent_id'])).fetchone()
+        if earlier:
+            topic=research_context.resolve(json.loads(earlier[0]).get('web') or {},question,job)
+            if topic:window=research_context.publication_window(question,refinement=True)
+    if not topic and last.get('pending') and len(question)<=220 and not online_research.sensitive(question) and not host:
         # Only the unanswered user turn and its clarification, no assistant prose,
         # project notes, browser-selected context, or data returned by tools.
         prior=c.execute("""SELECT u.content FROM messages a JOIN messages u ON u.id=a.parent_id
@@ -736,13 +764,22 @@ def prepare_web(c,cid,mid,d,job):
             return
         _inspect_for_research(c,cid,d,job)
         question=public
-    mode=d.get('mode',pref['mode'])
-    if setting=='on' or mode=='research':
+    if topic:
+        question=topic+' — '+question
+        job.update(_clarified=True,_researchTopic=topic)
+    window=window or job.get('_priorPublication')
+    if window:job['_publicationWindow']=window
+    if setting=='on' or mode=='research' or topic or (window and mode=='general'):
         try:
             job['_research_effort']=pref.get('effort','high')
             job['_reviewQueries']=mode=='research' and d.get('planReview') is True
-            try:inquiry.investigate(question,mode,job,last.get('query',''))
+            try:inquiry.investigate(question,mode,job,topic)
             finally:job.pop('searchPlan',None)
+            if topic and job.get('web',{}).get('query'):
+                # The answer checker is local and tool-free. Recover the full original
+                # constraints here, only AFTER the final outbound query has finished.
+                task=research_context.local_task(c,cid,row['parent_id'],row['content'])
+                job['_research_question']=research_context.describe(task or question,window)
             # The planner already wrote a question in the user's language.
             # Do not let a second model call invent a capability limitation.
             if job.get('_ask'):
@@ -755,7 +792,7 @@ def prepare_web(c,cid,mid,d,job):
             job.setdefault('web',{'status':'unavailable'})
             job['web']['incomplete']=True
     else:
-        online_research.research(question,setting,mode,job,last.get('query',''))
+        online_research.research(question,setting,mode,job)
 
 def _draft(body,draft,job):
     """Only native tool calls count. Never execute a template printed in prose."""

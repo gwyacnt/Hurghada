@@ -101,6 +101,7 @@ portrait_worker.py
 predictions.py
 project_index.py
 reply_language.py
+research_context.py
 research_plan.py
 research_reader.py
 scope_review.py
@@ -163,6 +164,7 @@ test_predictions.py
 test_project_memory.py
 test_reference_inputs.py
 test_render_batch.py
+test_research_context.py
 test_research_reader.py
 test_research_routes.py
 test_scope_review.py

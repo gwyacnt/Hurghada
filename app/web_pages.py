@@ -1,5 +1,6 @@
 """Read a public HTTPS page on explicit request. Query terms never enter the transport."""
 from contextlib import suppress
+from datetime import date, datetime
 from http.client import HTTPException, HTTPResponse
 import ipaddress
 import re
@@ -157,9 +158,91 @@ def _references(page, url, query):
     return [(u, ranked[u][1]) for u in sorted(ranked, key=lambda u: -ranked[u][0])[:80]]
 
 
+_PUBLICATION_KEYS = frozenset({
+    'article:published_time', 'og:published_time', 'datepublished', 'pubdate',
+    'publishdate', 'publication_date', 'citation_publication_date', 'citation_online_date',
+    'dc.date.issued', 'dcterms.issued', 'prism.publicationdate',
+})
+_PUBLISHED_LABEL = re.compile(
+    r'^\s*(?:(?:first |originally )?published(?: online)?(?: on)?|publication date|'
+    r'date (?:of publication|published))\b\s*[:–-]?\s*', re.I)
+_MONTHS = {label: n for n, word in enumerate(
+    'january february march april may june july august september october november december'.split(), 1)
+    for label in (word, word[:3])}
+_MONTHS['sept'] = 9
+
+
+def _calendar_day(raw):
+    """Use the publisher's calendar date, including its original offset at midnight."""
+    if not isinstance(raw, str) or len(raw) > 90:
+        return None
+    value = ' '.join(raw.split()).casefold()
+    try:
+        if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}[t ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.\d+)?)?'
+                        r'(?:z|[+-]\d\d:?\d\d)?', value):
+            return datetime.fromisoformat(value.upper()).date().isoformat()
+        numeric = re.fullmatch(r'([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})', value)
+        if numeric:
+            return date(int(numeric[1]), int(numeric[3]), int(numeric[4])).isoformat()
+        named = re.fullmatch(r'(?:(\d{1,2}) ([a-z]{3,9})\.?|([a-z]{3,9})\.? (\d{1,2})),? (\d{4})', value)
+        if named:
+            return date(int(named[5]), _MONTHS[named[2] or named[3]], int(named[1] or named[4])).isoformat()
+    except (ValueError, KeyError):
+        pass
+    return None
+
+
+def _article_dates(soup):
+    """Read page-level metadata before stripping scripts. Never execute them."""
+    from page_metadata import _schema
+    for tag in soup.find_all('meta', limit=400):
+        keys = {str(tag.get(attr, '')).casefold().strip() for attr in ('property', 'name', 'itemprop')}
+        if keys & _PUBLICATION_KEYS and not tag.find_parent(['aside', 'nav', 'footer', 'template']):
+            yield _calendar_day(tag.get('content'))
+    # The structured-page reader resolves mainEntity and @graph locally and
+    # declines ambiguous graphs. Avoid unrelated embedded comments or products.
+    entity, _ = _schema(soup)
+    types = entity.get('@type')
+    for kind in (types if isinstance(types, list) else [types]):
+        if isinstance(kind, str) and re.fullmatch(
+                r'(?:https?://schema\.org/)?(?:[A-Za-z]*Article|BlogPosting|LiveBlogPosting|Report)', kind):
+            yield _calendar_day(entity.get('datePublished'))
+            break
+
+
+def _byline_dates(main):
+    # A time element can be an event, comment or revision. Require an explicit
+    # publication field or publication label within the article's byline.
+    articles = main.find_all('article', limit=2)
+    if len(articles) > 1:
+        return
+    root = articles[0] if articles else main
+    for tag in root.find_all(['time', 'span', 'data'], limit=160):
+        if tag.find_parent(['aside', 'blockquote', 'li', 'footer', 'nav']):
+            continue
+        if ('datepublished' in str(tag.get('itemprop', '')).casefold().split()
+                or tag.name == 'time' and (tag.has_attr('pubdate') or 'published' in tag.get('class', []))):
+            yield _calendar_day(tag.get('datetime') or tag.get('content') or tag.get_text(' ', strip=True))
+    for node in root.find_all(string=_PUBLISHED_LABEL, limit=8):
+        if node.find_parent(['blockquote', 'li', 'table', 'pre', 'code', 'figure', 'a', 's', 'del']):
+            continue
+        value = _PUBLISHED_LABEL.sub('', str(node)).strip()
+        if not value:
+            sibling = node.find_next_sibling() or node.parent.find_next_sibling()
+            if sibling and sibling.name in ('time', 'span', 'strong', 'b'):
+                value = sibling.get('datetime') or sibling.get_text(' ', strip=True)
+        yield _calendar_day(value)
+
+
 def _extract(url, mime, document, query, references=None):
     title = urlsplit(url).hostname
     anchored = False
+    published = set()
+    if mime in ('application/pdf', 'text/plain'):
+        # No guessing from copyright years, references, or PDF file timestamps.
+        for line in document[:1200].splitlines()[:18]:
+            if _PUBLISHED_LABEL.match(line):
+                published.add(_calendar_day(_PUBLISHED_LABEL.sub('', line)))
     if mime == 'application/pdf':
         title = next((_clean(line, 155) for line in document[:900].splitlines()
                       if len(line.strip()) >= 12 and re.search(r'[^\W\d_]{3}', line)), title)
@@ -171,6 +254,7 @@ def _extract(url, mime, document, query, references=None):
         if document.count('<') > 90_000:
             return None
         soup = BeautifulSoup(document, 'html.parser')
+        published.update(_article_dates(soup))
         for node in soup.select('footer, script, style, form, noscript, template, '
                                 'svg, iframe, canvas, [hidden], [aria-hidden=true]'):
             node.decompose()
@@ -182,6 +266,7 @@ def _extract(url, mime, document, query, references=None):
         if heading:
             title = heading.get_text(' ', strip=True) or title
         main = soup.find('main') or soup.find('article') or soup.find(role='main') or soup.body or soup
+        published.update(_byline_dates(main))
         fragment = unquote(urlsplit(url).fragment)
         anchor = main.find(id=fragment) if fragment else None
         if not anchor:
@@ -329,7 +414,11 @@ def _extract(url, mime, document, query, references=None):
             break
     if not best:
         return None
-    return {'url': url, 'title': _clean(title, 180), 'text': '\n\n'.join(best), 'kind': 'page'}
+    row = {'url': url, 'title': _clean(title, 180), 'text': '\n\n'.join(best), 'kind': 'page'}
+    published.discard(None)
+    if len(published) == 1:
+        row['published'] = published.pop()
+    return row
 
 
 def fetch_page(url, query='', timeout=8, *, references=None, cancel=None, allow_url=None):

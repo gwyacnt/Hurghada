@@ -39,6 +39,47 @@ class Pages(unittest.TestCase):
         self.wrap = stack.enter_context(patch.object(ssl.SSLContext, 'wrap_socket',
                                                      autospec=True, return_value=self.tls))
 
+    def test_publication_day_from_article_fields_only(self):
+        for markup in [
+                '<meta property="article:published_time" content="2024-02-29T23:59:16-0700">',
+                '<meta name="citation_publication_date" content="2024/02/29">',
+                '<meta name="DC.Date.Issued" content="2024-02-29">',
+                '<time itemprop="datePublished" datetime="2024-02-29T06:00:00Z">Yesterday</time>',
+                '<script type="application/ld+json">{"@type":"NewsArticle",'
+                '"datePublished":"2024-02-29","dateModified":"2026-04-15"}</script>',
+                '<script type="application/ld+json">{"@graph":['
+                '{"@type":"WebPage","mainEntity":{"@id":"#paper"}},'
+                '{"@type":"ScholarlyArticle","@id":"#paper","datePublished":"2024-02-29"},'
+                '{"@type":"Comment","datePublished":"2024-09-10"}]}</script>',
+                '<p>Published online: 29 February 2024</p>',
+                '<p>Publication date: <time datetime="2024-02-29">February 29, 2024</time></p>']:
+            with self.subTest(markup=markup):
+                self.responses = [answer(markup + '<p>' + BODY + '</p>', 'text/html',
+                                         headers='Last-Modified: Thu, 27 Mar 2025 21:00:00 GMT\r\n')]
+                row = pages.fetch_page(URL)
+                self.assertEqual(row.get('published'), '2024-02-29')
+                self.assertNotIn('dateModified', row['text'])
+        for mime in ('text/plain', 'application/pdf'):
+            self.assertEqual(pages._extract(URL, mime, 'Published: Feb 29, 2024\n\n'+BODY, '')['published'],
+                             '2024-02-29')
+
+    def test_ignore_unconfirmed_dates_and_conflicts(self):
+        for markup in [
+                '<meta property="article:modified_time" content="2026-02-28">',
+                '<meta property="article:published_time" content="2026-02-29">',
+                '<meta name="date" content="2026-02-01">',
+                '<time datetime="2026-02-28">January</time>',
+                '<script type="application/ld+json">{"@type":"Article","dateModified":"2026-02-28"}</script>',
+                '<script type="application/ld+json">{"@type":"Person","datePublished":"2026-02-28"}</script>',
+                '<script type="application/ld+json">{"@type":"Article","datePublished":"2026-02-28"</script>',
+                '<p>Published 02/03/2026</p>',
+                '<p>Last updated 2026-02-28</p>',
+                '<blockquote>Published: 2026-02-28</blockquote>',
+                '<meta name="citation_publication_date" content="2026-01-02"><p>Published: 2026-02-04</p>']:
+            with self.subTest(markup=markup):
+                row = pages._extract(URL, 'text/html', markup + '<p>' + BODY + '</p>', '')
+                self.assertNotIn('published', row)
+
     def test_pinned_verified_no_user_context(self):
         url = URL + '?topic=batteries#section'
         with patch.dict('os.environ', {'HTTPS_PROXY': 'https://invalid.invalid/'}):

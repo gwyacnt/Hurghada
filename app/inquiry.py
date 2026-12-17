@@ -10,6 +10,7 @@ import re
 from urllib.parse import urlsplit
 import evidence
 import online_research as web
+import research_context
 
 _PLAN="""Act as the research planner. Return a JSON object and nothing else.
 action is one of search, clarify or local. Use search for public factual questions, comparisons, recommendations, technical concepts or documentation, and live facts. Use local for arithmetic, creative work, private tasks, rewriting and casual conversation. Use clarify only if a missing constraint materially changes what to search or recommend. For a location-dependent decision ask where, unless the user already gave a region. Do not ask for preferences that can reasonably be handled by giving alternatives. Never request an address or personal data.
@@ -185,7 +186,8 @@ def _select(question,queries,rows,job):
     budget=min(2600,22800//max(len(rows),1))
     for n,r in enumerate(rows,1):
         site=urlsplit(r['url']).hostname
-        passages.append(f"{n}. {r['kind']} · {site} · {r['title']}\n{r['text'][:budget]}")
+        stamp=' · Published '+r['published'] if r.get('published') else ''
+        passages.append(f"{n}. {r['kind']} · {site}{stamp} · {r['title']}\n{r['text'][:budget]}")
     checks=''.join(f'\n{i}. {text}' for i,text in enumerate(needs,1))
     data=_object(_ASSESS,'Question: '+question+'\nRequirements:'+checks+'\nAlready searched: '+json.dumps(queries,ensure_ascii=False)+'\nEvidence:\n'+'\n'.join(passages),job,950)
     keep=data.get('keep')
@@ -259,9 +261,15 @@ def investigate(question,mode,job,previous=''):
             or web._FORMAT.search(q) or not re.search(r'[^\W\d_]{2}',q)):
         job['web']={'status':'local'}
         return
+    topic=job.get('_researchTopic')
+    window=job.get('_publicationWindow') or research_context.publication_window(q)
     hint=''
-    if previous and len(previous)<=140 and not web.sensitive(previous) and re.search(r'(?i)\b(?:it|this|that|they|those|these|which one|same|sources?|citations?|links?|references?)\b',q):
-        hint='\nPrior public search if relevant: '+previous
+    if topic:
+        hint='\nRefine the preceding public search. The topic is already specified. Carry its constraints into each search. Prefer original, named expert sources.'
+    elif previous and len(previous)<=140 and not web.sensitive(previous):
+        hint='\nPrior public search only if the question depends on it: '+previous
+    if window:
+        hint+=research_context.describe('',window)+' Seek dated primary sources. Include the relevant month and year on targeted queries.'
     approved=job.get('_approvedTopics')
     plan={'action':'search','queries':approved,'complex':True} if approved else _object(_PLAN+' Today is '+str(datetime.now().date())+'. Do not add a past year unless the user asks for historical results.', 'Question: '+q+hint,job,720)
     action=plan.get('action')
@@ -274,7 +282,12 @@ def investigate(question,mode,job,previous=''):
     job['_needs']=_needs(plan.get('needs')) if action=='search' else []
     job['_missing']=list(job['_needs'])
     angles=_angles(plan.get('angles')) if action=='search' else []
-    todo=_qs(plan.get('queries'),q+hint+' '+' '.join(angles)) if action=='search' else []
+    todo=_qs(plan.get('queries'),q+' '+' '.join(angles)) if action=='search' else []
+    if topic and not approved:
+        # Even if the planner returns another clarification or only generic date
+        # words, keep a search anchored to the public subject.
+        anchored=[s for s in todo if _terms(s) & _terms(topic)]
+        todo=anchored or [topic]
     if not todo and not approved:
         if action=='local' and not re.search(r'(?i)\b(?:research|look up|search online|fact.check|verify|cite|sources?|browse|current|latest)\b',q) and mode!='research':
             job['web']={'status':'local'}
@@ -286,7 +299,11 @@ def investigate(question,mode,job,previous=''):
         todo=list(dict.fromkeys([base,job.get('topic',base)]))
     todo=list(approved) if approved else _preserve(q,todo)
     job['web']=state={'query':todo[0],'queries':[],'status':'unavailable','at':datetime.now(timezone.utc).isoformat(timespec='seconds')}
-    job['_research_question']=q
+    if topic:state['refined']=True
+    if window:
+        state['publicationWindow']=window
+        job['_publicationWindow']=window
+    job['_research_question']=research_context.describe(q,window)
     leads=_candidates(plan.get('pages'),q) if action=='search' else []
     complex_task=mode=='research' or plan.get('complex') is True or plan.get('images') is True
     minimum=2 if complex_task else 1
@@ -320,13 +337,14 @@ def investigate(question,mode,job,previous=''):
         opened.update(r['url'] for r in fresh if r.get('kind')=='page')
         stale=0 if len(opened)>prior_count else stale+1
         state.update(pagesRead=len(opened),attempted=len(seen))
+        fresh=research_context.eligible(fresh,window,state)
         pool=_merge(selected,fresh)
         exhausted=not fresh and selected and not angles and (done or (step>=2 and not job.get('_missing')))
         follow=[];done=False
         if pool and fresh:
             job['stage']=f'Research pass {step+1} · checking coverage and counterexamples'
             previous_rows=selected
-            selected,done,follow=_select(q,state['queries'],pool,job)
+            selected,done,follow=_select(job['_research_question'],state['queries'],pool,job)
             if not selected and previous_rows:
                 selected=previous_rows
                 done=False
@@ -358,6 +376,11 @@ def investigate(question,mode,job,previous=''):
             angle=angles.pop(0)
             if angle.lower() not in {x.lower() for x in state['queries']+follow}:choices.append(angle)
         todo=(choices+follow)[:4]
+        if window and not enough and not reviewing and not state.get('edited') and not job.get('_reviewQueries'):
+            # A broad search index can return old material first. Add calendar
+            # terms to an already public phrase, never to an approved-only batch.
+            dated=research_context.dated_query(state['query'],window,step)
+            if dated and dated not in state['queries']:todo=[dated]+todo[:3]
         if not todo or (job.get('_missing') and step>=1 and len(todo)<3):
             retry=_fallback(q,state['queries'],job)
             todo=list(dict.fromkeys(todo+retry))[:4]

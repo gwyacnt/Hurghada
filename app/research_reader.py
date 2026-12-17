@@ -4,7 +4,7 @@ import re
 import time
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from evidence import _clean, _public_url
+from evidence import _clean, _publication, _public_url
 import web_pages
 import web_search
 
@@ -90,7 +90,7 @@ def _normalize(raw, kind):
         kind = 'lead'
     if (not text and kind != 'lead') or _WALL.search(title + ' ' + text[:220]):
         return None
-    return dict(title=title, url=url, text=text, kind=kind)
+    return dict(title=title, url=url, text=text, kind=kind, **_publication(raw, kind))
 
 
 def _score(row, terms):
@@ -230,7 +230,7 @@ def collect_round(queries, job, seen, candidates=()):
     """Return up to 12 ranked page excerpts or explicitly labeled fallback snippets.
 
     The caller supplies public queries and a per-turn set of previously opened URLs.
-    Only the stage and cancellation fields of job are used.
+    The publication window filters evidence locally before ranking. No history is sent.
     """
     if job.get('cancel'):
         raise InterruptedError
@@ -272,7 +272,7 @@ def collect_round(queries, job, seen, candidates=()):
                 consider(row, query, index, leads)
     # Long-tail phrases may match nothing in a smaller index. Discover leads
     # with fewer words, then read and evaluate against the *original* queries.
-    if len(leads) < 5 or len({v['site'] for v in leads.values()}) < 3:
+    if not job.get('_approvedTopics') and (len(leads) < 5 or len({v['site'] for v in leads.values()}) < 3):
         history = job.get('web', {}).get('queries', [])
         fragments = dict(_shorten(queries, history if isinstance(history, list) else []))
         if fragments and not job.get('cancel'):
@@ -368,8 +368,16 @@ def collect_round(queries, job, seen, candidates=()):
         ref.update(strict=True, followed=True)
     more = {**leads, **references}
     extra = _diverse([item for key, item in more.items() if key not in old], _MAX_OPEN - len(first))
-    if extra and (references or len(pages) < 6) and deadline - time.monotonic() > .4:
+    window = job.get('_publicationWindow')
+    if extra and (references or window or len(pages) < 6) and deadline - time.monotonic() > .4:
         gather(extra, False)
+    if window:
+        # Undated and stale articles must not crowd a qualifying page out of
+        # the shortlist. A search snippet cannot prove original publication.
+        from research_context import eligible
+        dated = eligible([v['row'] for v in pages.values()], window, job.setdefault('web', {}))
+        candidates = [pages[_key(row['url'])] for row in dated]
+        return [v['row'] for v in _diverse(candidates, _MAX_ROWS, compare_text=True)]
     selected = _diverse(pages.values(), _MAX_ROWS, compare_text=True)
     # Search excerpts are a last resort and are never represented as opened pages.
     if len(selected) < 3:
