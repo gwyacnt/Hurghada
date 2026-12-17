@@ -13,7 +13,9 @@ import features as f
 # Exact names minted by the app. Never use an attachment's display name.
 _OWNED = {
     'uploads': re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{32}|Photo-[0-9a-f]{32}\.(?:png|jpg)'),
-    'generated': re.compile(r'Image-[0-9a-f]{20}\.png|Illustration-[0-9a-f]{8}\.png|Video-[0-9a-f]{32}\.mp4|[\w.-]{1,48}-[0-9a-f]{12}\.(?:pdf|docx|xlsx|pptx)'),
+    # media_render and portrait mint 10-byte and 16-byte tokens respectively.
+    'generated': re.compile(r'Image-(?:[0-9a-f]{20}|[0-9a-f]{32})\.png|Illustration-[0-9a-f]{8}\.png|'
+                            r'Video-[0-9a-f]{32}\.mp4|[\w.-]{1,48}-[0-9a-f]{12}\.(?:pdf|docx|xlsx|pptx)'),
     'imported': re.compile(r'[0-9a-f]{64}'),
 }
 _POSTER = re.compile(r'Video-[0-9a-f]{32}\.jpg')

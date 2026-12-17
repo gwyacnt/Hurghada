@@ -70,7 +70,7 @@ Send one message in either **Normal** or **Unrestricted**. For example, attach a
 1. The planner proposes a plan and, for a new conversation, a title. The app validates the steps against its available actions. Your model and access settings determine what can actually run.
 2. Click the current operation to see steps, model names and elapsed time. After completion, expand **Worked for…** to review them. The same progress view is available on the phone.
 3. The app can research a subject or retrieve a public photo before editing. The editor and video renderer run separately so the chat model can check the still before animation. An uncertain visual match stops the request before video rendering.
-4. The finished files appear above the reply. If a later step fails, **Try again** can reuse a verified photo or image. You can also send a follow-up to change the result.
+4. The finished files appear above the reply. If a later step fails, **Try again** can reuse a verified photo or image. With no new attachment, a follow-up edit uses the latest result on the current chat branch. To borrow a detail from an original, refer to its original number, for example “Use the colors from Image 2.” Expand the activity list to see which pictures the editor used.
 
 For a clear edit mismatch, Auto can try one correction, using another compatible editor if available. Explicit renders, manual model selection, prompt **Review** and retries skip this extra attempt. Inspect the result yourself. A model can miss visual errors, and a single video preview frame cannot verify motion or sound.
 

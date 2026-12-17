@@ -290,6 +290,141 @@ class WorkflowTurns(unittest.TestCase):
         self.assertTrue(self.plan.call_args.args[2])
         self.assertEqual(self.edit.call_args.kwargs['references'],(previous,))
 
+    def test_followups_edit_only_the_latest_result_and_retry_keeps_its_source(self):
+        view, originals, output = self.send()
+        self.assertEqual(len(self.paths(originals)), 2)
+        # A vague "previous" flag, even with stale numbering, does not ask
+        # for another composite of the two inputs and the finished image.
+        for text, extra in [('Can you adjust the lighting and hair to match better?', {}),
+                            ('Soften the shadows a little more.', {'base':2})]:
+            [source] = self.paths(output)
+            self.plan.return_value = (dict(steps=['edit'], previous=True, **extra), '')
+            _, user, output = self.send(id=view['id'], leaf=output['id'], text=text)
+            self.assertEqual(self.states(output['trace']['workflow'])['edit'], 'done')
+            self.assertEqual(self.edit.call_args.kwargs['source'], source)
+            self.assertEqual(self.edit.call_args.kwargs['references'], ())
+            self.assertEqual(self.review.call_args.kwargs['references'], (source,))
+            self.assertEqual(len(self.paths(output)), 1)
+
+        before = self.paths(user)
+        self.assertLessEqual(len(before), 1)
+        _, _, retry = self.send(id=view['id'], retry=user['id'], retryFrom=output['id'])
+        self.assertEqual(self.states(retry['trace']['workflow'])['edit'], 'done')
+        self.assertEqual(self.paths(user), before)
+        self.assertEqual(self.edit.call_args.kwargs['source'], source)
+        self.assertEqual(self.edit.call_args.kwargs['references'], ())
+        self.assertNotEqual(self.paths(retry), self.paths(output))
+
+    def test_followup_skips_failed_turn_copies_and_other_branches(self):
+        view, originals, result = self.send()
+        [source] = self.paths(result)
+        # A retry creates a newer sibling outside the selected branch.
+        _, _, sibling = self.send(id=view['id'], retry=originals['id'], retryFrom=result['id'])
+        self.assertNotEqual(self.paths(sibling), [source])
+        self.plan.return_value = (dict(steps=['edit']), '')
+        with patch.object(f, 'generate', side_effect=ValueError('Interrupted edit.')):
+            _, _, failed = self.send(id=view['id'], leaf=result['id'], text='Make it brighter.')
+        self.assertEqual(self.states(failed['trace']['workflow'])['edit'], 'failed')
+        self.assertFalse(self.paths(failed))
+        self.plan.return_value = (dict(steps=['edit'], previous=True), '')
+        _, _, reply = self.send(id=view['id'], leaf=failed['id'], text='Use a softer light instead.')
+        self.assertEqual(self.states(reply['trace']['workflow'])['edit'], 'done')
+        self.assertEqual(self.edit.call_args.kwargs['source'], source)
+        self.assertEqual(self.edit.call_args.kwargs['references'], ())
+
+    def test_followup_uses_named_input_across_refinements_without_aliases(self):
+        view, originals, output = self.send()
+        [a,b] = self.paths(originals)
+        base = self.paths(output)[0]
+        self.plan.return_value = (dict(steps=['edit'], history=['result'], base=1), '')
+        _, turn, edited = self.send(id=view['id'], text='Use a softer finish.')
+        self.assertFalse(turn['attachments'])
+        self.assertEqual(self.paths(turn), [])
+        self.plan.return_value = (dict(steps=['edit'], base=1, history=['result','input2'],
+            still='Use the lighting from Image 2 in Image 1.'), '')
+        _, named, reply = self.send(id=view['id'], text='Can you match the warm lighting from the second image?')
+        self.assertFalse(named['attachments'])
+        self.assertEqual(named['trace']['historyIds'],
+                         [edited['attachments'][0]['id'], originals['attachments'][1]['id']])
+        self.assertEqual(self.edit.call_args.kwargs['source'], self.paths(edited)[0])
+        self.assertEqual(self.edit.call_args.kwargs['references'], (b,))
+        self.assertEqual(self.paths(named), [])
+        self.assertIn('Original image 2', reply['trace']['workflow']['steps'][1]['detail'])
+        self.send(id=view['id'], retry=named['id'], retryFrom=reply['id'])
+        self.assertEqual(self.edit.call_args_list[-1].kwargs, self.edit.call_args_list[-2].kwargs)
+        self.plan.return_value = (dict(steps=['edit'], base=1, history=['result','input1'],
+            still='Give Image 1 the material in Image 2.'), '')
+        self.send(id=view['id'], text='Apply the texture of the original first photo.')
+        self.assertEqual(self.edit.call_args.kwargs['references'], (a,))
+        self.assertNotEqual(base, self.edit.call_args.kwargs['source'])
+
+    def test_followup_after_targeting_an_original_keeps_its_numbered_siblings(self):
+        view, originals, output = self.send()
+        a,b = self.paths(originals)
+        self.plan.return_value = (dict(steps=['edit'], history=['input1']), '')
+        _, _, edited = self.send(id=view['id'], text='Darken just the first original.')
+        self.assertEqual(self.edit.call_args.kwargs['source'], a)
+        self.plan.return_value = (dict(steps=['edit'], base=1, history=['result','input2'],
+            still='Add the object from Image 2 to Image 1.'), '')
+        self.send(id=view['id'], text='Now add the object from the second one.')
+        self.assertEqual(self.edit.call_args.kwargs['source'], self.paths(edited)[0])
+        self.assertEqual(self.edit.call_args.kwargs['references'], (b,))
+
+    def test_followup_legacy_failures_recover_on_retry_with_no_new_desktop_access(self):
+        import importer
+        view, originals, output = self.send()
+        [a,b] = self.paths(originals)
+        [last] = self.paths(output)
+        def legacy(text, sources, step):
+            plan = dict(steps=['edit'], base=1, previous=True, still='Keep the scene intact.')
+            trace = dict(workflowPlan=plan, uploadCount=0, renderSettings={})
+            if step == 'prompt':
+                trace.update(sourceImage=True, sourceImageCount=len(sources))
+            failure = dict(workflow=dict(steps=[dict(kind=step, status='failed')]))
+            with self.db:
+                mid = importer.append(self.db, view['id'], 'user', text)
+                for path in sources:
+                    chat.add_file(self.db, view['id'], mid, path, mime='image/png')
+                rid = importer.append(self.db, view['id'], 'assistant', 'Failed', mid)
+                for row, data in ((mid,trace),(rid,failure)):
+                    self.db.execute('INSERT INTO traces VALUES(?,?)', (row,json.dumps(data)))
+            return dict(id=view['id'],retry=mid,retryFrom=rid)
+        fail1=legacy('Revise the shadows.', [a,b,last], 'prompt')
+        fail2=legacy('Match the light from the second photo.', [last,last], 'files')
+        self.first.unlink()
+        self.second.unlink()
+        self.settings(access='off')
+        self.plan.return_value = (dict(steps=['edit'], previous=True, history=['result','input2'], base=1,
+                                       still='Give Image 1 the light from Image 2.'), '')
+        _, turn, result=self.send(**fail2)
+        self.assertEqual(self.edit.call_args.kwargs['source'], last)
+        self.assertEqual(self.edit.call_args.kwargs['references'], (b,))
+        self.assertFalse(turn['attachments'])
+        self.assertEqual(self.paths(turn), [last,last])  # shared old message unchanged
+        self.assertEqual(self.states(result['trace']['workflow'])['edit'], 'done')
+        self.plan.return_value = (dict(steps=['edit'], previous=True, history=['result']), '')
+        _, turn, result=self.send(**fail1)
+        self.assertEqual(self.edit.call_args.kwargs['source'], last)
+        self.assertEqual(self.edit.call_args.kwargs['references'], ())
+        self.assertEqual(self.paths(turn), [a,b,last])
+        self.assertFalse(turn['attachments'])
+        self.assertEqual(self.states(result['trace']['workflow'])['edit'], 'done')
+        self.confirm.assert_not_called()
+
+    def test_followup_retry_cannot_silently_substitute_a_different_source(self):
+        view, _, result = self.send()
+        self.plan.return_value = (dict(steps=['edit'],history=['result']), '')
+        _, user, output = self.send(id=view['id'],text='Make the scene brighter.')
+        with self.db:
+            self.db.execute('DELETE FROM attachments WHERE message_id=?',(result['id'],))
+        self.edit.reset_mock()
+        ticket=chat.begin(self.db,dict(id=view['id'],retry=user['id'],retryFrom=output['id'],
+                                       _desktop=True,_autoMedia=True,_orchestrate=True))
+        self.assertTrue(chat.lock.acquire(timeout=5))
+        chat.lock.release()
+        self.assertIn('unavailable',chat.jobs[ticket['job']]['error'])
+        self.edit.assert_not_called()
+
     def test_failed_animation_reuses_checkpointed_photo_and_edit(self):
         text = f'Find a photo of Lake Geneva from 2022, add the balloon in {self.second}, then animate for 15 seconds.'
         plan = dict(steps=['photo','edit','animate'], subject='Lake Geneva', year=2022,

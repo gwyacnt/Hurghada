@@ -526,6 +526,12 @@ async function exercise(){
  check(imageReply.querySelector('.image-card + .body')&&!imageReply.querySelector('.photo-caption'),'generated image appears above its summary');
  find(imageReply,'Reuse prompt').click();
  check(pendingNames()==='b,a'&&draft.value===twoPhotos.content,'image result reuses ordered references');
+ await send();
+ const refinement={...original,content:'Refine the result',attachments:[],trace:{
+  workflowPlan:{steps:['edit']},historyIds:['src','a'],sourceImageCount:2}};
+ chat.messages=[twoPhotos,{...reply,attachments:[source]},refinement];
+ await selectMedia('picture',{original:refinement});
+ check(pendingNames()==='src,a'&&draft.value===refinement.content&&!picture,'reuse finds implicit sources in order');
  chat.messages=previousMessages;
  await send();
  await selectMedia('picture',{original:{...twoPhotos,attachments:[source]}});

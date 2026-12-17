@@ -1667,7 +1667,13 @@ function imageMode(){selectMedia('picture')}
 function videoMode(original){selectMedia('video',{original})}
 async function selectMedia(kind,{original,source,guidance,region}={}){
  if(isMissing)await fresh(false);
- const key=composerKey,refs=(original?.attachments||[]).filter(isImage);
+ const key=composerKey,history=original?.trace?.historyIds;
+ let refs=(original?.attachments||[]).filter(isImage);
+ if(Array.isArray(history)){
+  // An implicit refinement points to earlier attachments on the visible branch.
+  const available=new Map((chat?.messages||[]).flatMap(m=>m.attachments||[]).filter(isImage).map(a=>[a.id,a]));
+  refs=history.map(id=>available.get(id)).filter(Boolean)
+ }
  const expected=original?.trace?.sourceImageCount??(original?.trace?.sourceImage?1:null);
  if(refs.some(a=>!a.available)||expected!=null&&refs.length!==expected){
   notify('The original reference images are missing or incomplete. Your draft is unchanged.');return

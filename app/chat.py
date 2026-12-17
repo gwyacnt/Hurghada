@@ -3,7 +3,7 @@ import contextlib, datetime, json, mimetypes, os, re, secrets, sqlite3, threadin
 from pathlib import Path
 import importer, localtools, control, media_profiles, media_prompt
 import features as f
-import activity, auto_route, chat_files, reply_language, predictions
+import activity, auto_route, chat_files, image_history, reply_language, predictions
 import answering, number_review, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
 
 DB=importer.DB
@@ -181,6 +181,11 @@ def detail(c,d):
                 leaves=leaves,leaf=messages[-1]['id'] if messages else None)
     for message in info['messages']:
         trace=message.get('trace') or {}
+        if message.get('role')=='user' and message['attachments'] and image_history.implicit(trace,message['content']):
+            # Old failed refinements could display several copies of prior files.
+            # Suppress the aliases in the UI only. Never delete or rewrite a message.
+            if trace.get('historyIds') or not trace.get('renderSettings'):
+                message['attachments']=[row for row in message['attachments'] if not _image_candidate(row)]
         if message.get('role')=='user' and trace.get('workflowPlan') and trace.get('sourceImageCount'):
             import local_references
             try:
@@ -229,19 +234,7 @@ def _source_image(row):
     return path,('landscape' if w/h>1.2 else 'portrait' if w/h<0.83 else 'square')
 
 def _recent_images(c,d):
-    # Only the selected branch can contribute references. Keep each turn's
-    # original upload order and ignore documents exported from the same turn.
-    groups={}
-    for row in c.execute("""SELECT * FROM attachments
-        WHERE chat_id=? AND source='local' AND message_id IS NOT NULL ORDER BY rowid""",(d['id'],)):
-        if _image_candidate(row):groups.setdefault(row['message_id'],[]).append(row)
-    if not groups:return []
-    result=[]
-    for msg in reversed(importer.history(c,d['id'],d.get('leaf') or None)):
-        if msg['source']=='local' and msg['role'] in ('user','assistant') and msg['id'] in groups:
-            result.append(groups[msg['id']])
-            if len(result)==2:break
-    return result
+    return image_history.recent(c,d['id'],d.get('leaf') or None).recent
 
 
 def _prepare_media(c,d,original):

@@ -126,12 +126,18 @@ class References(unittest.TestCase):
         for image,mid in [('B','a'),('A','b'),('Z','other')]:
             self.db.execute("INSERT INTO attachments VALUES(?, 'same.png', ?, 'image/png','chat',?,'local')",
                             (image,image+'.png',mid))
-        history=[dict(id=n,source='local',role='user') for n in ('a','b')]
-        with patch.object(chat.importer,'history',return_value=history):
-            d=self.prepare([],id='chat')
-            self.assertEqual([item['id'] for item in d['files']],['B','A'])
-            d=self.prepare([2],id='chat')
-            self.assertEqual([item['id'] for item in d['files']],['2','A'])
+        chat.importer.init_db(self.db)
+        self.db.executescript("""
+        CREATE TABLE traces(mid TEXT PRIMARY KEY,data TEXT);
+        INSERT INTO chats(id,title,current_id) VALUES('chat','Branch selection','b');
+        INSERT INTO messages(id,chat_id,parent_id,role,content) VALUES
+            ('a','chat',NULL,'user','First'), ('b','chat','a','user','Second'),
+            ('other','chat','a','user','Sibling');
+        """)
+        d=self.prepare([],id='chat')
+        self.assertEqual([item['id'] for item in d['files']],['B','A'])
+        d=self.prepare([2],id='chat')
+        self.assertEqual([item['id'] for item in d['files']],['2','A'])
         original=chat._media_trace(d)
         args=dict(id='chat',retry='saved',picture=True,original=original)
         for image in ('B','A'):

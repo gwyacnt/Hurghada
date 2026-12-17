@@ -59,6 +59,51 @@ class Intake(unittest.TestCase):
             self.assertEqual(body['model'],'resident')
             self.assertEqual(body['response_format']['type'],'json_schema')
 
+    def test_followup_replans_duplicate_and_misnumbered_references(self):
+        views={'result':'Current output','input2':'Original Image 2'}
+        edit=dict(steps=['edit'],history=['result','input2'],base=1,
+                  still='Give Image 1 the palette seen in Image 2.')
+        plans=[dict(edit,history=['result','result']),dict(edit,still='Adjust Image 1.'),edit]
+        with patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                intake.f,'engine_request',side_effect=[self.response(p) for p in plans]) as request:
+            plan,_=intake.decide('Use the second palette.',0,True,False,{'_imageViews':views})
+            self.assertEqual(plan,edit)
+            self.assertEqual(request.call_count,3)
+            body=request.call_args.args[-1]
+            self.assertEqual(json.loads(body['messages'][-1]['content'])['available_views'],views)
+            schema=body['response_format']['json_schema']['schema']['properties']
+            self.assertEqual(schema['history']['items']['enum'],list(views))
+
+    def test_structured_generation_failure_changes_the_retry_instruction(self):
+        rejected=self.response({},502)
+        rejected.json.return_value={'error':{'code':'structured_output_failed'}}
+        plan=dict(steps=['edit'],history=['result','input1'],base=1,
+                  still='Give Image 1 the background of Image 2.')
+        views={'result':'Current output','input1':'Original Image 1'}
+        with patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                intake.f,'engine_request',side_effect=[rejected,self.response(plan)]) as request:
+            self.assertEqual(intake.decide('Use the first background.',0,True,False,{'_imageViews':views})[0],plan)
+            self.assertIn('single valid JSON',request.call_args.args[-1]['messages'][0]['content'])
+
+    def test_followup_never_substitutes_a_missing_named_view(self):
+        for keys in (['earlier'],['input5'],['result','input2'],['result','result']):
+            plan=dict(steps=['edit'],base=1,history=keys)
+            with self.subTest(keys=keys),patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                    intake.f,'engine_request',return_value=self.response(plan)):
+                with self.assertRaisesRegex(ValueError,'images'):
+                    intake.decide('Borrow an earlier detail.',0,True,False,{'_imageViews':{'result':'Current output'}})
+
+    def test_other_followups_do_not_inherit_the_last_picture(self):
+        for steps in (['answer'],['draw'],['photo','edit'],['draw','animate']):
+            plan=dict(steps=steps,history=['result'])
+            with self.subTest(steps=steps),patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                    intake.f,'engine_request',return_value=self.response(plan)) as request,patch.object(
+                    intake.media_intent,'clip_settings',return_value=False):
+                result,_=intake.decide('A new task.',0,True,False,{'_imageViews':{'result':'Current output'}})
+                self.assertEqual(result['steps'],steps)
+                self.assertNotIn('history',result)
+                self.assertEqual(request.call_count,1)
+
     def test_video_defaults_and_branch_context(self):
         response=self.response({'steps':['animate'],'seconds':20,'sound':'silent'})
         job={'_priorTopic':'Earlier design'}

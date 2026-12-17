@@ -43,10 +43,14 @@ class Edit:
     def prompt(self):
         if not self.directional or len(self.images) == 1:
             return self.brief
-        return ('Edit Image 1 in place. Keep its composition, perspective, background, lighting and '
-                'all details outside the requested change. Use the other references only for the '
-                'specified details. Match their scale and lighting to the scene in Image 1. '
-                'Return one seamless image.\n' + self.brief)
+        return ('Edit Image 1 in place. Apply the requested change visibly. Preserve all unrelated '
+                'details and the original framing unless explicitly asked to change them. Use other '
+                'references only for the specified attributes. Return one seamless image.\n' + self.brief)
+
+
+def reference_numbers(instruction):
+    """Use the same numbering rules for planning and final binding."""
+    return {int(m[1]) for m in _ID.finditer(instruction)}
 
 
 def bind(images, plan, original):
@@ -65,7 +69,7 @@ def bind(images, plan, original):
     if count > 1 and base:
         # Never pass "first" or "second" from a free-form instruction after a
         # permutation. Require a numbered brief with all of the bound references.
-        numbers = {int(m[1]) for m in _ID.finditer(instruction)}
+        numbers = reference_numbers(instruction)
         if numbers != set(order):
             raise ValueError(_ASK)
         instruction = _ID.sub(lambda m: 'Image ' + str(order.index(int(m[1]))+1), instruction)

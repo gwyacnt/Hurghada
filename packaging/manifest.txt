@@ -49,6 +49,7 @@ features.py
 flowchart.py
 headless_power.py
 host_specs.py
+image_history.py
 importer.py
 index.html
 inquiry.py

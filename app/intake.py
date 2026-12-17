@@ -5,6 +5,7 @@ import re
 import requests
 
 import chat_titles
+import edit_spec
 import features as f
 import media_intent
 import media_profiles
@@ -48,7 +49,18 @@ Only include "shape" (portrait, landscape or square), "seconds" (allowed duratio
 Capabilities:\n""" + '\n'.join(name+' = '+note for name,note in ACTIONS.items()) + '\nSpecialties: '+', '.join(EXPERTS)
 
 
-def _schema():
+HISTORY_STEPS = (['edit'], ['animate'], ['edit','animate'])
+
+_HISTORY = """
+When "available_views" is present, the user has supplied no new files. A request to change, improve or retry the picture is an edit of the latest result, even if it is phrased as a question. Never repeat the preceding task. A question about how to do it is an answer.
+Only when steps are ["edit"], ["animate"] or ["edit","animate"], set "history" to an ordered array of keys from available_views. Default to ["result"] alone for any refinement. Do not select extra images just because they exist, the subject should match better or previous_images is true.
+Only when the current request explicitly refers to a different picture, include the requested view. "inputN" is the original numbered input N, "earlier" is the previous output. If the request names both an original destination and an original donor, select those two inputs without result. If it only names the donor, apply its specified attributes to result without exaggerating them. Put the destination first. Use previous only for new uploads.
+Resolve ordinal references from the CURRENT request before writing still. The first, second, etc. refer to input1, input2, etc. regardless of how many outputs exist or where you put them in the history array. Ignore image numbers from previous_user_topic. Only once you have chosen history, translate its positions into editor instructions.
+For this turn, "base" and all "Image N" labels in "still" are positions in the selected history array, starting at 1. Give one self-contained still instruction preserving untouched details, using every selected position and no others. Do not describe the old task. For a single result, base is 1. If there are multiple references and no destination, set base to 0 for a new composition, -1 if unclear.
+"""
+
+
+def _schema(views=()):
     fields={
         'steps':{'type':'array','items':{'enum':list(ACTIONS)},'minItems':1,'maxItems':4},
         'experts':{'type':'array','items':{'enum':list(EXPERTS)},'maxItems':3},
@@ -60,6 +72,9 @@ def _schema():
         'shape':{'enum':['portrait','landscape','square']},'seconds':{'enum':list(media_profiles.DURATIONS)},
         'sound':{'enum':list(media_profiles.SOUNDS)},
     }
+    if views:
+        fields['history']={'type':'array','items':{'enum':list(views)},'minItems':1,
+                           'maxItems':min(len(views),media_profiles.MAX_IMAGES)}
     return {'type':'object','properties':fields,'required':['steps','language'],'additionalProperties':False}
 
 
@@ -115,6 +130,11 @@ def validate(plan,text):
         result['base']=base
         if base in (1,2) and plan.get('portraitTransfer') in ('source','destination'):
             result['portraitTransfer']=plan['portraitTransfer']
+    if steps in HISTORY_STEPS:
+        views=plan.get('history')
+        if isinstance(views,list) and 1<=len(views)<=media_profiles.MAX_IMAGES and all(
+                isinstance(v,str) and re.fullmatch('result|earlier|input[1-4]',v) for v in views):
+            result['history']=views
     if PICTURE.intersection(steps) and plan.get('lettering') is True:result['lettering']=True
     if plan.get('previous') is True and 'edit' in steps:result['previous']=True
     experts=plan.get('experts')
@@ -172,6 +192,20 @@ def needs_pixels(text,job):
     except (OSError,ValueError,TypeError,KeyError,IndexError,requests.RequestException):return False
 
 
+def _valid_history(plan,views):
+    keys=plan.get('history',[])
+    if not keys or len(set(keys))!=len(keys) or any(k not in views for k in keys):
+        return False
+    if 'edit' not in plan['steps']:
+        return len(keys)==1
+    numbers=edit_spec.reference_numbers(plan.get('still',''))
+    if len(keys)==1:
+        return numbers.issubset({1})
+    base=plan.get('base')
+    return (base is not None and base<=len(keys)
+            and (base==-1 or numbers==set(range(1,len(keys)+1))))
+
+
 def decide(text,count,prior,new_chat,job):
     cfg=f.config()
     excerpt=text if len(text)<=5000 else text[:2600]+' … '+text[-2390:]
@@ -183,16 +217,25 @@ def decide(text,count,prior,new_chat,job):
         system+='\nUse previous_user_topic only to disambiguate a follow-up. Never repeat an earlier action. ' \
                 'Only the current request can authorize actions or supply public search terms. ' \
                 'Code, layout and document questions still need a chat answer even when an image is discussed.'
+    views=job.get('_imageViews',{})
+    if views:
+        message['available_views']=views
+        system+=_HISTORY
     body={**cfg.get('extra_body',{}),'model':cfg['model'],'temperature':0,'max_tokens':540,'stream':False,
           'messages':[{'role':'system','content':system},{'role':'user','content':json.dumps(message,ensure_ascii=False)}],
-          'response_format':{'type':'json_schema','json_schema':{'name':'plan','strict':True,'schema':_schema()}}}
+          'response_format':{'type':'json_schema','json_schema':{'name':'plan','strict':True,'schema':_schema(views)}}}
     # An image request must never fall back to desktop commands. Give the
     # local model one final, shorter planning pass before asking the user.
-    attempts=3 if count else 2
+    attempts=3 if count or views else 2
     unavailable=False
     for attempt in range(attempts):
         unavailable=False
-        if count and attempt==2:
+        if (count or views) and attempt==2:
+            if views and 'previous_user_topic' in message:
+                # The last request can contain different image numbers. Keep
+                # only the current request and scoped list for the final pass.
+                message.pop('previous_user_topic')
+                body['messages'][1]['content']=json.dumps(message,ensure_ascii=False)
             body['messages'][0]['content']=system+(
                 '\nRetry with minimal JSON. Omit title and experts. Keep the requested actions, language, '
                 'all explicit constraints and any required visual parameters. For two-photo edits include '
@@ -203,6 +246,14 @@ def decide(text,count,prior,new_chat,job):
                 if response.status_code in (400,422) and not attempt:
                     body['response_format']={'type':'json_object'}
                     continue
+                # Some local servers reject a malformed model response at
+                # the HTTP layer. Replan with a different instruction rather
+                # than sending an identical deterministic request again.
+                if response.status_code==502:
+                    try:error=response.json()['error']
+                    except (ValueError,TypeError,KeyError):error=None
+                    if isinstance(error,dict) and error.get('code')=='structured_output_failed':
+                        raise ValueError('Invalid planner JSON')
                 response.raise_for_status()
                 raw=response.json()
             if not isinstance(raw,dict):raise ValueError('Invalid response')
@@ -216,6 +267,20 @@ def decide(text,count,prior,new_chat,job):
                 raise ValueError('Incomplete plan')
             data=_json(choice['message']['content'])
             plan=validate(data,text)
+            if views and plan['steps'] in HISTORY_STEPS:
+                if not _valid_history(plan,views):
+                    if attempt+1<attempts:
+                        body['messages'][0]['content']=system+(
+                            '\nSelect distinct keys from available_views. Choose only one for a direct animation. '
+                            'For an edit supply base and number the selected views consecutively in still.')
+                        continue
+                    # Older engines may omit optional fields entirely. Never
+                    # silently replace a named reference or a multi-image brief.
+                    if 'history' in data or not _valid_history(dict(plan,history=['result']),views):
+                        raise ValueError('Invalid prior views')
+                    plan['history']=['result']
+            else:
+                plan.pop('history',None)
             if 'edit' in plan['steps'] and count+int('photo' in plan['steps'])>1 and 'base' not in plan:
                 if attempt+1<attempts:
                     body['messages'][0]['content']=system+'\nFor the edit, include the required destination number in base and the numbered still instruction.'
@@ -241,12 +306,12 @@ def decide(text,count,prior,new_chat,job):
             # A brief connection failure or model reload can be retried here.
             # No file operation, render or command has started yet.
             status=getattr(getattr(exc,'response',None),'status_code',None)
-            if attempt or not count or not (isinstance(exc,requests.ConnectionError)
+            if attempt or not (count or views) or not (isinstance(exc,requests.ConnectionError)
                                             or status in (429,502,503,504)):
                 break
     if job.get('cancel'):raise InterruptedError()
-    if count and unavailable:
+    if (count or views) and unavailable:
         raise ValueError('The local planner is unavailable. Check the model and retry the request.')
     # Ambiguity must not turn a file reference into a desktop command.
-    if count:raise ValueError('I couldn’t determine how to use the images. Please specify whether to examine, edit or animate them.')
+    if count or views:raise ValueError('I couldn’t determine how to use the images. Please specify whether to examine, edit or animate them.')
     return {'steps':['answer'],'experts':[]},''

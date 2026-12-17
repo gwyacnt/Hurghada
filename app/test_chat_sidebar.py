@@ -339,6 +339,23 @@ class SidebarTests(unittest.TestCase):
         for path in assets + [poster]:
             self.assertFalse(path.exists(), path.name)
 
+    def test_portrait_cleanup_requires_exact_name_and_last_reference(self):
+        directory = features.GENERATED
+        portrait = self.attached(directory / ('Image-' + 'a'*32 + '.png'))
+        lookalikes = [self.attached(directory / ('Image-' + suffix + '.png'))
+                      for suffix in ('b'*21, 'c'*31, 'd'*33, 'z'*32)]
+        with self.c:
+            # A follow-up can reuse a previous result in this chat or another.
+            follow = importer.append(self.c, 'a', 'user', 'Refine the lighting')
+            chat.add_file(self.c, 'a', follow, portrait)
+            chat.add_file(self.c, 'b', self.other, portrait)
+        self.delete('a')
+        self.assertTrue(portrait.is_file())
+        self.delete('b')
+        self.assertFalse(portrait.exists())
+        for path in lookalikes:
+            self.assertTrue(path.is_file(), path.name)
+
     def imported_png(self, *chat_ids):
         # A fixed one-pixel PNG. Let the actual ZIP importer resolve each distinct
         # attachment and deduplicate its private copy by the SHA-256 of the bytes.

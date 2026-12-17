@@ -11,6 +11,7 @@ import chat_titles
 import evidence
 import features as f
 import intake
+import image_history
 import local_references
 import media_profiles
 import media_prompt
@@ -73,13 +74,6 @@ def selected_images(c,cid,mid):
         if chat._image_candidate(row)]
 
 
-def _recent(c,d,mid):
-    import chat
-    if not d.get('id'):return []
-    parent=c.execute('SELECT parent_id FROM messages WHERE id=?',(mid,)).fetchone()[0]
-    return chat._recent_images(c,dict(id=d['id'],leaf=parent)) if parent else []
-
-
 def explicit_edit(c,d,job):
     """Manual multi-image drafts pin the editor and scope. Only infer reference roles."""
     rows=selected_images(c,job['chat'],job['user'])
@@ -101,16 +95,23 @@ def route(c,d,job):
     rows=selected_images(c,cid,mid)
     text,refs=local_references.scan(d.get('text',''),offset=len(rows))
     old=d.get('_savedPlan')
-    prior=_recent(c,d,mid) if not old and len(rows)+len(refs)<2 else []
+    saved=d.get('_savedOptions',{})
+    history=image_history.History([],{})
+    if d.get('id') and (len(rows)+len(refs)<2 or saved.get('uploadCount')==0):
+        history=image_history.branch(c,cid,mid)
+    repair=bool(old and history.can_repair(saved,rows,d.get('text','')))
+    if repair or saved.get('historyIds'):
+        rows=[]
+    prior=history.recent if not old or repair else []
     first=d.get('_titleSource')
     title=''
-    if old:
+    if old and not repair:
         # Imported desktop copies already appear after the original uploads.
         saved=d['_savedOptions']
         if refs:text,_=local_references.scan(d['text'],offset=saved.get('uploadCount',max(0,len(rows)-len(refs))))
         plan=intake.validate(old,text)
         if plan['steps']!=['answer']:refs=[]  # only use previously imported copies
-        if saved.get('sourceImageCount',0)!=len(rows):
+        if not saved.get('historyIds') and saved.get('sourceImageCount',0)!=len(rows):
             raise ValueError('The original source images are unavailable. Please attach them again.')
     else:
         # Use the immediate branch's last user turn only. Never feed an old
@@ -121,12 +122,22 @@ def route(c,d,job):
                 JOIN messages u ON a.parent_id=u.id AND u.chat_id=m.chat_id AND u.role='user'
                 WHERE m.id=? AND m.chat_id=?""",(mid,cid)).fetchone()
             if context:job['_priorTopic']=chat_titles._clean(context[0])[:480]
+        if not rows and not refs and history.views:
+            job['_imageViews']=history.labels()
         try:
             plan,title=intake.decide(text,len(rows)+len(refs),bool(prior),first,job)
         finally:
             job.pop('_priorTopic',None)
+            job.pop('_imageViews',None)
     if job.get('cancel'):raise InterruptedError()
     steps=plan['steps']
+    if repair and steps!=['edit']:
+        raise ValueError('Please describe the change to the last image again.')
+    if saved.get('historyIds') or (not rows and not refs and history.views and
+            (not old or repair) and steps in intake.HISTORY_STEPS):
+        rows=history.select(plan,saved)
+        prior=[]
+        d['_historyIds']=[r['id'] for r in rows]
     d['_language']=plan.get('language','')
     if title and first:
         with c:c.execute("UPDATE chats SET title=? WHERE id=? AND source='local' AND current_id=? AND title=?",
@@ -185,6 +196,8 @@ class Visual:
         self.new=[]
         self.items=[]
         self.flags={'uploadCount':d.get('_savedOptions',{}).get('uploadCount',len(rows))}
+        if d.get('_historyIds'):
+            self.flags.update(uploadCount=0,historyIds=d['_historyIds'])
         if d.get('_pinnedEdit'):
             self.flags['explicitShape']=d.get('pictureShape','auto')
         elif 'explicitShape' in d.get('_savedOptions',{}):
@@ -237,11 +250,18 @@ class Visual:
                 previous=[x for x in previous if Path(x['path']).parent==f.GENERATED]
             if self.plan.get('previous') and not self.rows and len(previous)==1 and len(self.prior)>1:
                 previous=self.prior[1]+previous
-            if len(previous)+len(self.rows)>media_profiles.MAX_IMAGES:
+            # Resolve and deduplicate inherited files before adding any aliases.
+            seen={f.allowed_file(row['path']) for row in self.rows}
+            pending=[]
+            for row in previous:
+                path=f.allowed_file(row['path'])
+                if path not in seen:
+                    pending.append((row,path))
+                    seen.add(path)
+            if len(pending)+len(self.rows)>media_profiles.MAX_IMAGES:
                 raise ValueError('Please select at most four source images.')
             with self.c:
-                for row in previous:
-                    p=f.allowed_file(row['path'])
+                for row,p in pending:
                     chat.add_file(self.c,self.cid,self.mid,p,row['name'],row['mime'])
             self.rows=selected_images(self.c,self.cid,self.mid)
         if not self.rows and 'photo' not in self.steps:
@@ -253,7 +273,12 @@ class Visual:
             if path in self.images:raise ValueError('Please use different source images.')
             if not self.images:self.shape=shape
             self.images.append(path)
-        self.flow.end(detail=str(len(self.images))+' supplied')
+        keys=self.plan.get('history') if self.flags.get('historyIds') else None
+        if keys:
+            labels={'result':'Latest result','earlier':'Earlier result'}
+            self.flow.end(detail=' · '.join(labels.get(k,'Original image '+k[5:]) for k in keys))
+        else:
+            self.flow.end(detail=str(len(self.images))+' supplied')
 
     def save_plan(self):
         if self.refs or self.d.get('_savedOptions',{}).get('unboundPaths'):self.flags['unboundPaths']=True
