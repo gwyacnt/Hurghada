@@ -116,6 +116,15 @@ def check_system(install, video=True):
         raise SystemExit("No access to AMD compute and render devices. Review your render/video groups, sign in again and retry.")
     run("/usr/bin/python3","-BI","-c","import requests, bs4, PIL, markdown_it, cryptography, gi; gi.require_version('Gtk','3.0'); gi.require_version('WebKit2','4.1'); from gi.repository import WebKit2, Gtk")
     check_video(playback=video)
+    # Check the actual user session and read-only worker isolation before fetching weights.
+    run("systemctl","--user","show-environment",stdout=subprocess.DEVNULL,timeout=10)
+    run("bwrap","--unshare-all","--die-with-parent","--ro-bind","/usr","/usr",
+        "--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","/usr/bin/true",timeout=10)
+    ram=int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0])/1048576
+    print(f"Memory {ram:.1f} GiB. Systemd user session and offline workers ready.")
+    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total")):
+        if "-" not in card.parts[-3] and (card.parent/"vendor").read_text().strip()=="0x1002":
+            print(f"AMD {card.parts[-3]} · {int(card.read_text())/2**30:.1f} GiB VRAM")
     print("System dependencies and AMD device access OK.",flush=True)
 
 def digest(path):
@@ -431,8 +440,12 @@ def main():
     gemma=parser.add_mutually_exclusive_group()
     gemma.add_argument("--with-gemma",action="store_true",help="include TrevorJS Gemma 4 12B BF16 and projector (the default)")
     gemma.add_argument("--skip-gemma",action="store_true",help="omit Gemma and the CPU conversion (55 GB of temporary space)")
-    parser.add_argument("--with-source-models",action="store_true",help="also install Wan 2.2 A14B for image-to-video (20 GB, ignored with --skip-video)")
-    parser.add_argument("--with-omni-turbo",action="store_true",help="add Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation (13 GB, ignored with --skip-images)")
+    for flag,label in (("source-models","Wan 2.2 A14B for image-to-video (20 GB)"),
+                       ("omni-turbo","Omni Turbo for noncommercial research and evaluation (13 GB)")):
+        group=parser.add_mutually_exclusive_group()
+        group.add_argument("--with-"+flag,action="store_true",default=True,help=argparse.SUPPRESS)
+        group.add_argument("--skip-"+flag,action="store_false",dest="with_"+flag.replace("-","_"),help="omit "+label)
+
     parser.add_argument("--skip-images",action="store_true",help="omit the portrait renderer, SD Turbo and both FLUX.2 Klein image models (4B and 9B)")
     parser.add_argument("--skip-video",action="store_true",help="omit FastWan, both LTX 2.3 video profiles and playback plugins, keeping FFmpeg for media input")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
@@ -459,6 +472,7 @@ def main():
     keep_selection=a.model is None and selection.is_symlink() and selection.is_file()
     if keep_selection and os.readlink(selection) not in {"qwen4.json","gyro.json","gemma.json","iq4.json","inkling.json","llama.json"}:
         raise SystemExit("Unrecognized model selection. Existing configuration kept.")
+    fresh=not (root/"engine/config.json").exists() and not (root/"engine/models").exists()
     stage(root)
     recommended={"qwen4":70,"gyro":110,"both":165,"llama":10}[primary]
     if not a.skip_gemma and not a.stage_only:
@@ -471,16 +485,18 @@ def main():
     with_omni=a.with_omni_turbo and not a.skip_images
     if with_omni:
         recommended+=13
-        print("Including optional Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation. See CREDITS.md for terms.")
+        print("Including Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation. See CREDITS.md for terms.")
     if not a.skip_video:
         recommended+=18+48  # FastWan and both LTX sets
         print("Including FastWan and both LTX 2.3 profiles with their audio decoders.")
     with_wan=a.with_source_models and not a.skip_video
     if with_wan:
         recommended+=20
-        print("Including optional Wan 2.2 A14B for image-to-video.")
+        print("Including Wan 2.2 A14B for image-to-video.")
     free=shutil.disk_usage(root).free/1e9
     print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.",flush=True)
+    if fresh and not (a.plan or a.stage_only) and free<recommended:
+        raise SystemExit("Please free enough space or select a private --prefix on a larger disk before downloading models.")
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
         print("Space is below the fresh-install estimate. The model planner reports download size only.",flush=True)
     prepare=[model for model in models if model!="llama" and not (reuse and model=="qwen4")]

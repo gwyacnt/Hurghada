@@ -112,7 +112,7 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(set(Path(name).parts)&{"data","logs","cache","__pycache__","tools-venv","portrait-venv","studio-models","private","work"})
             self.assertNotIn(path.suffix,{".key",".pem",".apk",".sqlite",".db",".bin",".gguf",".onnx",".whl",".p12"})
 
-    def invoke(self, *args):
+    def invoke(self, *args, free=400_000_000_000):
         self.run.reset_mock()
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys,"argv",["setup",*args]))
@@ -120,18 +120,23 @@ class InstallerTests(unittest.TestCase):
                    ("check_system","stage","tools","voice","images","image_runtime","setup_video","setup_phone","companion")}
             calls["gemma"]=stack.enter_context(patch.object(gemma,"install"))
             self.messages=stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            stack.enter_context(patch.object(install.shutil,"disk_usage",return_value=Mock(free=200_000_000_000)))
+            stack.enter_context(patch.object(install.shutil,"disk_usage",return_value=Mock(free=free)))
             install.main()
             return calls
 
+    def test_fresh_low_space_prevents_download(self):
+        with self.assertRaisesRegex(SystemExit,"larger disk"):
+            self.invoke(free=180_000_000_000)
+        self.run.assert_not_called()
+
     def test_bare_setup_installs_every_desktop_feature(self):
         calls=self.invoke()
-        self.assertIn("214 GB",self.messages.getvalue())
+        self.assertIn("247 GB",self.messages.getvalue())
         root=self.home/".local/share/qwen-desk-kit"
         calls["check_system"].assert_called_once_with(True,video=True)
         calls["gemma"].assert_called_once_with(root,install.run,install.fetch)
         for name in ("tools","voice","images","stage"):calls[name].assert_called_once_with(root)
-        calls["setup_video"].assert_called_once_with(root,images=True,video=True,source_models=False,omni_turbo=False)
+        calls["setup_video"].assert_called_once_with(root,images=True,video=True,source_models=True,omni_turbo=True)
         calls["setup_phone"].assert_not_called()
         calls["companion"].assert_called_once_with(root)
         self.run.assert_any_call(root/"engine/staging/bootstrap.sh","qwen4")
@@ -147,8 +152,8 @@ class InstallerTests(unittest.TestCase):
         for images,video,wan,omni in product((False,True),repeat=4):
             with self.subTest(images=images,video=video,wan=wan,omni=omni):
                 args=["--prefix",str(self.place)]
-                if wan:args.append("--with-source-models")
-                if omni:args.append("--with-omni-turbo")
+                args.append("--with-source-models" if wan else "--skip-source-models")
+                args.append("--with-omni-turbo" if omni else "--skip-omni-turbo")
                 if not images:args.append("--skip-images")
                 if not video:args.append("--skip-video")
                 calls=self.invoke(*args)
@@ -168,7 +173,7 @@ class InstallerTests(unittest.TestCase):
                 if not images:args.append("--skip-images")
                 if not video:args.append("--skip-video")
                 calls=self.invoke(*args)
-                estimate=70+23*images+66*video
+                estimate=70+36*images+86*video
                 self.assertIn(f"about {estimate} GB",self.messages.getvalue())
                 self.assertEqual('Klein 4B and 9B' in self.messages.getvalue(),images)
                 self.assertEqual('portrait models for noncommercial research' in self.messages.getvalue(),images)
@@ -177,7 +182,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(calls["image_runtime"].called,video and not images)
                 calls["check_system"].assert_called_once_with(True,video=video)
                 if images or video:
-                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video,source_models=False,omni_turbo=False)
+                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video,source_models=video,omni_turbo=images)
                 else:calls["setup_video"].assert_not_called()
                 calls["gemma"].assert_not_called()
                 calls["voice"].assert_not_called()

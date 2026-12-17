@@ -184,6 +184,10 @@ window.DraftControls=(()=>{
   ];
   if(['qwen4','iq4'].includes(engine.selected))list.push(['Reasoning effort','Ctrl+Shift+M',chooseEffort,'reasoning']);
   if(S.desktop)list.push(['Take screenshot','',takeScreenshot,'screenshot'],['Desktop access','',()=>settings('Desktop'),'permissions']);
+  if(S.desktop&&window.LocalExtensions){
+   list.push(['Local MCP connectors','',()=>LocalExtensions.open('mcp'),'mcp']);
+   if(S.preferences?.web!=='off')list.push(['Read a public page','',()=>LocalExtensions.open('browse'),'browse'])
+  }
   if($('statsButton'))list.push(['Model statistics','',()=>$('statsButton').click(),'status']);
   if(chat)list.unshift(
    ['Find in this chat','Ctrl+F',findInChat,'find'],
@@ -344,7 +348,7 @@ window.DraftControls=(()=>{
    if(key==='escape'){e.preventDefault();dismissed=chat.messages.at(-1).id;updateSend();return}
   }
   if(key==='enter'&&!e.shiftKey&&!e.altKey){
-   e.preventDefault();if(!job&&!e.repeat)send(null,null,!!ctrl)
+   e.preventDefault();if((!job||window.LocalTasks)&&!e.repeat)send(null,null,!!ctrl)
   }
  }
  function shortcut(e){

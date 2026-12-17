@@ -1,0 +1,8 @@
+.search-hit{outline:2px solid #639adb;outline-offset:6px;border-radius:14px;scroll-margin-block:20vh}
+.source-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.plan-review,.voice-session{font-size:.92em;line-height:1.55;padding:12px 16px;border:1px solid #8886;border-radius:18px;background:var(--panel,#282828);max-height:40vh;overflow:auto}
+.plan-review summary{cursor:pointer}
+.plan-review textarea{width:100%;margin:8px 0}
+.voice-session{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.voice-session span{flex:1}
+.voice-session[data-recording=true] span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#fe705e;margin-right:8px}

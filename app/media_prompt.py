@@ -77,6 +77,8 @@ def _review(job, original, proposed, warning):
         deadline = time.monotonic() + REVIEW_SECONDS
         job.update(_reviewEvent=signal, _reviewUntil=deadline, stage='Review your prompt', promptReview=review)
     try:
+        import tasks
+        tasks.needs_review(job)
         while not signal.wait(.2):
             if job.get('cancel') or time.monotonic() >= deadline:
                 break

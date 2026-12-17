@@ -1,0 +1,10 @@
+.extension-settings,.extension-card{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}
+.extension-card{border:1px solid var(--border);padding:16px;border-radius:16px;gap:8px}
+.extension-card [hidden]{display:none}
+.extension-card .field{margin:0}
+.extension-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.extension-tool{display:flex;gap:12px;align-items:start;padding:8px;border-radius:10px;cursor:pointer}
+.extension-tool:hover{background:var(--hover)}
+.extension-tool small{display:block;color:var(--dim)}
+.extension-tool input[type=checkbox]{flex:none;width:17px;height:17px;margin-top:3px}
+.extension-settings[aria-busy=true]{cursor:progress;opacity:.76}

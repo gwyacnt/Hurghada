@@ -252,7 +252,7 @@ def _merge(old,new):
 
 def investigate(question,mode,job,previous=''):
     """May return a clarification. Otherwise prepare evidence for the normal answer path."""
-    import research_reader
+    import research_reader, research_plan
     job['stage']='Planning the research'
     q=' '.join(question.split())
     if (not q or len(q)>1800 or web.sensitive(q) or web._SKIP.fullmatch(q)
@@ -295,6 +295,10 @@ def investigate(question,mode,job,previous=''):
     for step in range(rounds):
         if not todo:break
         if job.get('cancel'):raise InterruptedError()
+        reviewing=step==0 and job.get('_reviewQueries')
+        todo=research_plan.start(job,todo,step+1,rounds)
+        if reviewing:
+            leads=[];angles=[];state['query']=todo[0]
         state['queries'].extend(todo)
         state['rounds']=step+1
         job['stage']=f"Research pass {step+1} · looking for {'independent evidence' if step else 'sources'}"
@@ -308,7 +312,7 @@ def investigate(question,mode,job,previous=''):
         opened.update(r['url'] for r in fresh if r.get('kind')=='page')
         state.update(pagesRead=len(opened),attempted=len(seen))
         pool=_merge(selected,fresh)
-        if not fresh and selected and not angles and (done or (step>=2 and not job.get('_missing'))):break
+        exhausted=not fresh and selected and not angles and (done or (step>=2 and not job.get('_missing')))
         follow=[];done=False
         if pool and fresh:
             job['stage']=f'Research pass {step+1} · checking coverage and counterexamples'
@@ -324,7 +328,12 @@ def investigate(question,mode,job,previous=''):
         if job['_needs']:
             state.update(requirements=len(job['_needs']),supported=len(job.get('_proof',{})))
         enough=done and len(sites)>=2 and step+1>=minimum
-        if enough:break
+        revised=research_plan.advance(job)
+        if revised:
+            todo=revised;angles=[];leads=[];done=False
+            state['edited']=True
+            continue
+        if enough or exhausted:break
         if step+1>=rounds or (done and step+1>=minimum and step>=1 and not follow):break
         job['stage']='Planning another search for gaps in the evidence'
         leads=[]
@@ -367,6 +376,7 @@ def investigate(question,mode,job,previous=''):
         except Exception:state['incomplete']=True
     rows=evidence.normalize_sources(selected)
     job['sources']=rows
+    if job.get('_reviewQueries'):research_plan.conflicts(rows,job)
     pages=[r for r in rows if r['kind']=='page']
     state.update(status='unreviewed' if pages else 'snippets',pages=len(pages),sites=len({web._site(r) for r in pages}))
 

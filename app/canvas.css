@@ -1,0 +1,42 @@
+/* Right-side canvas and code reviews share the existing chat drawer. */
+#chatInfo[data-tab=resources]:has(.local-canvas){width:min(47vw,850px);border-left:1px solid var(--line)}
+#infoBody:has(>.local-canvas)>:not(.local-canvas){display:none}
+.canvas-launch{margin:0 3px 12px}
+.local-canvas{padding:0 5px 16px;min-width:0;overflow-wrap:anywhere}
+.canvas-heading,.canvas-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.canvas-heading{justify-content:space-between;font-size:16px;margin-bottom:12px}
+.canvas-body,.canvas-changes,.canvas-hunk,.canvas-confirm{display:flex;flex-direction:column;gap:11px;min-width:0}
+.canvas-body :is(input,textarea,select){max-width:100%;min-width:0;margin:0}
+.canvas-body .field{display:grid;gap:6px;margin:0;min-width:0;grid-template-columns:minmax(0,1fr)}
+.canvas-line>input{flex:1 1 155px}
+.canvas-line>small{flex:1 1 auto}
+.canvas-body .canvas-source{width:100%;line-height:1.55;resize:vertical;min-height:70px;padding:12px;tab-size:4}
+.canvas-body .canvas-source[rows="15"]{height:clamp(210px,45vh,680px)}
+.canvas-body .canvas-source.code,.canvas-diff,.canvas-result,.canvas-preview pre{font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr}
+.canvas-body small{color:var(--dim);line-height:1.45}
+.canvas-body .info-row small{white-space:nowrap;margin-left:auto}
+.canvas-body .info-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.canvas-body details{border-top:1px solid var(--line);padding:10px 0 0}
+.canvas-body summary{cursor:pointer;color:var(--sub)}
+.canvas-body details[open]>*+*{display:block;margin-top:10px}
+.canvas-body .canvas-download{color:var(--ink);padding:7px 9px;border-radius:8px;text-decoration:none}
+.canvas-body .canvas-download:hover{background:var(--hover)}
+.canvas-preview,.canvas-result,.canvas-confirm{border:1px solid var(--border);border-radius:14px;padding:15px;overflow:auto;line-height:1.6;max-height:58vh;margin:0}
+.canvas-preview{min-height:210px}
+.canvas-preview table{border-collapse:collapse;min-width:100%}
+.canvas-preview :is(th,td){text-align:start;border:1px solid var(--border);padding:6px 9px}
+.canvas-preview svg{display:block;max-width:100%;margin:auto}
+.canvas-preview pre{overflow:auto}
+.canvas-hunk{border-block-start:1px solid var(--border);padding:12px 0}
+.canvas-diff{background:var(--side);margin:0;overflow:auto;max-height:50vh;padding:8px 0;border-radius:10px}
+.canvas-diff span{display:block;padding:0 9px}
+.canvas-diff .added{background:#239b492e}
+.canvas-diff .removed{background:#e555552b}
+.canvas-diff .range{color:var(--dot-blue)}
+.canvas-compare{position:relative;height:min(50vh,650px);border-radius:12px;background:var(--side);overflow:hidden}
+.canvas-compare img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--side)}
+.canvas-divider{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 4px #000b}
+.canvas-body input[type=range]{width:100%;padding:0;accent-color:var(--primary)}
+@media(max-width:1100px){
+ #chatInfo[data-tab=resources]:has(.local-canvas){width:min(680px,calc(100vw - 16px))}
+}

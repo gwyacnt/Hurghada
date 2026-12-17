@@ -1,0 +1,11 @@
+.task-bar:not([hidden]){display:flex;align-items:center;gap:12px;padding:0 10px 6px;flex-wrap:wrap;font-size:13px;color:var(--dim)}
+.task-bar button{display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px}
+.task-bar button:first-of-type{margin-right:auto}
+.task-bar svg{width:16px;height:16px}
+.task-list .task-item{min-width:0;overflow-wrap:anywhere}
+.task-item summary{cursor:pointer}
+.task-item .plain{margin-top:8px;white-space:pre-wrap;max-height:14em;overflow:auto}
+.task-item .line{flex-wrap:wrap}
+.task-days{display:flex;gap:6px;flex-wrap:wrap}
+.task-days label{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;cursor:pointer}
+.task-days input[type=checkbox]{width:17px;height:17px;margin:0}

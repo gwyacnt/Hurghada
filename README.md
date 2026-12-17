@@ -4,17 +4,17 @@ Run chat, research, image editing, video generation and dictation from one GNOME
 
 ## Install on Debian 13
 
-This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **214 GB free** for a fresh default install including temporary conversion files. Close other large models first.
+This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **247 GB free** for a fresh default install including temporary conversion files. Close other large models first.
 
 **Before downloading**, review the [model sources and terms](CREDITS.md#media-model-terms). Setup fetches both modes by default. The portrait models include weights limited to noncommercial research. Klein 9B has noncommercial terms and the publisher of the modified LTX checkpoint lists its license as unknown. To leave out the image and video models, run `bash setup --skip-images --skip-video`.
 
-[Download the source ZIP](https://github.com/gwyacnt/qwen-desk-kit/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Run one command as your desktop user.
+Open a terminal in the repository checkout. Run one command as your desktop user.
 
 ```sh
-bash setup
+./setup
 ```
 
-With a Git checkout, `./setup` and `./.setup` run the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It checks H.264 and 48 kHz AAC encoding with a short synthetic clip, checks for GStreamer playback components, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
+For a [source ZIP](https://github.com/gwyacnt/qwen-desk-kit/archive/refs/heads/main.zip), extract it and use `bash setup` if the ZIP extractor removed executable permissions. The `./.setup` alias runs the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It checks H.264 and 48 kHz AAC encoding with a short synthetic clip, checks for GStreamer playback components, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
 
 You need an internet connection during setup and administrator access for missing system packages. Debian may ask for your password and confirmation. A user without access to the GPU devices may need an administrator to grant access and a fresh login. Setup leaves accounts and device permissions alone. Keep your models, credentials and chat databases outside the source checkout.
 
@@ -30,6 +30,12 @@ Change chat assignments in **Settings and tools → Model → Apply models**. To
 Web search and local tools are on by default. Local media rendering needs no online service. Switching models preserves the current web, microphone and desktop settings. Each chat model can decline requests. Desktop access has its own controls. Setup saves the verified [Android companion](PHONE.md) in the installation’s `android` directory. Account imports, phone pairing and system shutdown permissions are separate user choices. The installer cannot copy another installation’s personal settings, fonts, keys or conversations.
 
 Select the **bar chart** in the header to inspect context use, token counts, speed, VRAM and RAM. The Gemma installer converts the original BF16 checkpoint on the CPU and compares all 11,959,730,224 source values before removing the redundant download. Its conversion needs up to 55 GB of the space estimate above.
+
+## Work locally
+
+Open **+** for project sources, tasks, deep research and voice. Open the **Files** tab in a chat’s right panel for Canvas, image comparison and the coding workspace. See the [local workspace guide](LOCAL_WORKSPACE.md) for examples, data boundaries, recovery and the [signed update process](SIGNED_UPDATES.md).
+
+The default install includes Omni Turbo and Wan A14B. Leave them out with `--skip-omni-turbo` and `--skip-source-models`. You can use chat, project search, coding, voice and media with **Web off**. Public searches and browser reads need a connection. Daily update checks and background source downloads are separate opt-ins.
 
 ## Choose a model
 
@@ -104,7 +110,7 @@ With web access on, ask for a photo of a named public subject in a regular chat 
 
 **Qwen Image 2.1 Omni Turbo** generates an image from text or edits one to four uploaded images using an eight-step adapter. The [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE) limits use to noncommercial research and evaluation unless you obtain a separate license. Review the [component terms](CREDITS.md#media-model-terms) before downloading.
 
-Run `./setup --with-omni-turbo`. Setup keeps your current model choices. To try it once, choose **+ → Create image**, attach your reference images if editing, click the renderer below the message box, select Omni Turbo and choose **Use for this draft**. To save it for a profile, open **Settings and tools → Media**. Choose **Image model** for new images or **Image to image** for edits, then **Save media defaults**.
+Omni Turbo is included in `./setup`. Setup keeps your current model choices. To try it once, choose **+ → Create image**, attach your reference images if editing, click the renderer below the message box, select Omni Turbo and choose **Use for this draft**. To save it for a profile, open **Settings and tools → Media**. Choose **Image model** for new images or **Image to image** for edits, then **Save media defaults**.
 
 For a combined edit, name each subject and give its image number. Specify which details to keep and where each subject belongs. Check the result for omissions, duplicates and changes in framing. A selected-area edit takes one reference.
 
@@ -112,7 +118,7 @@ For a combined edit, name each subject and give its image number. Specify which 
 
 **Wan 2.2 A14B I2V** uses an uploaded image as the first frame of a silent video lasting about five seconds. Choose LTX for longer clips or generated audio.
 
-Review the [model terms](CREDITS.md#media-model-terms), then run `./setup --with-source-models`. In **Settings and tools → Media**, choose a profile, set **Image to video** to Wan 2.2 A14B and choose **Save media defaults**. Attach one image and describe the motion in chat. Your text-only model choices stay the same.
+Review the [model terms](CREDITS.md#media-model-terms), then run `./setup`. In **Settings and tools → Media**, choose a profile, set **Image to video** to Wan 2.2 A14B and choose **Save media defaults**. Attach one image and describe the motion in chat. Your text-only model choices stay the same.
 
 ### Choose how to handle prompts
 
@@ -145,9 +151,9 @@ Longer clips use more memory and time. Keep at least 2 GiB free on the app drive
 
 **Optional profiles on another drive.** The model picker also recognizes preconfigured Qwen4 IQ4 and Inkling 2 Mini runtimes. The installer does not fetch these experimental profiles. If you have prepared one with Strata, keep its launcher at `bin/strata` and its matching private run plan under `config/iq4-run.json` or `config/inkling-run.json` within the runtime directory. The plan must use the model name in the corresponding client profile, localhost on port 18766, one slot and a 16,384-token context. Use only a trusted runtime you own with directory mode 0700. Link its directory at `engine/config/iq4-runtime` or `engine/config/inkling-runtime` inside the installation. Keep the drive mounted while selected. Switch back to a model on your system drive before unmounting. IQ4 uses the Qwen4 effort setting. Inkling uses medium effort. See [measurements and limitations](BENCHMARKS.md).
 
-The **214 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 2 GB for portrait editing, 18 GB for FastWan and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
+The **247 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 2 GB for portrait editing, 13 GB for Omni Turbo, 18 GB for FastWan, 20 GB for Wan A14B and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
 
-On a complete v0.2.0 installation, the new files add about **60 GB**. Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B, LTX, Omni Turbo and Wan A14B](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
+Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B, LTX, Omni Turbo and Wan A14B](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
 
 | Command | Result |
 | --- | --- |
@@ -157,10 +163,10 @@ On a complete v0.2.0 installation, the new files add about **60 GB**. Setup veri
 | `./setup --model gyro` | Qwen3.8 Flash Next Gyro-S, about 59.4 GB downloaded and 81 GiB installed with vision and prepared files. |
 | `./setup --model both --phone --import-codex --import-zip /path/to/export.zip` | Install both profiles, import the selected histories and start interactive Android pairing. |
 | `./setup --skip-gemma` | Skip the second chat model on a smaller install. |
-| `./setup --with-omni-turbo` | Add Qwen Image 2.1 Omni Turbo, about 13 GB extra (225 GB total with the defaults). Ignored with `--skip-images`. |
-| `./setup --with-source-models` | Add Wan 2.2 A14B I2V, about 20 GB extra (232 GB total with the defaults). Ignored with `--skip-video`. |
-| `./setup --skip-images` | Omit both Klein models and SD Turbo. Video still installs the shared renderer. |
-| `./setup --skip-video` | Omit both LTX models, FastWan and the playback plugins. Keep FFmpeg and FFprobe for attachment analysis. |
+| `./setup --skip-omni-turbo` | Omit Qwen Image 2.1 Omni Turbo (234 GB total). Ignored with `--skip-images`. |
+| `./setup --skip-source-models` | Omit Wan 2.2 A14B I2V (227 GB total). Ignored with `--skip-video`. |
+| `./setup --skip-images` | Omit both Klein models, portrait editing, Omni Turbo and SD Turbo. Video still installs the shared renderer. |
+| `./setup --skip-video` | Omit both LTX models, FastWan, Wan A14B and the playback plugins. Keep FFmpeg and FFprobe for attachment analysis. |
 | `./setup --skip-voice` | Skip Whisper. Keep document tools, OCR and read-aloud. |
 | `./setup --model llama` | Reuse an existing LM Studio Vulkan 2.23.1 backend, Qwen3.6 27B Q4_K_M and matching BF16 projector at the exact paths in [fallback.sh](app/fallback.sh). No LM Studio download. |
 
@@ -251,7 +257,7 @@ These timings predate automatic engine selection and corrective edits. On the te
 | Configuration | Time to saved reply | Image |
 | --- | ---: | --- |
 | Normal with Qwen4 and Klein 4B | 88.7 s | 1024 × 1024 |
-| Unrestricted with Gemma and optional Omni Turbo | 152.3 s | 1152 × 768 |
+| Unrestricted with Gemma and Omni Turbo | 152.3 s | 1152 × 768 |
 
 Two separate Normal runs tested passing a finished edit directly to LTX. Recoloring a cup and animating the result took 172.1 seconds. Retrieving a dated public photo, editing it and animating it took 158.4 seconds. Both videos decoded to 120 frames with five seconds of audio. These two timings were recorded before the optional visual review was added. Each measurement is one run at the stated settings. Different image sizes, model load times and web availability affect the results.
 
@@ -275,7 +281,7 @@ The paired videos use 512 × 288 pixels, 24 fps and 48 kHz stereo AAC. The 10- a
 
 On a whole-order arithmetic task, Qwen completed a direct answer in 38.5 seconds and an Auto agents run in 53.6 seconds. Gemma took 571.8 seconds with Auto agents. Both delegated runs planned, checked two assignments and synthesized the right total. This checks delegation and overhead on one example. It does not measure a general accuracy gain.
 
-### Optional Omni Turbo measurements
+### Omni Turbo measurements
 
 These six runs used the same PC, the Q5_K_M model, the eight-step adapter and original prompts. Each output was 1024 × 1024. The app sent the 512 × 512 reference photos in upload order. Times include loading the image model and saving the result in an isolated chat database. The chat engine was already paused.
 

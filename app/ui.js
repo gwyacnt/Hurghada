@@ -59,7 +59,7 @@ let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=f
 const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
 window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
-async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Error(msg||'Local AI could not finish this action.')}return k==='speech'?r.blob():r.json()}
+async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',keepalive:k==='workspace'&&data.action==='save'&&JSON.stringify(data).length<12000,headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Object.assign(Error(msg||'Local AI could not finish this action.'),{httpStatus:r.status})}return k==='speech'?r.blob():r.json()}
 function putOptionsBack(){
  window.ImageViewer?.dispose();
  if($('moreOptions').parentNode!==$('optionDock'))$('optionDock').append($('moreOptions'));
@@ -209,7 +209,8 @@ function statusDot(b,item){
  badge.title=status;badge.setAttribute('aria-hidden','true');b.append(badge)
 }
 function chatEntry(a){
- const b=row(a.title,()=>openChat(a.id,a.unreadReply||null),a.id===chat?.id,a.archived?'archive':'');
+ const b=row(a.title,()=>openChat(a.id,a.matchLeaf||a.unreadReply||null,false,a.matchId),a.id===chat?.id,a.archived?'archive':'');
+ if(a.snippet)b.title=a.snippet;
  b.dataset.id=a.id;b.classList.add('chat-link');statusDot(b,a);
  const more=action('more','Chat options for '+a.title,()=>chatMenu(more,a));
  more.classList.add('chat-more');more.setAttribute('aria-haspopup','menu');more.setAttribute('aria-controls','chatMenu');more.setAttribute('aria-expanded','false');
@@ -295,6 +296,7 @@ async function syncSidebar(){
   if(snapshot.revision!==results.revision&&!chatMenuAnchor)await sidebar();
   // A filter can hide the open chat. Never apply a stale poll to a newer list.
   if(watched&&chat?.id===watched&&snapshot.revision===results.revision)updateChatTitle(snapshot.title);
+  await window.LocalTasks?.observe(snapshot,watched);
   scheduleRead()
  }catch{/* An offline sidebar will retry without interrupting a draft. */}
  finally{sidebarPolling=false}
@@ -346,6 +348,7 @@ function confirmDelete(item,titleOnly=false){
     restoreDraft();drafts.delete(composerKey);
     await fresh(false)
    }
+   if(!titleOnly)window.LocalCanvas?.forget(id);
    if(!titleOnly)for(const key of drafts.keys())if(key.startsWith('chat:'+id+':'))drafts.delete(key);
    close();await state();await sidebar();repaintPanel();
    if(result.cleanupPending)dialog('Chat deleted',el('p','','Some files could not be removed yet. Local AI will retry when the service restarts.'),button('OK',close,'primary'));
@@ -455,6 +458,7 @@ function overviewPanel(root){
  const remove=panelRow('Delete chat','trash',()=>confirmDelete(chat));remove.classList.add('danger-text','info-delete');root.append(remove)
 }
 function resourcesPanel(root){
+ window.LocalCanvas?.resources(root);
  // Keep generated files separate from the user's inputs, on the selected branch.
  const card=box('resource-card');
  const section=(title,buttonTitle,fn)=>{
@@ -702,12 +706,15 @@ function acknowledgeDraft(key,submitted){
   if(pending.editSelection?.kind==='upload'&&consumed.has(pending.editSelection.id))pending.editSelection=null;
   if(current)restoreDraft(pending)
  }
+ window.Workspace?.save(key,current?draftSnapshot():drafts.get(key),true);
  if(current){chips();fit()}
 }
 function switchDraft(key,carry=false){
+ if(!carry&&key!==composerKey)window.VoiceSession?.stop();
  if(composerKey===key){fit();chips();return}
  if(recorder)recorder(true);
  voiceMessage();
+ if(composerKey)window.Workspace?.save(composerKey,carry?null:draftSnapshot(),true);
  if(!carry&&composerKey){
   if(draft.value||files.length||sources||picture||videoShape)drafts.set(composerKey,draftSnapshot());
   else drafts.delete(composerKey)
@@ -929,9 +936,10 @@ function addTurn(m){
   if(m.parent_id&&workflowFailure(workflowSteps(m.trace)))actions.append(button('Try again',()=>send(m.parent_id,null,false,m.id),'','retry'));
   actions.append(action('activity','View response activity',()=>openInfo('activity',m.id)))
  }
- n.append(actions);return n
+ window.LocalCanvas?.actions(actions,m);window.Workspace?.actions(actions,m);
+ n.append(actions);window.Workspace?.sources(n,m);return n
 }
-async function openChat(id,leaf=null,keep=false){
+async function openChat(id,leaf=null,keep=false,match=null){
  const token=++detailCounter;
  let data=await post('detail',{id,leaf});if(token!==detailCounter)return;
  switchDraft('chat:'+id+':'+data.leaf,keep);
@@ -947,11 +955,16 @@ async function openChat(id,leaf=null,keep=false){
  const last=chat.messages.at(-1);
  if(last?.role==='user'&&!job&&!data.running)frag.append(box('statusline',last.trace?.video?'No video was saved on this branch. ':'This message has no saved answer on this branch. ',button(last.trace?.video?'Create video':'Get an answer',()=>send(chat.leaf),'click')));
  if(chat.coverage&&['recent','partial'].includes(chat.coverage.status)){let note=box('statusline','Recent history only · earlier turns or attachments may be missing. ',button('Import full export',()=>historyPanel(),'click'));frag.prepend(note)}
- $('messages').append(frag);resetPanel();scrollEnd();requestAnimationFrame(()=>{scrollEnd();scheduleRead()});
+ $('messages').append(frag);resetPanel();
+ const hit=match&&Array.from($('messages').querySelectorAll('article.turn')).find(n=>n.dataset.id===match);
+ if(hit){
+  hit.classList.add('search-hit');
+  requestAnimationFrame(()=>{hit.scrollIntoView({block:'center'});scheduleRead()})
+ }else{scrollEnd();requestAnimationFrame(()=>{scrollEnd();scheduleRead()})}
  if(!modal.open&&!panelCoversChat())draft.focus();
  if(data.running&&!job)follow(data.running).catch(()=>{clearJob();sidebar()})
 }
-function fit(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
+function fit(){window.Workspace?.changed();draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight+2,window.innerHeight*.28)+'px';updateSend()}
 function updateSend(){
  let busy=!!job;
  $('mic').disabled=busy||!!manualReview||voicePending||!!recorder;
@@ -988,7 +1001,7 @@ function updateSend(){
   if(!busy)$('send').title='Edit selected area';
   $('send').setAttribute('aria-label',$('send').title)
  }
- DraftControls.update()
+ DraftControls.update();window.LocalTasks?.paint()
 }
 function chatFile(a){return {kind:'attachment',id:a.id,name:a.name,mime:a.mime}}
 function isImage(a){return /^image\/(png|jpeg|webp|gif)$/i.test(a.mime||a.type||'')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'')}
@@ -1040,6 +1053,7 @@ function addFile(a,uploaded=false){
  files.push(a);chips();return true
 }
 function chips(){
+ window.Workspace?.changed();
  const area=$('attachments');area.replaceChildren();
  if(!activeArea())editSelection=null;
  function chip(label,k,remove){let n=el('span','chip');n.append(icon(k),el('span','',label),action('x','Remove',()=>{remove();chips()}));area.append(n)}
@@ -1147,7 +1161,9 @@ function mediaChoices(){
   if(defaults?.model)video.append(small(durationLabel(defaults.seconds)+' · '+soundLabel(defaults.sound)));
   choices.push(button('Create image',imageMode,'row','image'),video)
  }
+ if(window.Workspace)Workspace.options(choices);
  choices.push(button('Creations',creations,'row','files'));
+ if(window.LocalTasks)choices.push(button('Tasks',LocalTasks.panel,'row','outline'));
  if(!media&&draft.value.trim()&&!job){
   const chatOnly=button('Send as chat',()=>{close();send(null,null,true)},'row','write');
   chatOnly.append(small('Ctrl + Enter'));choices.push(chatOnly)
@@ -1166,10 +1182,12 @@ async function stopJob(){
  try{await post('stop',{id})}catch(e){if(id===job){stoppingJob=false;updateSend();notify(e.message)}}
 }
 $('composer').onsubmit=e=>{e.preventDefault();if(job)stopJob();else send()};
-function clearJob(){permissionReview?.node.remove();permissionReview=null;liveTurn=null;activityKey='';mediaReview?.node.remove();mediaReview=null;job='';mediaJob='';stoppingJob=false;updateSend();repaintPanel()}
-async function send(retry=null,continuation=null,textOnly=false,retryFrom=null){
+function clearJob(){window.Workspace?.clearPlan();permissionReview?.node.remove();permissionReview=null;liveTurn=null;activityKey='';mediaReview?.node.remove();mediaReview=null;job='';mediaJob='';stoppingJob=false;updateSend();repaintPanel()}
+async function send(retry=null,continuation=null,textOnly=false,retryFrom=null,voiceTurn=false){
  const reuse=retry||continuation;
- if(manualReview||profileLoading||job||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
+ const previousJob=job;
+ if(manualReview||profileLoading||window.LocalTasks?.pending||job&&(!window.LocalTasks||job==='starting'||stoppingJob||reuse)
+    ||recorder||uploadsInFlight||voicePending||(!reuse&&!draft.value.trim()&&!files.length))return;
  // A retry belongs to the saved user turn. Never include a different draft in its request.
  const original=retry&&chat?.messages.find(m=>m.id===retry&&m.role==='user');
  if(retry&&!original){notify('Reopen the original message to try again.');return}
@@ -1189,10 +1207,18 @@ async function send(retry=null,continuation=null,textOnly=false,retryFrom=null){
  if(render&&!render.compatible){notify('Choose an available model in the creation options.');return}
  const overrides=!render?{}:image?{imageEngine:render.model.id}:{videoEngine:render.model.id,videoSeconds:render.seconds,videoSound:render.sound};
  if(render)overrides.promptMode=render.promptMode;
- job='starting';mediaJob=shape?'video':image?'image':'';updateSend();
+ if(!job){job='starting';mediaJob=shape?'video':image?'image':'';updateSend()}
+ window.LocalTasks?.busy(true);
  try{
-  let resp=await post('send',{autoModel,textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,retryFrom,continue:continuation});
+  let resp=await post('send',{autoModel,...(previousJob&&liveHere()?{afterJob:previousJob}:{}),voiceTurn,planReview:!media&&mode==='research',textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,retryFrom,continue:continuation});
+  window.LocalTasks?.busy(false);
+  if(voiceTurn)window.VoiceSession?.bind(resp);
+  if(resp.queued){
+   if(job==='starting')clearJob();
+   acknowledgeDraft(draftKey,submitted);window.LocalTasks?.queued(resp);return
+  }
   if(desktopDraft&&pendingAccess.get(draftKey)===desktopDraft)pendingAccess.delete(draftKey);
+  if(previousJob&&job===previousJob)clearJob();
   job=resp.job;mediaJob=jobType(resp)||mediaJob;updateSend();
   if(!reuse)acknowledgeDraft(draftKey,submitted);
   if(version===composerVersion){
@@ -1200,7 +1226,11 @@ async function send(retry=null,continuation=null,textOnly=false,retryFrom=null){
    mediaJob=jobType(chat?.messages.find(m=>m.id===resp.user)?.trace)||mediaJob
   }
   await sidebar();await follow(resp.job)
- }catch(e){clearJob();throw e}
+ }catch(e){
+  window.LocalTasks?.busy(false);
+  if(!previousJob||previousJob!==job&&job==='starting')clearJob();
+  throw e
+ }
 }
 $('returnToReview').onclick=()=>{
  const pending=permissionReview||mediaReview;
@@ -1339,10 +1369,15 @@ async function follow(id){
  job=id;updateSend();
  let target,body,label,elapsed,work,flow,workKey='',seen=0,lastTeam='';
  const retired=new Set();
+ let attached=false;
  const started=Date.now();
  while(true){
   let j;
-  try{j=await post('job',{id})}catch(e){clearJob();throw e}
+  try{j=await (window.LocalTasks?LocalTasks.poll(id):post('job',{id}))}catch(e){if(job===id)clearJob();throw e}
+  if(!j||job!==id)return;
+  if(!attached&&j.queueParent&&chat?.id===j.chat&&chat.leaf===j.queueParent){
+   attached=true;await openChat(j.chat,j.user,true)
+  }
   if(jobType(j)&&jobType(j)!==mediaJob){mediaJob=jobType(j);updateSend()}
   if(j.done){
    const resultType=mediaJob;
@@ -1350,12 +1385,14 @@ async function follow(id){
    clearJob();
    if(watching)activityId=j.reply||'';
    if(chat?.id===j.chat&&chat.leaf===j.user){await openChat(j.chat,j.reply||j.user,true)}
+   window.dispatchEvent(new CustomEvent('local-task-complete',{detail:j}));
    await sidebar();S.stats=(await post('state')).stats;
+   if(window.LocalTasks)setTimeout(syncSidebar,200);
    if(j.error)notify(j.error);
    else if(chat?.id!==j.chat)notify(resultType?'Saved to Creations.':'Reply saved. Open the chat to read it.');
    break
   }
-  setLiveActivity(j);
+  setLiveActivity(j);window.LocalTasks?.paint();window.Workspace?.research(id,j);
   const challenge=S.desktop?j.permission:null;
   if(permissionReview&&challenge?.token!==permissionReview.token){
    retired.add(permissionReview.token);permissionReview.node.remove();permissionReview=null;updateSend()
@@ -2017,22 +2054,28 @@ async function settings(tab='Model'){
   let preview=button('Review archived profile',async()=>{let r=await post('profile');if(!r.text){notify('No saved profile found.');return}if(notes.value&& !confirm('Replace the text in the editor? Your saved notes will stay unchanged until you press Save.'))return;notes.value=r.text});
   nodes=[p('These notes are included in every new local request. Project instructions apply only to chats in that project. You can edit or clear this text at any time.'),field('Saved notes',notes),box('line',button('Save notes',async()=>{await setPrefs({memory:notes.value});close();notify('Saved on this computer.')},'primary'),preview),small('The archived profile is a partial summary. Review it before saving. No notes are collected automatically.')];
  }
+ if(tab==='Memory')window.Workspace?.memory(nodes);
  if(tab==='Tools'){
   let kind=select(Object.entries(S.modes),S.preferences.mode),voice=select([['en','English'],['nl','Dutch'],['ar','Arabic'],['de','German'],['fr','French'],['es','Spanish'],['it','Italian'],['pt','Portuguese']],S.preferences.voice);
   let on=input();on.type='checkbox';on.checked=S.preferences.tools;
   const agents=agentSettings();
   nodes=[field('Default skill',kind),field('Agent delegation',agents),small(agentNote),field('Read-aloud language',voice),box('line',on,'Allow local tools by default'),button('Save defaults',async()=>{await setPrefs({mode:kind.value,voice:voice.value,tools:on.checked,agents:agents.value});close();notify('Defaults saved.')},'primary'),box('group',el('h3','','Local capabilities'),p('Documents · '+S.caps.documents.join(', ').toUpperCase()),p('Python packages · '+S.caps.analysis_packages.join(', ')),p('OCR · '+S.caps.ocr_languages.join(', ')),p('Voice · eSpeak NG'+(engine.voice?' and Whisper Base':'')),p('Images · '+(engine.picture?engine.pictureModel||'Ready':'Generator not ready')),p('Image editing · '+(engine.editImage?engine.editImageModel||'Ready':'Editor not ready')),button('Image and video models',()=>settings('Media'),'row','video')),button(S.desktop?'Open Python':'Open Python sandbox',pythonPanel,'click','code')];
  }
+ if(tab==='Tools'&&S.desktop&&window.LocalExtensions)nodes.push(button('Local connectors and browser',()=>LocalExtensions.open(),'row'));
  if(tab==='Workflows'){
-  let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];
+  let wf=await post('workflows');nodes=[p('Keep the PC awake and stay signed in. Each enabled schedule creates a local chat. Scheduled runs use no tools or web access. Missed runs are skipped.')];
+  if(window.LocalTasks&&S.desktop)nodes.push(box('line',button('New schedule',()=>LocalTasks.editor(),'primary'),button('Tasks',LocalTasks.panel,'click')));
   for(let w of wf){
    let details=el('details');details.append(el('summary','','Review prompt'),el('div','plain',w.prompt));
    let run=button('Use as draft',async()=>{close();await fresh();DraftControls.replace(w.prompt);draft.focus()});
    let toggle=button(w.active?'Disable schedule':'Enable schedule',async()=>{
     if(!w.active&&!confirm('Enable this recurring local task? It will load the model at the scheduled time.'))return;
-    await post('schedule',{id:w.id,enabled:!w.active});await settings('Workflows')
+    await post('schedule',{id:w.id,digest:w.digest,enabled:!w.active});await settings('Workflows')
    },'click');toggle.disabled=!w.supported&&!w.active;
-   nodes.push(box('group',el('strong','',w.title),p((w.active?'Enabled':'Disabled')+' · '+w.schedule),details,box('line',run,toggle)))
+   const actions=box('line',run);
+   if(S.desktop)actions.append(toggle);
+   if(window.LocalTasks&&S.desktop&&w.editable&&!w.active)actions.append(button('Edit schedule',()=>LocalTasks.editor(w),'click'));
+   nodes.push(box('group',el('strong','',w.title),p((w.active?'Enabled':'Disabled')+' · '+w.schedule),details,actions))
   }
  }
  if(tab==='Desktop'&&S.desktop){
@@ -2106,6 +2149,7 @@ async function settings(tab='Model'){
  }
  if(tab==='Privacy'){
   nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in your private LocalAI folder. File permissions restrict access to your account. The application does not encrypt these files.'),p(S.desktop?'Review commands and Full access can run shell commands and Python on this PC. Full access skips app reviews. Host commands can use your files, credentials and network. Isolated mode runs Python offline.':'Phone sessions cannot issue desktop commands. Python runs in an offline sandbox with selected inputs.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
+  if(S.desktop&&window.LocalUpdates)nodes.push(LocalUpdates.panel());
  }
  if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
 }
@@ -2248,7 +2292,7 @@ async function startDictation(){
  function fail(error){
   if(closed)return;
   if(token)voiceRequest('cancel',{token}).catch(()=>{});
-  closeTracks();reset();
+  closeTracks();reset();window.VoiceSession?.stop();
   if(version===composerVersion)voiceMessage(error?.message||'Microphone unavailable. Check Dictation settings.')
  }
  function stage(name,label){
@@ -2256,6 +2300,7 @@ async function startDictation(){
   $('finishDictation').disabled=name!=='recording'
  }
  function update(seconds,amount){
+  window.VoiceSession?.meter(seconds,amount,token);
   $('voiceClock').textContent=voiceTime(seconds)+' / '+voiceTime(recordLimit);drawVoice(amount)
  }
  async function finish(discard=false){
@@ -2263,13 +2308,15 @@ async function startDictation(){
   clearTimeout(timer);clearTimeout(limit);
   closeTracks();
   if(discard||version!==composerVersion){
-   if(token&&!stopping)voiceRequest('cancel',{token}).catch(()=>{});
-   reset();return
+   if(token)voiceRequest('cancel',{token}).catch(()=>{});
+   reset();window.VoiceSession?.stop();return
   }
   if(stopping)return;
   stopping=true;stage('transcribing',S.desktop?'Transcribing on this PC…':'Transcribing on your paired PC…');voicePending=true;updateSend();
   try{
    let result;
+   await window.VoiceSession?.finalizing();
+   if(closed)return;
    if(S.desktop)result=await voiceRequest('stop',{token});
    else{
     if(!count)throw Error('No recorded audio. Check your phone’s microphone permission.');
@@ -2282,7 +2329,7 @@ async function startDictation(){
    const prior=draft.value;
    DraftControls.replace(prior+(prior&&!/\s$/.test(prior)?' ':'')+text);
    draft.focus();draft.setSelectionRange(draft.value.length,draft.value.length);
-   reset();draft.scrollTop=draft.scrollHeight
+   reset();draft.scrollTop=draft.scrollHeight;window.VoiceSession?.submit()
   }catch(e){fail(e)}
  }
  let recordLimit=120;
@@ -2369,11 +2416,12 @@ async function loadDesktopFonts(){
 async function boot(){
  let proof=location.hash.slice(1);history.replaceState(null,'','/');
  if(proof)await post('login',{proof});
- await state();window.ChatStats?.install(post,()=>chat);const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
+ await state();await window.Workspace?.restore();window.ChatStats?.install(post,()=>chat);const fonts=loadDesktopFonts();await fresh(false);await sidebar();await refresh();await fonts;fit();
  document.body.dataset.ready='true';
+ window.LocalUpdates?.boot();
  if(S.active&&!job){let j=await post('job',{id:S.active});job=j.id;await openChat(j.chat,j.user);mediaJob=jobType(j)||jobType(chat?.messages.find(m=>m.id===j.user)?.trace);follow(j.id)}
  setInterval(refresh,8000);setInterval(desktopStatus,60000);
- setInterval(syncSidebar,3500);
+ setInterval(syncSidebar,3500);if(window.LocalTasks)syncSidebar();
  window.addEventListener('focus',syncSidebar);document.addEventListener('visibilitychange',syncSidebar);
  window.addEventListener('resize',()=>{
   closeChatMenu();scheduleRead();fit();

@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -62,7 +63,7 @@ def _rows():
     try:
         entries = json.loads(_SOURCE.read_bytes())
     except FileNotFoundError:
-        return {}
+        entries = []
     if not isinstance(entries, list):
         raise ValueError("The workflow archive is invalid")
     rows = {}
@@ -91,15 +92,81 @@ def _rows():
             rows[previous]["supported"] = row["supported"] = False
         seen[fingerprint] = key
         rows[key] = row
+    # Locally authored schedules are independent of any imported archive. Reject
+    # symlinks, invalid file names and records that no longer pass validation.
+    for path in sorted(_STATE.glob("*.json")):
+        if not _ID.fullmatch(path.stem) or path.stem in rows or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            rows[path.stem] = _local_row(path.stem, json.loads(path.read_bytes()))
+        except (ValueError, OSError):
+            continue
     return rows
+
+
+def _local_row(key, data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid schedule")
+    title, prompt, when, days = (data.get(k) for k in ("title", "prompt", "time", "days"))
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
+        raise ValueError("Enter a title of up to 120 characters.")
+    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 16000:
+        raise ValueError("Enter a prompt of up to 16,000 characters.")
+    if not isinstance(when, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", when):
+        raise ValueError("Enter a valid time in UTC.")
+    if (not isinstance(days, list) or not 1 <= len(days) <= 7
+            or any(type(day) is not int or day not in range(7) for day in days)):
+        raise ValueError("Select one or more days.")
+    days = sorted(set(days))
+    recurrence = "DAILY" if len(days) == 7 else "WEEKLY;BYDAY=" + ",".join(_DAYS[i] for i in days)
+    event = ("BEGIN:VEVENT\nDTSTART:19700101T" + when.replace(":", "")
+             + "00Z\nRRULE:FREQ=" + recurrence + "\nEND:VEVENT")
+    cal, label, days, clock = _parse(event, "UTC")
+    payload = dict(title=title.strip(), prompt=prompt.strip(), time=when, days=days)
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return dict(**payload, id=key, calendar=cal, clock=clock, digest=digest,
+                editable=True, schedule=label, supported=True)
+
+
+def edit(data):
+    """Create disabled or update a disabled local schedule, never its archived source."""
+    with _lock():
+        key = data.get("id")
+        if key is not None:
+            current = _row(key)
+            if not current.get("editable") or current["digest"] != data.get("digest"):
+                raise ValueError("Refresh schedules and select a local schedule to edit.")
+            if _marker(current).exists() or any(os.path.lexists(p) for p in _unit_data(current)):
+                raise ValueError("Disable the schedule before changing it.")
+        elif data.get("delete"):
+            raise ValueError("Select a local schedule to delete.")
+        else:
+            key = secrets.token_hex(12)
+        target = _STATE / (key + ".json")
+        if data.get("delete") is True:
+            target.unlink()
+            target.with_suffix(".last").unlink(missing_ok=True)
+            return {"ok": True}
+        row = _local_row(key, data)
+        payload = json.dumps({k: row[k] for k in ("title", "prompt", "time", "days")})
+        if data.get("id") is None:
+            _create(target, payload)
+        else:
+            temporary = target.with_suffix("." + secrets.token_hex(8) + ".pending")
+            _create(temporary, payload)
+            try:
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return _public(row)
 
 
 def _row(key):
     if not isinstance(key, str) or not _ID.fullmatch(key):
-        raise ValueError("Unknown archived workflow")
+        raise ValueError("Unknown workflow")
     row = _rows().get(key)
     if row is None:
-        raise ValueError("Unknown archived workflow")
+        raise ValueError("Unknown workflow")
     return row
 
 
@@ -197,6 +264,8 @@ def _active(row):
 
 def _public(row):
     fields = ("id", "title", "prompt", "schedule", "supported")
+    if row.get("editable"):
+        fields += ("editable", "digest", "time", "days")
     return {**{k: row[k] for k in fields}, "active": _active(row)}
 
 
@@ -205,15 +274,15 @@ def list_workflows():
     return [_public(row) for row in _rows().values()]
 
 
-def enable(id):
-    """Requires an explicit authenticated opt-in for this exact archived record."""
+def enable(id, digest=None):
+    """Requires an explicit authenticated opt-in for this exact reviewed record."""
     row = _row(id)
     if not row["supported"]:
         raise ValueError("An active, duplicated or unsupported schedule cannot be enabled")
     with _lock():
         row = _row(id)
-        if not row["supported"]:
-            raise ValueError("The archived workflow changed")
+        if not row["supported"] or row.get("editable") and digest != row["digest"]:
+            raise ValueError("This schedule changed. Review it again before enabling.")
         if _active(row):
             return _public(row)
         units = _unit_data(row)

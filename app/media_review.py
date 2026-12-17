@@ -26,6 +26,8 @@ frame. Assess visible details only. Do not infer motion, sound, duration, identi
 If the requested change cannot be distinguished at this scale, report uncertainty.
 
 Return ONE compact JSON object, no reasoning, with these fields:
+"paletteReference": the integer input number whose overall lighting or palette the brief asks to match.
+Use 0 for stylization, unrelated object transfers, unspecified color or intentional exaggerated colors.
 "scene": "preserved", "replaced" or "unknown" for the base composition.
 "change": "visible", "missing" or "unknown" for the requested visual feature.
 "status": "pass" only with visible supporting evidence, "mismatch" for a clear error, else "uncertain".
@@ -81,7 +83,7 @@ def parse(raw):
     if status not in ('pass', 'mismatch', 'uncertain') or not summary:
         return None
     return dict(status=status, summary=summary, language=_code(data.get('language')),
-                scene=data.get('scene'), change=data.get('change'),
+                scene=data.get('scene'), change=data.get('change'), palette=data.get('paletteReference'),
                 correction=_plain(data.get('correction')) if status == 'mismatch' else '')
 
 
@@ -143,6 +145,21 @@ def _agreement(first, second):
 
 def _result(status='uncertain', summary='I could not verify the visual result.', correction=''):
     return dict(status=status, summary=summary, correction=correction)
+
+
+def _palette_check(refs, output, index):
+    # Compare global chroma and luminance against BOTH inputs. The absolute
+    # floor avoids amplifying negligible changes between similar references.
+    if type(index) is not int or not 1<=index<=len(refs):return
+    def tone(frame):
+        y,cb,cr=ImageStat.Stat(frame.convert('YCbCr')).mean
+        return y*.5,cb,cr
+    base,target,result=map(tone,(refs[0],refs[index-1],output))
+    gap=math.dist(base,target)
+    if math.dist(result,target)>max(18,gap*1.35) and math.dist(base,result)>20:
+        return _result('mismatch','The overall color or lighting moved too far from the reference.',
+                       f'Match the subtle color balance and exposure of Image {index}. '
+                       'Reduce the color cast while keeping the base scene and unaffected details.')
 
 
 def _visual_checks(refs, output, directional, shape):
@@ -255,6 +272,9 @@ def inspect(path, brief, video, job, *, references=(), language='', directional=
         media_render.check(job)
         if not review:
             return _localize(fallback, 'en', target, job)
+        if not video and directional:
+            palette=_palette_check(refs,output,review.get('palette'))
+            if palette:return _localize(palette,'en',target,job)
         if review['status'] == 'pass':
             if (directional and review['scene'] != 'preserved' or review['change'] in ('missing', 'unknown')
                     or directional and review['change'] != 'visible'):

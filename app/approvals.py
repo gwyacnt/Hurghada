@@ -51,6 +51,8 @@ def ask(job, epoch, title, description, label, *, command=None):
         job['stage'] = 'Waiting for desktop approval'
         job['_permission'] = pending
     try:
+        import tasks
+        tasks.needs_review(job)
         while True:
             pending.ready.wait(.1)
             if job.get('cancel'):
@@ -122,7 +124,7 @@ class Review(Exception):
 def manual(key, data):
     """Bind the settings/panel decision to the exact original action and desktop revision."""
     import control
-    if key not in ('desktop', 'python') or data.get('_desktop') is not True or data.get('inlineReview') is not True:
+    if key not in ('desktop', 'python', 'extensions', 'canvas') or data.get('_desktop') is not True or data.get('inlineReview') is not True:
         raise ValueError(_EXPIRED)
     original = {k:v for k,v in data.items() if k not in ('permissionToken', 'allow')}
     digest = hashlib.sha256(json.dumps([key, original], sort_keys=True, allow_nan=False).encode()).digest()
@@ -141,16 +143,20 @@ def manual(key, data):
     def verify(title, description, label, *, command=None):
         if epoch != control.revision():
             raise ValueError(_EXPIRED)
+        # Connector review covers the resolved directory and server file digest too.
+        command_digest = hashlib.sha256((command or '').encode()).digest() if key == 'extensions' else None
         if approved:
+            if command_digest != saved[3]:
+                raise ValueError(_EXPIRED)
             return True
         card = _card(title, description, label, command)
         with _lock:
             now = time.monotonic()
-            for token, (_, _, until) in list(_manual.items()):
+            for token, (_, _, until, _) in list(_manual.items()):
                 if until <= now:
                     _manual.pop(token)
             if len(_manual) >= 64:
                 _manual.pop(next(iter(_manual)))
-            _manual[card['token']] = digest, epoch, now + SECONDS
+            _manual[card['token']] = digest, epoch, now + SECONDS, command_digest
         raise Review(permission=card)
     return verify

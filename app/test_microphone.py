@@ -148,6 +148,15 @@ class MicrophoneTests(unittest.TestCase):
             mic.start(chosen)
         self.assertFalse(self.recorders)
 
+    def test_transcript_snapshot_does_not_consume_audio(self):
+        token=mic.start()['token']
+        raw=struct.pack('<h',123)*16000
+        self.recorders[-1].send(raw)
+        self.wait_for(lambda:len(mic._active.audio)==len(raw))
+        preview=mic.preview(token)
+        self.assertEqual(preview,mic.finish(token))
+        with self.assertRaises(ValueError):mic.preview(token)
+
     def test_limit_validation(self):
         for limit in (None, '10', False, 0, -1, 180.1, float('nan'), float('inf')):
             with self.subTest(limit=limit), self.assertRaises(ValueError):

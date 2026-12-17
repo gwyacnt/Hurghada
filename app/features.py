@@ -296,7 +296,10 @@ def dispatch(name,args,files,c,project,outputs):
     if name=='find_files':
         q=str(args['query']).strip()[:100]
         if not q: return 'Specify a keyword.'
-        return json.dumps([{'name':f['name'],'excerpt':f.get('snippet','')[:500]} for f in importer.search_files(c,q,project,limit=5)],ensure_ascii=False)
+        hits=importer.search_files(c,q,project,limit=40)
+        # A project is a retrieval boundary, including the personal (unfiled) scope.
+        return json.dumps([{'name':r['name'],'excerpt':r.get('snippet','')[:500]}
+                           for r in hits if r.get('project_id')==project][:5],ensure_ascii=False)
     raise ValueError('No such tool.')
 
 def own_engine_port():

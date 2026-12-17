@@ -287,6 +287,20 @@ def level(token):
             return {'level': peak, 'seconds': session.seconds, 'ended': session.ended.is_set()}
 
 
+def preview(token):
+    """Bound a partial transcript to the last 12 seconds without stopping capture."""
+    with _GATE:
+        session=_get(token)
+        if session.testing:raise ValueError('Meter has no recording.')
+        audio=bytes(session.audio[-24*_RATE:])
+    if len(audio)<_RATE:return b''
+    output=io.BytesIO()
+    with wave.open(output,'wb') as wav:
+        wav.setparams((1,2,_RATE,0,'NONE','not compressed'))
+        wav.writeframes(audio)
+    return output.getvalue()
+
+
 def finish(token, discard=False):
     """Stop, reap and consume the session once. Meter tests never retain any PCM."""
     global _active

@@ -86,6 +86,12 @@ def api(c, d):
             result = microphone.start(device, limit=duration, testing=test)
             _session = (result['token'], test, cfg['language'])
             return dict(result, duration=duration, language=cfg['language'])
+    if action=='preview':
+        token=d.get('token')
+        with _LOCK:
+            if not _session or token!=_session[0] or _session[1]:raise ValueError('Inactive recording.')
+            data,language=microphone.preview(token),_session[2]
+        return {'text':features.transcribe(data,language) if data else ''}
     if action not in ('level', 'stop', 'cancel'):
         raise ValueError('Unknown dictation action.')
     token = d.get('token')

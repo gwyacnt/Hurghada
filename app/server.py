@@ -4,6 +4,11 @@ import contextlib, hashlib, hmac, http.cookies, http.server, json, mimetypes, os
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 import stat
+if __name__=='__main__':
+    import signed_updates, sys
+    if signed_updates.startup():os.execv(sys.executable,sys.orig_argv)
+
+import tasks
 import chat, features as f, importer, localtools, control, mobile as phone, threading, approvals
 from markdown_it import MarkdownIt
 import auto_route, flowchart, evidence, answering, dictation, model_profiles, stats, media_profiles
@@ -79,7 +84,7 @@ def choice(c,d):
             if k=='memory':v=str(v)[:4000]
             elif k=='mode' and v in f.MODES:pass
             elif k=='tools':v=bool(v)
-            elif k in ('showThinking','predictions') and isinstance(v,bool):pass
+            elif k in ('showThinking','predictions','related') and isinstance(v,bool):pass
             elif k=='agents' and v in ('auto','on','off'):pass
             elif k=='web' and v in ('auto','on','off'):pass
             elif k=='theme' and v in ['light','dark']:pass
@@ -92,13 +97,31 @@ def choice(c,d):
 def api(c,key,d):
     try:
         review=None
-        if key in ('desktop','python') and (d.get('inlineReview') is True or 'permissionToken' in d):
+        if key in ('desktop','python','canvas','extensions') and (d.get('inlineReview') is True or 'permissionToken' in d):
             review=approvals.manual(key,d)
         return _api(c,key,d,review)
     except approvals.Review as challenge:
         return challenge.response
 
 def _api(c,key,d,review):
+    if key=='canvas':
+        import canvas
+        return canvas.api(c,d,review,render_answer)
+    if key=='extensions':
+        import extensions
+        return extensions.api(c,d,review)
+    if key=='workspace':
+        import workspace
+        return workspace.api(c,d)
+    if key=='research_plan':
+        import research_plan
+        return research_plan.api(chat.jobs.get(d.get('id')),d)
+    if key=='signed_updates':
+        import signed_updates
+        return signed_updates.api(c,d)
+    if key=='updates':
+        import updates
+        return updates.api(c,d)
     if key=='permission':
         if d.get('_desktop') is not True:raise ValueError('Review this request on the desktop.')
         if not isinstance(d.get('id'),str):raise ValueError('Choose an active request.')
@@ -164,7 +187,10 @@ def _api(c,key,d,review):
             return media_profiles.status(c,status(),model_profiles.read(c))
         finally:chat.lock.release()
     if key=='list':return chat.list_chats(c,d)
-    if key=='sidebar':return chat.sidebar(c,watch=d.get('watch'))
+    if key=='sidebar':
+        snapshot=chat.sidebar(c,watch=d.get('watch'))
+        snapshot['tasks']=tasks.summary(c,d.get('_desktop') is True,d.get('watch'))
+        return snapshot
     if key=='mark_read':return chat.mark_read(c,d)
     if key=='delete_chat':return chat.delete_chat(c,d)
     if key=='remove_title':return chat.remove_title(c,d)
@@ -208,6 +234,11 @@ def _api(c,key,d,review):
         return {'ok':True}
     if key=='preferences':return choice(c,d)
     if key=='profile':return {'text':f.profile()}
+    if key=='tasks':return tasks.manage(c,d)
+    if key=='schedule-edit':
+        if d.get('_desktop') is not True:raise ValueError('Manage scheduled workflows on the PC.')
+        import workflows
+        return workflows.edit(d)
     if key=='workflows':
         import workflows
         return workflows.list_workflows()
@@ -215,7 +246,8 @@ def _api(c,key,d,review):
         if d.get('_desktop') is not True:raise ValueError('Manage scheduled workflows on the PC.')
         if type(d.get('enabled')) is not bool: raise ValueError('Choose enable or disable.')
         import workflows
-        (workflows.enable if d.get('enabled') else workflows.disable)(d['id'])
+        if d.get('enabled'):workflows.enable(d['id'],d.get('digest'))
+        else:workflows.disable(d['id'])
         return workflows.list_workflows()
     if key=='files':
         kind=d.get('kind') or None
@@ -238,10 +270,12 @@ def _api(c,key,d,review):
         return media_prompt.approve(j,d)
     if key in ['job','stop']:
         j=chat.jobs.get(d['id'])
-        if not j:raise ValueError('This request has ended. Reopen the chat to see saved messages.')
+        if not j:return tasks.snapshot(c,d['id'])
         if key=='stop': j['cancel']=True
         result={name:value for name,value in j.copy().items()
                 if not name.startswith('_') and name not in ('command','permission')}
+        if result.get('canSteer') and j.get('_taskDesktop')!=(d.get('_desktop') is True):
+            result['canSteer']=False
         if d.get('_desktop') is True:
             result.update(approvals.snapshot(j))
         else:
@@ -349,21 +383,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(nonce)==64 and all(t in '0123456789abcdef' for t in nonce):
                 result['signature']=hmac.new(SIGNING_KEY,b'workspace-ready:'+nonce.encode(),'sha256').hexdigest()
             return self.send(result)
-        scripts=('stats.js','viewer.js','composer.js')
-        if url.path in ['/','/ui.js','/ui.css','/stats.css','/logo.svg',*('/'+name for name in scripts)]:
+        scripts=('stats.js', 'viewer.js', 'composer.js', 'voice_session.js', 'updates.js', 'workspace.js', 'canvas.js', 'extensions.js', 'tasks.js')
+        styles=('stats.css', 'workspace.css', 'canvas.css', 'extensions.css', 'tasks.css')
+        if url.path in ['/','/ui.js','/ui.css',*('/'+name for name in styles),'/logo.svg',*('/'+name for name in scripts)]:
             p=f.ROOT/('index.html' if url.path=='/' else url.path[1:])
             data=p
             # The shipped phone proxy allows just the two original asset paths.
             # Serve a combined bundle there without changing its trust boundary.
             if self.mobile:
                 if p.name=='index.html':
-                    data=p.read_bytes().replace(b'<link rel="stylesheet" href="/stats.css">',b'')
+                    data=p.read_bytes()
+                    for name in styles:
+                        data=data.replace(f'<link rel="stylesheet" href="/{name}">'.encode(),b'')
                     for name in scripts:
                         data=data.replace(f'<script defer src="/{name}"></script>'.encode(),b'')
                 elif p.name=='ui.js':
                     data=b"'use strict';\n"+b'\n;\n'.join((f.ROOT/name).read_bytes() for name in (*scripts,'ui.js'))
                 elif p.name=='ui.css':
-                    data=p.read_bytes()+b'\n'+(f.ROOT/'stats.css').read_bytes()
+                    data=p.read_bytes()+b'\n'+b'\n'.join((f.ROOT/name).read_bytes() for name in styles)
             return self.send(data,mimetypes.guess_type(p)[0]+'; charset=utf-8')
         if not self.authenticated():return self.denied()
         if self.path.startswith('/fonts/'):
@@ -375,6 +412,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         d=parse_qs(url.query)
         try:
             with contextlib.closing(chat.connect()) as c:
+                if d.get('kind')==['canvas']:
+                    import canvas
+                    name,data=canvas.download(c,d['id'][0],d['doc'][0],d['rev'][0])
+                    return self.send(data,'application/octet-stream',headers={'Content-Disposition':'attachment; filename="'+name+'"'})
                 table='files' if d.get('kind')==['file'] else 'attachments'
                 if d.get('kind')==['upload']:
                     if self.mobile:raise ValueError('Draft unavailable')
@@ -434,6 +475,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(d,dict):raise ValueError('Expected an object.')
                 d={k:v for k,v in d.items() if not k.startswith('_')}
                 d['_desktop']=not self.mobile
+                if self.mobile and key=='workspace':
+                    d['_draftDevice']=int(hashlib.sha256(self.client_address[0].encode()).hexdigest()[:15],16)+2
                 d['_autoMedia']=True
                 if key=='send':d['_orchestrate']=True
                 if key=='speech':
@@ -476,5 +519,6 @@ if __name__=='__main__':
     auto_route.recover()
     chat.init()
     httpd=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
+    tasks.start()
     threading.Thread(target=phone.run,args=(Handler,),daemon=True).start()
     httpd.serve_forever()
