@@ -53,7 +53,9 @@ def public_topic(last):
     """Only reuse short, previously searched public terms from a local assistant trace."""
     if not isinstance(last, dict) or last.get('withFiles') or last.get('pending'):
         return ''
-    topic = last.get('query')
+    # The first expanded search may be narrower or more generic than the
+    # actual subject. Carry the prior public terms through subsequent refinements.
+    topic = last.get('subject') or last.get('query')
     if not isinstance(topic, str) or not re.fullmatch(r"[\w +.#’'()–-]{2,140}", topic):
         return ''
     if (topic.lower().startswith(('blocked link','user-provided link')) or
@@ -141,7 +143,8 @@ def local_task(c, cid, parent, text):
         if not row:
             break
         last = json.loads(row[2]).get('web') or {}
-        if last.get('pending') and row[0].strip().casefold()==text.strip().casefold():
+        if (row[0].strip().casefold()==text.strip().casefold() and
+                (last.get('pending') or (not last and publication_window(text)))):
             parent = row[1]
             continue
         if not public_topic(last):
@@ -153,3 +156,65 @@ def local_task(c, cid, parent, text):
     if not turns:
         return ''
     return '\n'.join([*reversed(turns), 'Latest constraint: '+text])
+
+
+def selected_reply(c, cid, mid, reply, leaf):
+    """Select a direct child of this user message. Never borrow a sibling's citations."""
+    if reply is not None:
+        if not isinstance(reply,str) or not reply:
+            raise ValueError('Reopen the answer to regenerate it.')
+        row = c.execute("""SELECT t.data FROM messages a LEFT JOIN traces t ON t.mid=a.id
+            WHERE a.chat_id=? AND a.parent_id=? AND a.id=? AND a.role='assistant'
+            AND a.source='local'""", (cid,mid,reply)).fetchone()
+        if not row:
+            raise ValueError('The selected answer does not belong to this request.')
+    else:
+        # Legacy clients identify the branch tip instead of the selected answer.
+        row = c.execute("""WITH RECURSIVE path(id,parent_id,role,source) AS (
+            SELECT id,parent_id,role,source FROM messages WHERE chat_id=? AND
+                id=coalesce(?,(SELECT current_id FROM chats WHERE id=?))
+            UNION SELECT m.id,m.parent_id,m.role,m.source FROM messages m
+                JOIN path p ON p.parent_id=m.id WHERE m.chat_id=? AND p.id<>?)
+            SELECT t.data FROM path p LEFT JOIN traces t ON t.mid=p.id
+            WHERE p.parent_id=? AND p.role='assistant' AND p.source='local'""",
+            (cid,leaf or None,cid,cid,mid,mid)).fetchone()
+    return json.loads(row[0]) if row and row[0] else {}
+
+
+def retry_policy(c, cid, mid, original, snapshot):
+    """Separate permission to repeat a web search from the read-only tool boundary.
+
+    'public' still requires the live web preferences. 'saved' permits only a
+    selected answer's cached evidence. None leaves non-research retries alone.
+    """
+    plan = original.get('workflowPlan') or {}
+    last = snapshot.get('web') or {}
+    if (original.get('photoSubject') or original.get('intakePending') or
+            plan.get('steps',['answer'])!=['answer'] or
+            snapshot.get('extensionUsed') or snapshot.get('photoLookup')):
+        return None
+    row = c.execute("""SELECT u.content,p.role,t.data,
+            EXISTS(SELECT 1 FROM attachments WHERE message_id=u.id)
+        FROM messages u LEFT JOIN messages p ON p.id=u.parent_id AND p.chat_id=u.chat_id
+            AND p.source='local'
+        LEFT JOIN traces t ON t.mid=p.id
+        WHERE u.id=? AND u.chat_id=? AND u.role='user' AND u.source='local'""",(mid,cid)).fetchone()
+    if not row:
+        return None
+    text, role, data, attached = row
+    parent = json.loads(data).get('web') if role=='assistant' and data else {}
+    prior = snapshot.get('researchRetry')
+    # Some older retries lost all their web metadata. An explicit publication
+    # refinement directly following a public search still has a public subject.
+    refinement = public_topic(parent) and publication_window(text,refinement=True)
+    public = prior=='public' or public_topic(last) or last.get('pending') or refinement
+    if not (public or prior=='saved' or last.get('query') or last.get('withFiles') or
+            last.get('status') in ('unavailable','unsupported','skipped','disabled') or
+            ('research' in (plan.get('experts') or []) and not attached)):
+        return None
+    # A user after another user can be a private steering instruction. A
+    # research specialist alone is not consent to publish a previously local turn.
+    if (not public or prior=='saved' or attached or role=='user' or last.get('withFiles')
+            or web._STOP.search(text) or web.sensitive(text) or re.search(r'(?i)https?://',text)):
+        return 'saved'
+    return 'public'

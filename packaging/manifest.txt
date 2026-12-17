@@ -163,6 +163,7 @@ test_portrait.py
 test_predictions.py
 test_project_memory.py
 test_reference_inputs.py
+test_regenerate_ui.py
 test_render_batch.py
 test_research_context.py
 test_research_reader.py

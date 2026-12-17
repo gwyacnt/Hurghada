@@ -900,10 +900,16 @@ function addTurn(m){
   if((m.trace?.video||m.trace?.picture)&&!compoundWorkflow(m.trace))actions.append(button('Edit prompt',()=>selectMedia(m.trace.video?'video':'picture',{original:m}),'','write'));
   actions.append(action('retry',compoundWorkflow(m.trace)?'Run request again':m.trace?.video?'Generate another video':m.trace?.picture?'Generate another image':'Generate another answer',()=>send(m.id)))
  }
+ if(m.role==='assistant'&&m.source==='local'&&m.parent_id&&!m.trace?.truncated&&
+    !m.trace?.picture&&!m.trace?.video&&!compoundWorkflow(m.trace)&&!workflowFailure(workflowSteps(m.trace))&&
+    chat?.messages.some(x=>x.id===m.parent_id&&x.role==='user')){
+  actions.append(action('retry','Regenerate',()=>send(m.parent_id)));
+ }
  const web=m.trace?.web;
  if(!isUser&&web){
   const messages={
    clarification:'Waiting for a detail before searching.',
+   disabled:'Web search is off. No new search ran.',
    reviewed:'The model checked the draft against excerpts from multiple sites.',
    limited:'The model reviewed the draft. Its page citations point to one site.',
    snippets:'Only search snippets were available. Check the original pages.',
@@ -1206,6 +1212,8 @@ async function send(retry=null,continuation=null,textOnly=false,retryFrom=null,v
  // A retry belongs to the saved user turn. Never include a different draft in its request.
  const original=retry&&chat?.messages.find(m=>m.id===retry&&m.role==='user');
  if(retry&&!original){notify('Reopen the original message to try again.');return}
+ // The displayed history is one branch. Do not select a newer sibling on another branch.
+ const retryReply=original&&chat.messages.find(m=>m.parent_id===original.id&&m.role==='assistant'&&m.source==='local')?.id;
  const compound=compoundWorkflow(original?.trace);
  const shape=reuse?(!compound&&original?.trace?.video?shapeOf(original.trace):''):videoShape;
  const image=!shape&&(reuse?!compound&&!!original?.trace?.picture:picture),media=!!shape||image;
@@ -1225,7 +1233,7 @@ async function send(retry=null,continuation=null,textOnly=false,retryFrom=null,v
  if(!job){job='starting';mediaJob=shape?'video':image?'image':'';updateSend()}
  window.LocalTasks?.busy(true);
  try{
-  let resp=await post('send',{autoModel,...(previousJob&&liveHere()?{afterJob:previousJob}:{}),voiceTurn,voiceTools:!!voiceTurn&&!!window.VoiceSession?.toolsAllowed?.(),planReview:!media&&mode==='research',textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,retryFrom,continue:continuation});
+  let resp=await post('send',{autoModel,...(previousJob&&liveHere()?{afterJob:previousJob}:{}),voiceTurn,voiceTools:!!voiceTurn&&!!window.VoiceSession?.toolsAllowed?.(),planReview:!media&&mode==='research',textOnly:!!textOnly&&!media&&!reuse,expectedProfile:engine.profiles?.active,expectedModel:engine.selected,text:reuse?'':submitted.text.trim(),files:reuse?[]:submitted.files.map(({kind,id})=>({kind,id})),project:project||null,id:chat?.id,leaf:chat?.leaf,desktopDraft,mode:media?'general':mode,tools:media?false:tools,web:media?'off':S.preferences.web||'on',sources:reuse||media?null:sources,picture:image,pictureShape:layout,...overrides,...(editRegion?{editRegion}:{}),video:!!shape,videoShape:shape||'landscape',retry,retryReply,retryFrom,continue:continuation});
   window.LocalTasks?.busy(false);
   if(voiceTurn)window.VoiceSession?.bind(resp);
   if(resp.queued){

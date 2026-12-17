@@ -109,6 +109,19 @@ class Continuation(unittest.TestCase):
         self.assertIn('bicycle route comparison',search.call_args.args[0])
         self.assertIn('Compare two bicycle routes',job['_research_question'])
 
+    def test_repeated_publication_refinement_after_file_only_answer(self):
+        a=self.turn('Compare expert views on river restoration','river restoration')
+        prompt='Find studies from the past two months.'
+        with self.c:
+            importer.append(self.c,'a','user',prompt,a)
+            bad=importer.append(self.c,'a','assistant','I searched a local document.')
+            self.c.execute('INSERT INTO traces VALUES(?,?)',(bad,json.dumps({'tools':['find_files']})))
+        job,model,search=self.run_prompt(bad,prompt)
+        self.assertIn('river restoration',search.call_args.args[0])
+        self.assertNotIn('document',model.call_args.args[1])
+        self.assertIn('Compare expert views',job['_research_question'])
+        self.assertEqual(context.public_topic(job['web']|{'query':'shorter term'}),'river restoration')
+
     def test_new_topic_and_disabled_web(self):
         a=self.turn('Research the moon','lunar geology')
         job,model,search=self.run_prompt(a,'Find papers on tree growth in the last two months',decision='NEW')
