@@ -33,7 +33,25 @@ Select the **bar chart** next to the model for context, branch totals, speed, VR
 
 ## Create and edit media
 
-Describe what you want in a normal message. With one picture attached, the app uses your prompt to choose between answering a question, editing the picture and making a video. You can also refer to the latest local picture on the current chat branch. For new media without a picture, **+ → Create image** and **+ → Create video** open the creation controls. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
+Describe what you want in a normal message. Attach up to eight files in a message. For an edit, select up to four images together and refer to them by the numbers on the thumbnails. The first sets the default output shape. The image editor receives the images in that order. Use one image for a video or a selected-area edit. You can also refer to the latest local picture on the current chat branch. For new media without a picture, **+ → Create image** and **+ → Create video** open the creation controls. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
+
+### Find an existing photo
+
+With web access on, ask for a photo of a named public subject in a regular chat message. The app searches Wikidata for the subject, checks the corresponding Commons file and shows one image above its source link and credit. It sends the name to the lookup service and keeps the image with the conversation. If it cannot match the name confidently, it asks for clarification. Retrieved photos stay out of **Creations**.
+
+### Optional image generation and editing
+
+**Qwen Image 2.1 Omni Turbo** generates an image from text or edits one to four uploaded images using an eight-step adapter. The [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE) limits use to noncommercial research and evaluation unless you obtain a separate license. Review the [component terms](CREDITS.md#media-model-terms) before downloading.
+
+Run `./setup --with-omni-turbo`. Setup keeps your current model choices. To try it once, choose **+ → Create image**, attach your reference images if editing, click the model in the composer, select Omni Turbo and choose **Use for this draft**. To save it for a profile, open **Settings and tools → Media**. Choose **Image model** for new images or **Image to image** for edits, then **Save media defaults**.
+
+For a combined edit, name each subject and give its image number. Specify which details to keep and where each subject belongs. Check the result for omissions, duplicates and changes in framing. A selected-area edit takes one reference.
+
+### Optional image-to-video model
+
+**Wan 2.2 A14B I2V** uses an uploaded image as the first frame of a silent video lasting about five seconds. Choose LTX for longer clips or generated audio.
+
+Review the [model terms](CREDITS.md#media-model-terms), then run `./setup --with-source-models`. In **Settings and tools → Media**, choose a profile, set **Image to video** to Wan 2.2 A14B and choose **Save media defaults**. Attach one image and describe the motion in chat. Your text-only model choices stay the same.
 
 ### Choose how to handle prompts
 
@@ -58,9 +76,9 @@ The rewriter receives the message and media settings, including whether there is
 | MP4 renderer | Frame rate | Landscape | Portrait | Square | Audio |
 | --- | ---: | --- | --- | --- | --- |
 | Both LTX-2.3 variants | 24 fps | 512 × 288 | 288 × 512 | 384 × 384 | 48 kHz AAC or silent |
-| FastWan 2.2 5B | 16 fps | 832 × 480 | 480 × 832 | 640 × 640 | Silent only, 81 frames (about 5 seconds) |
+| FastWan 2.2 5B or Wan 2.2 A14B I2V | 16 fps | 832 × 480 | 480 × 832 | 640 × 640 | Silent only, 81 frames (about 5 seconds) |
 
-Longer clips use more memory and time. Keep at least 2 GiB free on the app drive for LTX rendering. Generation accepts one reference picture up to 40 megapixels. The upload limit is 128 MiB per file. Outputs stay in the private `data/generated` directory. Only authenticated clients can retrieve them. A mobile client uses the PC for rendering.
+Longer clips use more memory and time. Keep at least 2 GiB free on the app drive for LTX rendering. Each reference image can be up to 40 megapixels. The upload limit is 128 MiB per file. Outputs stay in the private `data/generated` directory. Only authenticated clients can retrieve them. A mobile client uses the PC for rendering.
 
 ## Setup options and storage
 
@@ -68,7 +86,7 @@ Longer clips use more memory and time. Keep at least 2 GiB free on the app drive
 
 The **212 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 18 GB for FastWan and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
 
-On a complete v0.2.0 installation, the new files add about **60 GB**. Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B and LTX](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
+On a complete v0.2.0 installation, the new files add about **60 GB**. Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B, LTX, Omni Turbo and Wan A14B](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
 
 | Command | Result |
 | --- | --- |
@@ -78,6 +96,8 @@ On a complete v0.2.0 installation, the new files add about **60 GB**. Setup veri
 | `./setup --model gyro` | Qwen3.8 Flash Next Gyro-S, about 59.4 GB downloaded and 81 GiB installed with vision and prepared files. |
 | `./setup --model both --phone --import-codex --import-zip /path/to/export.zip` | Install both profiles, import the selected histories and start interactive Android pairing. |
 | `./setup --skip-gemma` | Skip the second chat model on a smaller install. |
+| `./setup --with-omni-turbo` | Add Qwen Image 2.1 Omni Turbo, about 13 GB extra (225 GB total with the defaults). Ignored with `--skip-images`. |
+| `./setup --with-source-models` | Add Wan 2.2 A14B I2V, about 20 GB extra (232 GB total with the defaults). Ignored with `--skip-video`. |
 | `./setup --skip-images` | Omit both Klein models and SD Turbo. Video still installs the shared renderer. |
 | `./setup --skip-video` | Omit both LTX models, FastWan and the playback plugins. Keep FFmpeg and FFprobe for attachment analysis. |
 | `./setup --skip-voice` | Skip Whisper. Keep document tools, OCR and read-aloud. |
@@ -91,6 +111,16 @@ Use `./setup --help` for additional options. You can set `--prefix` to a separat
 - **Codex**. Run `cd "$HOME/.local/share/qwen-desk-kit"` and then `python3 sync_history.py --codex` to preview. Add `--apply` to import. The importer supports compatible local `state_*.sqlite` and `thread_history_*.sqlite` indexes. It reads direct user and assistant messages, dates, archive flags and project links where available. It excludes hidden reasoning, tool internals and subagents. Keep original project directories and attachments. A conversation import does not reproduce an executable session.
 - **Open WebUI**. From the installation directory run `python3 importer.py --openwebui /path/to/webui.db` on a local database you control. Keep the original data folder. Linked files must be inside an allowed upload path.
 - **Files and memory**. Add selected files in the composer. Create projects and save instructions in Settings. For longer conversations, the app keeps the full imported branch in SQLite and selects recent messages plus matching earlier passages within a finite context. The reply footer indicates shortened context. Optional legacy archive and timer support requires a compatible archive and explicit selection. External schedules are never activated automatically.
+
+## Manage chats
+
+Hover over a chat and select **…**, right-click it, or tap **…** on a phone. Choose **Pin chat** to keep it above projects, **Archive chat** to set it aside or **Delete chat** to remove it. Deletion requires confirmation and removes all local branches. It also removes the chat’s private images, videos, thumbnails, uploaded files, generated documents and imported attachment copies from disk. Files shared with another chat or the library are kept. If removal fails, the app reports it and retries at service startup. Original exports remain intact. Reimporting an export can restore its original messages, but cannot recover deleted local replies.
+
+For a **Titles only** entry, open it and choose **Remove title**. This only removes a placeholder from the local list.
+
+A spinner marks work in progress. A blue dot marks a new reply until it appears in a focused chat. These markers and pins are shared with paired devices.
+
+Use the panel button at the upper right for a conversation outline, files, links and **Activity**. Enable **Show thinking** to put expandable progress details alongside replies. These report observed steps, time and model-reported token counts when available. They do not contain hidden reasoning. Older messages may have limited statistics.
 
 ## Dictation
 
@@ -168,6 +198,21 @@ The source image was identical between the two editing runs and between the two 
 The paired videos use 512 × 288 pixels, 24 fps and 48 kHz stereo AAC. The 10- and 20-second outputs decoded to 240 and 480 frames. The 15-second portrait trial produced 360 frames and correctly omitted audio when requested. A separate FastWan run took 125.1 seconds to save 81 silent frames at 832 × 480. Compare these as different output formats.
 
 On a whole-order arithmetic task, Qwen completed a direct answer in 38.5 seconds and an Auto run in 53.6 seconds. Gemma took 571.8 seconds with Auto. Both Auto runs planned, checked two assignments and synthesized the right total. This checks delegation and overhead on one example. It does not measure a general accuracy gain.
+
+### Optional Omni Turbo measurements
+
+These six runs used the same PC, the Q5_K_M model, the eight-step adapter and original prompts. Each output was 1024 × 1024. The app sent the 512 × 512 reference photos in upload order. Times include loading the image model and saving the result in an isolated chat database. The chat engine was already paused.
+
+| Input | Time | Visual check |
+| --- | ---: | --- |
+| Text only | 55.6 s | Generated the requested red teapot with white polka dots. |
+| One image | 71.8 s | Recolored a cup and kept the latte art recognizable. |
+| Two images | 93.2 s | Added the second photo’s flower to the right of the cup. |
+| Three images | 241.1 s | Arranged all three objects in order but cropped the controller. |
+| Four images, positions by number | 310.1 s | Repeated the cup and omitted the controller. |
+| Four images, subjects named and numbered | 306.2 s | Placed each object correctly but invented button details. |
+
+The two four-image runs used different random seeds. These examples show what can go wrong with multiple references. They do not establish a success rate or isolate the effect of wording.
 
 ## Historical performance · v0.2.0
 

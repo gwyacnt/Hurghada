@@ -1,3 +1,4 @@
+activity.py
 agent_team.py
 android/AndroidManifest.xml
 android/README.md
@@ -17,6 +18,7 @@ benchmarks/compare.py
 benchmarks/continuity.py
 benchmarks/tokens.py
 chat.py
+chat_files.py
 chat_titles.py
 context_fit.py
 control.py
@@ -66,6 +68,8 @@ org.localai.Workspace.desktop
 page_evidence.py
 page_metadata.py
 phone-access.sh
+photo_lookup.py
+photo_request.py
 research_reader.py
 scope_review.py
 search_providers.json
@@ -76,9 +80,12 @@ stats.js
 stats.py
 studio_assets.py
 sync_history.py
+test_activity.py
 test_agent_team.py
 test_answers.py
+test_chat_sidebar.py
 test_chat_titles.py
+test_chat_ui.py
 test_composer_access.py
 test_context_fit.py
 test_control.py
@@ -101,6 +108,9 @@ test_modes.py
 test_online_research.py
 test_page_evidence.py
 test_page_metadata.py
+test_photo_lookup.py
+test_photo_request.py
+test_reference_inputs.py
 test_research_reader.py
 test_research_routes.py
 test_scope_review.py

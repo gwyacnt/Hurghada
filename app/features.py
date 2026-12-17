@@ -216,18 +216,24 @@ def edit_region(region,source,shape):
         raise ValueError('Select a nonempty rectangle within the image.')
     return [float(x) for x in region]
 
-def generate(prompt,notify,job,source=None,shape='auto',region=None,engine='klein4'):
-    import media_render
-    if engine=='klein9':
-        if region is not None:region=edit_region(region,source,shape)
-        return media_render.image(prompt,notify,job,source,shape,region=region,engine=engine)
-    if engine!='klein4':raise ValueError('Unknown image model.')
+def generate(prompt,notify,job,source=None,shape='auto',region=None,engine='klein4',references=()):
+    import media_profiles, media_render
+    if type(engine) is not str or engine not in media_profiles.IMAGE_NAMES:
+        raise ValueError('Unknown image model.')
+    if not isinstance(references,(list,tuple)) or len(references)>=media_profiles.MAX_IMAGES:
+        raise ValueError('Choose up to four reference images.')
+    if references and (not source or region is not None):
+        raise ValueError('Multiple references require a full-image edit.')
+    if region is not None:region=edit_region(region,source,shape)
+    if engine!='klein4' or references:
+        return media_render.image(prompt,notify,job,source,shape,region=region,engine=engine,references=references)
     if region is not None:
-        return media_render.image(prompt,notify,job,source,shape,region=edit_region(region,source,shape))
+        return media_render.image(prompt,notify,job,source,shape,region=region)
     if source is not None or media_render.installed():
         return media_render.image(prompt,notify,job,source,shape)
     if shape not in ('auto', 'square'):
         raise ValueError('Install the image editor to use a different aspect ratio.')
+    media_render.validate_prompt(prompt)
     return _legacy_image(prompt,notify,job)
 
 def _legacy_image(prompt,notify,job):
@@ -344,6 +350,9 @@ def stream(body,job):
                 finished=True
                 if choice['finish_reason']=='length':job['truncated']=True
             delta=choice.get('delta',{})
+            # Only the phase is public. Do not copy model reasoning into answers or logs.
+            if not answer and (delta.get('reasoning_content') or delta.get('reasoning')):
+                job['stage']='Thinking'
             if delta.get('content'):
                 if not answer: job['first']=round(time.monotonic()-started,2)
                 answer+=delta['content']

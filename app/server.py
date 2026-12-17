@@ -79,6 +79,7 @@ def choice(c,d):
             if k=='memory':v=str(v)[:4000]
             elif k=='mode' and v in f.MODES:pass
             elif k=='tools':v=bool(v)
+            elif k=='showThinking' and isinstance(v,bool):pass
             elif k=='agents' and v in ('auto','on','off'):pass
             elif k=='web' and v in ('auto','on','off'):pass
             elif k=='theme' and v in ['light','dark']:pass
@@ -96,7 +97,7 @@ def api(c,key,d):
     if key=='state':
         return {'desktop':bool(d.get('_desktop')),'stats':importer.stats(c),'projects':[dict(r) for r in c.execute('SELECT p.*,(SELECT count(*) FROM chats h WHERE h.project_id=p.id) AS chats,(SELECT count(*) FROM files f WHERE f.project_id=p.id) AS files FROM projects p ORDER BY name')],
                 'preferences':chat.preferences(c),'modes':{k:v[0] for k,v in f.MODES.items()},'caps':localtools.capabilities(),
-                'active':next((j['id'] for j in chat.jobs.values() if not j['done']),None)}
+                'active':next(iter(chat.running_chats().values()),None)}
     if key=='stats':return stats.snapshot()
     if key=='creations':
         import creations
@@ -149,6 +150,10 @@ def api(c,key,d):
             return media_profiles.status(c,status(),model_profiles.read(c))
         finally:chat.lock.release()
     if key=='list':return chat.list_chats(c,d)
+    if key=='sidebar':return chat.sidebar(c,watch=d.get('watch'))
+    if key=='mark_read':return chat.mark_read(c,d)
+    if key=='delete_chat':return chat.delete_chat(c,d)
+    if key=='remove_title':return chat.remove_title(c,d)
     if key=='detail':
         info=chat.detail(c,d)
         if hasattr(importer,'coverage'):info['coverage']=importer.coverage(c,d['id'])
@@ -175,10 +180,13 @@ def api(c,key,d):
         return {'id':pid}
     if key=='edit':
         with c:
-            r=chat.getrow(c,'SELECT * FROM chats WHERE id=?',(d['id'],))
-            title=d.get('title',r['title']).strip()[:240]
-            if not title:raise ValueError('Enter a chat title.')
-            c.execute("UPDATE chats SET title=?,project_id=? WHERE id=?",(title,d.get('project',r['project_id']) or None,d['id']))
+            chat.getrow(c,'SELECT id FROM chats WHERE id=?',(d['id'],))
+            if 'title' in d:
+                title=d['title'].strip()[:240]
+                if not title:raise ValueError('Enter a chat title.')
+                c.execute('UPDATE chats SET title=? WHERE id=?',(title,d['id']))
+            if 'project' in d:
+                c.execute('UPDATE chats SET project_id=? WHERE id=?',(d['project'] or None,d['id']))
             for field in ['archived','pinned']:
                 if field in d:
                     c.execute('INSERT OR IGNORE INTO chat_flags(chat_id) VALUES(?)',(d['id'],))
@@ -223,11 +231,12 @@ def api(c,key,d):
             if result.get('trace'):result['trace']={k:v for k,v in result['trace'].items() if k!='systemInfo'}
         return result
     if key=='document':
-        r=chat.getrow(c,'SELECT * FROM messages WHERE id=?',(d['id'],))
-        title=c.execute('SELECT title FROM chats WHERE id=?',(r['chat_id'],)).fetchone()[0]
-        p=localtools.create_document(d['format'],title,r['content'],f.GENERATED)
-        with c:aid=chat.add_file(c,r['chat_id'],r['id'],p)
-        return {'id':aid,'name':p.name}
+        with chat.chat_change():
+            r=chat.getrow(c,'SELECT * FROM messages WHERE id=?',(d['id'],))
+            title=c.execute('SELECT title FROM chats WHERE id=?',(r['chat_id'],)).fetchone()[0]
+            p=localtools.create_document(d['format'],title,r['content'],f.GENERATED)
+            with c:aid=chat.add_file(c,r['chat_id'],r['id'],p)
+            return {'id':aid,'name':p.name}
     if key=='python':
         execution=d.get('execution','off')
         if execution!='off':

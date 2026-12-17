@@ -1,5 +1,47 @@
 """Pinned per-profile media weights. These are data only. No repository code is loaded."""
+WAN21_VAE = ('wan_2.1_vae.safetensors', 253_815_318,
+         '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b',
+         'https://huggingface.co/Comfy-Org/Wan-2.1/resolve/'
+         'd6258323e18f14c60d37899da97ca555f3118259/split_files/vae/wan_2.1_vae.safetensors')
+
+# Wan A14B reuses the UMT5 encoder installed with FastWan.
+SOURCE_ASSETS = {
+    'wan14': (
+        ('Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf', 9_651_728_896,
+         'e2f98d834af009d035c6b0918268f2eba0aa8a63025ce942277e2384d40b0866',
+         'https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/'
+         '6c6717459277b9cd1f72579d78a0fd62a79e57dc/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf'),
+        ('Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf', 9_651_728_896,
+         '836250abfaa3411694e2c9cf3a0cc18265329d5156d81aa116d5366b0f8f02e7',
+         'https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/'
+         '6c6717459277b9cd1f72579d78a0fd62a79e57dc/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf'),
+        WAN21_VAE,
+    ),
+}
+
 ASSETS = {
+    'omni8': (
+        ('qwen-image-2.1-step90000-Q5_K_M.gguf', 5_212_543_776,
+         '5f577a47d0c53f524e4bc379aa12dc7dc85c8746379e95e0b6b71bf18f09b62e',
+         'https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/'
+         '79d823a994650dd1d9ba3222f2950a4cc088570a/qwen-image-2.1-step90000-Q5_K_M.gguf'),
+        ('qwen_image_2.1_vae_bf16.safetensors', 675_509_688,
+         'bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9',
+         'https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/'
+         'aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors'),
+        ('Qwen3VL-8B-Instruct-Q4_K_M.gguf', 5_027_784_800,
+         '67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2',
+         'https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/'
+         'f982a07559d4a2f6c8744d840bf6fccab30eea96/Qwen3VL-8B-Instruct-Q4_K_M.gguf'),
+        ('mmproj-Qwen3VL-8B-Instruct-F16.gguf', 1_159_029_824,
+         'ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38',
+         'https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/'
+         'f982a07559d4a2f6c8744d840bf6fccab30eea96/mmproj-Qwen3VL-8B-Instruct-F16.gguf'),
+        ('chatrlabs-omni-turbo-8step-fp32.safetensors', 671_148_320,
+         '77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43',
+         'https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1/resolve/'
+         '63a5339deed64c829baef5600c8c199c64d18a58/chatrlabs-omni-turbo-8step-fp32.safetensors'),
+    ),
     'klein9': (
         ('flux-2-klein-9b-Q4_0.gguf', 5_616_208_032,
          'a7e77afa96871d16679ff7b949bd25f20c8179f219c4b662cac91e81ed99b944',

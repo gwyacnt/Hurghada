@@ -1,4 +1,4 @@
-"""Render a short silent clip with the optional FastWan backend."""
+"""Render a short silent clip with FastWan or the two-stage Wan I2V model."""
 from __future__ import annotations
 import json
 from pathlib import Path
@@ -55,10 +55,29 @@ def encode(temp, size, job):
         raise ValueError('The generated MP4 was incomplete.')
 
 
-def render(prompt, shape, output, notify, job, source=None):
+def wan_command(size, files):
+    # A14B I2V has separate motion and detail experts, a Wan 2.1 decoder
+    # and the same UMT5 text encoder already used by FastWan.
+    low, high, vae = files
+    return render_tools.command(size, cfg=3.5) + [
+        '-M', 'vid_gen', '--diffusion-model', low, '--high-noise-diffusion-model', high,
+        '--vae', vae, '--t5xxl', DIRECTORY / ASSETS[2][0], '--init-img', 'source.png',
+        '--sampling-method', 'euler', '--steps', '10', '--high-noise-steps', '8',
+        '--flow-shift', '3.0', '--batched-cfg', 'off', '--video-frames', str(FRAMES),
+        '--fps', str(FPS), '--vae-tiling', '--vae-tile-size', '256x256',
+        '--flash-attn', 'off,diffusion=on', '-o', 'frame-%03d.png']
+
+
+def render(prompt, shape, output, notify, job, source=None, *, engine='fastwan'):
     if shape not in SIZES:
         raise ValueError('Choose a landscape, portrait or square video.')
-    if not ready():
+    if engine=='wan14':
+        import media_profiles
+        if not source:
+            raise ValueError('Wan 2.2 A14B I2V requires a source image.')
+        if not media_profiles.installed(engine):
+            raise ValueError('Wan 2.2 A14B I2V is incomplete. Check the model drive.')
+    elif engine!='fastwan' or not ready():
         raise ValueError('The local video generator is incomplete. Rerun setup to verify the files.')
     output = Path(output)
     poster = output.with_suffix('.jpg')
@@ -67,18 +86,22 @@ def render(prompt, shape, output, notify, job, source=None):
     size = SIZES[shape]
     try:
         with render_tools.session(prompt, notify, job) as temp:
-            model, vae, encoder = (DIRECTORY / row[0] for row in ASSETS)
-            # FastWan FullAttn uses its own fixed three-step flow schedule.
-            argv = render_tools.command(size) + ['-M', 'vid_gen', '--diffusion-model', model,
-                '--vae', vae, '--t5xxl', encoder, '--sampling-method', 'lcm',
-                '--steps', '3', '--sigmas', '1,0.757,0.522,0', '--video-frames', str(FRAMES),
-                '--fps', str(FPS), '--vae-tiling', '--vae-tile-size', '256x256',
-                '--flash-attn', 'off,diffusion=on', '-o', 'frame-%03d.png']
             if source:
                 render_tools.prepare_image(source, temp/'source.png', video_size=size)
-                argv += ['--init-img', 'source.png']
+            if engine=='wan14':
+                argv = wan_command(size, media_profiles.files(engine))
+            else:
+                model, vae, encoder = (DIRECTORY / row[0] for row in ASSETS)
+                # FastWan FullAttn uses its own fixed three-step flow schedule.
+                argv = render_tools.command(size) + ['-M', 'vid_gen', '--diffusion-model', model,
+                    '--vae', vae, '--t5xxl', encoder, '--sampling-method', 'lcm',
+                    '--steps', '3', '--sigmas', '1,0.757,0.522,0', '--video-frames', str(FRAMES),
+                    '--fps', str(FPS), '--vae-tiling', '--vae-tile-size', '256x256',
+                    '--flash-attn', 'off,diffusion=on', '-o', 'frame-%03d.png']
+                if source:
+                    argv += ['--init-img', 'source.png']
             notify('Animating your image…' if source else 'Generating video locally…')
-            render_tools.run(argv, temp, job, 3600,
+            render_tools.run(argv, temp, job, 7200 if engine=='wan14' else 3600,
                              'Video generation failed. Check available GPU memory and model files.', notify)
             notify('Encoding MP4 and checking all frames…')
             encode(temp, size, job)

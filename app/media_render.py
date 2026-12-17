@@ -126,10 +126,18 @@ def prepare_image(source, destination, shape='auto', video_size=None):
     return size
 
 
-@contextlib.contextmanager
-def session(prompt, notify, job):
+def validate_prompt(prompt):
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 16000 or '\x00' in prompt:
         raise ValueError('Enter a description of up to 16,000 characters.')
+    # The CLI resolves inline directives as filenames. Only the attachment
+    # handler and the selected model may supply files to the renderer.
+    if re.search(r'<(?:image|embedding|lora):', prompt, re.I):
+        raise ValueError('Remove inline image, embedding or LoRA tags. Use attachments and the model menu instead.')
+
+
+@contextlib.contextmanager
+def session(prompt, notify, job):
+    validate_prompt(prompt)
     check(job)
     f.GENERATED.mkdir(parents=True, exist_ok=True, mode=0o700)
     if shutil.disk_usage(f.GENERATED).free < 512*1024**2:
@@ -164,13 +172,18 @@ def session(prompt, notify, job):
 def _sampling_step(tail, total, previous):
     # The CLI also reports unrelated file and tile counts while loading.
     # Do not call a preflight "3/3" the end of an eight-step video render.
-    for i, n in reversed(re.findall(rb'(?<!\d)([1-8])\s*/\s*([348])(?!\d)', tail)):
+    for i, n in reversed(re.findall(rb'(?<!\d)([1-9]\d?)\s*/\s*([1-9]\d?)(?!\d)', tail)):
         if int(n)==total and previous < int(i) <= total:
             return int(i)
     return previous
 
 
-def run(argv, temp, job, seconds, failure, notify=None):
+# This pinned adapter contains 32 blocks × 7 projections × 2 matrices.
+# sd-cli may still save a PNG when an adapter is missing or only partly used.
+OMNI_REPORT = b'diffusion: (448 / 448) LoRA tensors have been applied'
+
+
+def run(argv, temp, job, seconds, failure, notify=None, required_report=None):
     check(job)
     env = dict(os.environ)
     if argv[0] == f.PICTURES / 'sd-cli':
@@ -182,16 +195,22 @@ def run(argv, temp, job, seconds, failure, notify=None):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as proc:
         os.set_blocking(proc.stdout.fileno(), False)
         tail = b''
+        confirmed = required_report is None
         previous = 0
         total = int(argv[argv.index('--steps')+1]) if '--steps' in argv else 0
+        if '--high-noise-steps' in argv:
+            total += max(0, int(argv[argv.index('--high-noise-steps')+1]))
         try:
             while proc.poll() is None:
                 check(job)
                 if time.monotonic() > deadline:
                     raise ValueError('Local rendering timed out. Please try again.')
                 chunk = proc.stdout.read(65536)
+                if chunk:
+                    window = tail + chunk
+                    confirmed = confirmed or required_report in window
+                    tail = window[-2048:]
                 if chunk and notify:
-                    tail = (tail + chunk)[-2048:]
                     step = _sampling_step(tail,total,previous)
                     if step > previous:
                         previous = step
@@ -200,6 +219,9 @@ def run(argv, temp, job, seconds, failure, notify=None):
             check(job)
             if proc.returncode:
                 raise ValueError(failure)
+            # A final log message can land between the last read and exit.
+            if not confirmed and required_report not in tail + (proc.stdout.read() or b''):
+                raise ValueError('The renderer could not confirm the full Turbo adapter. Check the model files and renderer version.')
         finally:
             if proc.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
@@ -207,18 +229,74 @@ def run(argv, temp, job, seconds, failure, notify=None):
                 proc.wait()
 
 
-def command(size):
+def command(size, cfg=1):
     return [f.PICTURES / 'sd-cli', '--prompt-file', 'prompt.txt', '--disable-image-metadata',
-            '-W', str(size[0]), '-H', str(size[1]), '--cfg-scale', '1', '-t', '5',
+            '-W', str(size[0]), '-H', str(size[1]), '--cfg-scale', str(cfg), '-t', '5',
             '--offload-to-cpu', '--max-vram', '11', '--mmap', '-s', str(secrets.randbelow(2**30))]
 
 
-def image(prompt, notify, job, source=None, shape='auto', region=None, engine='klein4'):
-    if engine=='klein9':
+def _reference_name(index):
+    return 'source.png' if index == 1 else f'source-{index}.png'
+
+
+def reference_arguments(count):
+    import media_profiles
+    if type(count) is not int or not 1<=count<=media_profiles.MAX_IMAGES:
+        raise ValueError('Choose one to four reference images.')
+    return [arg for i in range(1,count+1) for arg in ('-r', _reference_name(i))]
+
+
+def _aligned(size):
+    # Qwen Image 2.1 maps a 32-pixel patch to four latent tokens.
+    return tuple(max(32, round(side / 32) * 32) for side in size)
+
+
+def _omni_reference(path, count):
+    # Cap the aggregate image prefix on 16 GB GPUs. Keep each view separate
+    # and keep its aspect ratio instead of cropping a grid of references.
+    with Image.open(path, formats=('PNG',)) as image:
+        scale = min(1.0, math.sqrt(2 * 1024**2 / (count * image.width * image.height)))
+        size = _aligned((image.width * scale, image.height * scale))
+        if image.size == size:
+            return
+        prepared = image.resize(size, Image.Resampling.LANCZOS)
+    prepared.save(path, 'PNG')
+
+
+def omni_sigmas(size):
+    # ChatR Labs distills the Qwen 2.1 FlowMatch schedule *without* terminal
+    # stretching. Its 8-step adapter differs from the native Qwen Turbo preset.
+    length = (size[0] // 16) * (size[1] // 16)
+    shift = math.exp(0.5 + (length - 256) * (0.9 - 0.5) / (8192 - 256))
+    values = [shift / (shift + step / (8 - step)) for step in range(8)]
+    return ','.join(format(v, '.9g') for v in values + [0.0])
+
+
+def omni_command(size, weights, count, temp):
+    model, vae, encoder, vision, adapter = weights
+    # Keep adapter selection outside chat text. The CLI accepts absolute
+    # paths inside LoRA tags, so permit only the pinned tag we append here.
+    with (temp / 'prompt.txt').open('a', encoding='utf-8') as stream:
+        stream.write(' <lora:' + adapter.name + ':1>')
+    argv = command(size) + ['--diffusion-model', model, '--vae', vae, '--llm', encoder,
+                            '--lora-model-dir', adapter.parent, '--lora-apply-mode', 'forward',
+                            '--steps', '8', '--sigmas', omni_sigmas(size), '--sampling-method', 'euler',
+                            '--attn-type', 'flash', '-o', 'result.png']
+    if count:
+        argv += ['--llm_vision', vision] + reference_arguments(count)
+    return argv
+
+
+def image(prompt, notify, job, source=None, shape='auto', region=None, engine='klein4', references=()):
+    if references:
+        if not source or engine not in ('klein4','klein9','omni8') or region is not None:
+            raise ValueError('Use a supported editor without a selected area for multiple references.')
+        reference_arguments(1+len(references))
+    if engine in ('klein9','omni8'):
         import media_profiles
-        if not media_profiles.installed(engine):raise ValueError('The selected Klein 9B model is incomplete.')
+        if not media_profiles.installed(engine):raise ValueError('The selected image model is incomplete.')
     elif engine!='klein4' or not installed():
-        raise ValueError('Image editing requires FLUX.2 Klein. Rerun setup to verify the image models.')
+        raise ValueError('This image editor is unavailable. Rerun setup to verify the image models.')
     out = f.GENERATED / ('Image-' + secrets.token_hex(10) + '.png')
     try:
         with session(prompt, notify, job) as temp:
@@ -227,14 +305,27 @@ def image(prompt, notify, job, source=None, shape='auto', region=None, engine='k
             else:
                 size = prepare_image(source, temp/'source.png', shape)
             notify('Editing your image…' if source else 'Creating your image…')
-            model, vae, encoder = (IMAGES / row[0] for row in EDIT_ASSETS)
-            if engine=='klein9':model,encoder=media_profiles.files(engine)
-            argv = command(size) + ['--diffusion-model', model, '--vae', vae, '--llm', encoder,
-                                     '--steps', '4', '--sampling-method', 'euler',
-                                     '--attn-type', 'flash', '-o', 'result.png']
-            if source:
-                argv += ['-r', 'source.png']
-            run(argv, temp, job, 1200, 'Image generation failed. Check available GPU memory and model files.', notify)
+            count = 1 + len(references) if source else 0
+            for i, reference in enumerate(references, 2):
+                check(job)
+                prepare_image(reference, temp / _reference_name(i))
+            if engine == 'omni8':
+                size = _aligned(size)
+                for index in range(1, count + 1):
+                    check(job)
+                    _omni_reference(temp / _reference_name(index), count)
+                argv = omni_command(size, media_profiles.files(engine), count, temp)
+            else:
+                model, vae, encoder = (IMAGES / row[0] for row in EDIT_ASSETS)
+                if engine=='klein9':model,encoder=media_profiles.files(engine)
+                argv = command(size) + ['--diffusion-model', model, '--vae', vae, '--llm', encoder,
+                                         '--steps', '4', '--sampling-method', 'euler',
+                                         '--attn-type', 'flash', '-o', 'result.png']
+                if count:
+                    argv += reference_arguments(count)
+            run(argv, temp, job, 1800 if engine=='omni8' else 1200,
+                'Image generation failed. Check available GPU memory and model files.', notify,
+                OMNI_REPORT if engine=='omni8' else None)
             with Image.open(temp/'result.png', formats=('PNG',)) as result:
                 if result.size != size:
                     raise ValueError('The generated image was incomplete.')

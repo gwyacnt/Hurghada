@@ -212,13 +212,13 @@ async function exercise(){
  check(!$('uploads').accept&&$('uploads').multiple,'ordinary file picker allows audio and video');
  $('attachments').querySelector('[aria-label="Remove"]').click();
  const catalog={
-  images:[{id:'one',name:'Canvas One',ready:true,edit:true},{id:'two',name:'Canvas Two',ready:true,edit:true},
+  images:[{id:'klein4',name:'FLUX.2 Klein 4B',ready:true,edit:true,maxImages:4},{id:'klein9',name:'FLUX.2 Klein 9B',ready:true,edit:true,maxImages:4},
           {id:'draft',name:'Sketch',ready:true,edit:false},{id:'missing',name:'Offline',ready:false,edit:true}],
   videos:[{id:'sound',name:'Cinema with synchronized sound',ready:true,seconds:[5,10,15,20],sounds:['generated','silent']},
           {id:'motion',name:'Motion',ready:true,seconds:[5],sounds:['silent']},
           {id:'alt',name:'Studio',ready:true,seconds:[5,10,20],sounds:['generated','silent']}],
-  normal:{image:'one',video:'sound',seconds:10,sound:'generated'},
-  unrestricted:{image:'two',video:'alt',seconds:20,sound:'silent',promptMode:'review'}
+  normal:{image:'klein4',video:'sound',seconds:10,sound:'generated'},
+  unrestricted:{image:'klein9',video:'alt',seconds:20,sound:'silent',promptMode:'review'}
  };
  engine={...engine,ready:true,profiles:{active:'normal',normal:'main',unrestricted:'alternate'},media:catalog};
  S.caps={documents:[],analysis_packages:[],ocr_languages:[]};
@@ -269,16 +269,16 @@ async function exercise(){
  check(!('promptMode' in sent.at(-1)),'retry uses saved prompt policy');
  imageMode();$('renderModel').click();
  check($('draftImage').options[2].disabled&&$('draftImage').options[3].disabled,'edit restrictions and missing assets');
- change('draftImage','two');change('draftPromptMode','review');$('applyRender').click();
+ change('draftImage','klein9');change('draftPromptMode','review');$('applyRender').click();
  check($('renderPromptMode').textContent==='Review','image prompt label');
  await send();
  check(sent.at(-1).promptMode==='review','image prompt override');
- check(sent.at(-1).imageEngine==='two'&&!('videoEngine' in sent.at(-1))&&!('videoSeconds' in sent.at(-1)),'image-specific settings payload');
+ check(sent.at(-1).imageEngine==='klein9'&&!('videoEngine' in sent.at(-1))&&!('videoSeconds' in sent.at(-1)),'image-specific settings payload');
  engine.profiles.active='unrestricted';videoMode();
  check($('renderPromptMode').textContent==='Review','other mode prompt default');
  check($('renderModel').textContent==='Studio'&&$('renderDuration').textContent==='20 s'&&$('renderSound').textContent==='Silent','other mode defaults');
  $('attachments').querySelector('.media-chip button').click();
- await settings('Media');within(content);check($('normalImage').value==='one'&&$('unrestrictedImage').value==='two','distinct image defaults');
+ await settings('Media');within(content);check($('normalImage').value==='klein4'&&$('unrestrictedImage').value==='klein9','distinct image defaults');
  check($('normalPromptMode').value==='original'&&$('unrestrictedPromptMode').value==='review','independent prompt defaults');
  if(innerWidth<=820){
   check(!$('normalImage').offsetWidth&&$('unrestrictedImage').offsetWidth,'mobile defaults open at current mode');
@@ -296,8 +296,8 @@ async function exercise(){
  check(sent.length===beforeOffline&&$('renderModel').textContent==='Choose model','never switch away from missing weights silently');
  await settings('Media');$('saveMedia').click();await wait(15);
  check(defaultsSaved.unrestricted.image==='missing','do not overwrite unavailable model selections');
- $('renderModel').click();change('draftImage','two');$('applyRender').click();
- check($('renderModel').textContent==='Canvas Two','explicitly choose a replacement engine');
+ $('renderModel').click();change('draftImage','klein9');$('applyRender').click();
+ check($('renderModel').textContent==='FLUX.2 Klein 9B','explicitly choose a replacement engine');
  $('attachments').querySelector('.media-chip button').click();
  working=true;draft.value='Explain this';fit();const pending=send();
  for(let n=0;n<50&&!document.querySelector('.agent-report');n++)await wait(10);
@@ -308,7 +308,195 @@ async function exercise(){
  check(!('videoSeconds' in sent.at(-1))&&!('imageEngine' in sent.at(-1))&&!('videoSound' in sent.at(-1))&&!('videoEngine' in sent.at(-1)),'automatic routing uses server defaults');
  const report=addTurn({...reply,attachments:[],trace:{team:{...team,status:'complete'}}});
  check(report.querySelector('.agent-report summary').textContent.includes('2 agents')&&report.textContent.includes('Reviewer'),'saved agent activity');
- engine.media.images.push({id:'klein4',name:'Earlier image',ready:true,edit:true});
+ // Exercise only the UI and mocked payloads. These catalog entries contain no model files.
+ engine.media.videos.push({id:'wan14',name:'Wan 2.2 A14B',sourceOnly:true,ready:true,seconds:[5],sounds:['silent']});
+ const offered=(id,value)=>[...$(id).options].find(o=>o.value===value);
+ await settings('Media');
+ for(const profile of ['normal','unrestricted']){
+  if(!desktop)content.querySelector('.render-tabs [data-mode="'+profile+'"]').click();
+  check(!offered(profile+'Video','wan14'),'animation-only model excluded for plain video prompts');
+  check(!offered(profile+'SourceImage','draft')&&offered(profile+'SourceImage','missing').disabled,'incompatible or unavailable editors excluded');
+  check(!$(profile+'SourceImage').value&&!$(profile+'SourceVideo').value&&
+        offered(profile+'SourceImage','').textContent==='Same as image model'&&
+        offered(profile+'SourceVideo','').textContent==='Same as video model','old profiles follow main models');
+  check(['klein4','klein9'].every(id=>!offered(profile+'SourceImage',id).disabled)&&
+        !offered(profile+'SourceVideo','wan14').disabled,'Klein editors and animation choices available for each mode');
+  change(profile+'SourceImage',profile==='normal'?'klein9':'klein4');change(profile+'SourceVideo','wan14');
+  check($(profile+'SourceVideoHint').textContent.includes('5 seconds long and silent'),'source video limits explained');
+  within(content)
+ }
+ change('unrestrictedImage','klein9');
+ change('normalVideo','sound');change('normalSeconds','10');change('normalSound','generated');
+ change('unrestrictedSourceImage','');change('unrestrictedSourceVideo','');
+ $('saveMedia').click();await wait(15);
+ check(Object.values(defaultsSaved).every(profile=>Object.keys(profile).sort().join(',')==='image,promptMode,seconds,sound,sourceImage,sourceVideo,video'),'only writable media options saved');
+ await settings('Media');
+ check($('normalSourceImage').value==='klein9'&&$('unrestrictedSourceImage').value===''&&
+       $('normalSourceVideo').value==='wan14'&&$('unrestrictedSourceVideo').value==='','independent reference settings restored');
+ close();
+ check(engine.profiles.active==='unrestricted'&&defaultsSaved.normal.sourceImage==='klein9'&&defaultsSaved.normal.sourceVideo==='wan14'&&
+       defaultsSaved.unrestricted.sourceImage===''&&defaultsSaved.unrestricted.sourceVideo==='','source choices are independent by mode');
+ check(defaultsSaved.normal.image==='klein4'&&defaultsSaved.normal.video==='sound'&&defaultsSaved.normal.seconds===10&&defaultsSaved.normal.sound==='generated','reference constraints do not change regular defaults');
+ engine.profiles.active='normal';imageMode();$('renderModel').click();
+ check($('draftImage').value==='klein4','plain draft uses the text-to-image choice');close();
+ addFile(chatFile(source));check($('renderModel').textContent==='FLUX.2 Klein 9B','reference uses independently selected editor');
+ $('renderModel').click();
+ check($('draftImage').value==='klein9'&&!offered('draftImage','klein4').disabled,'Klein editors available for a single reference');
+ $('applyRender').click();
+ $('attachments').querySelector('[aria-label="Remove"]').click();
+ check($('renderModel').textContent==='FLUX.2 Klein 4B','removing reference deactivates source override');
+ addFile(chatFile(source));draft.value='Add a cloud';fit();await send();
+ check(sent.at(-1).imageEngine==='klein9'&&sent.at(-1).promptMode==='review'&&sent.at(-1).files[0].id===source.id,'attached image uses selected editor');
+ // Exercise a new optional editor through the same inventory and controls as all other models.
+ const omni={id:'omni8',name:'Qwen Image 2.1 · Omni Turbo',sourceOnly:false,ready:false,edit:false,maxImages:4};
+ engine.media.images.push(omni);
+ const profiles=['normal','unrestricted'];
+ const originalDefaults=Object.fromEntries(profiles.map(profile=>[profile,{...engine.media[profile]}]));
+ await settings('Media');
+ for(const profile of profiles){
+  check(offered(profile+'Image',omni.id).disabled&&!offered(profile+'SourceImage',omni.id),'uninstalled editor cannot be selected');
+  check($(profile+'Image').value===originalDefaults[profile].image&&$(profile+'SourceImage').value===originalDefaults[profile].sourceImage,
+        'optional entry preserves the mode defaults')
+ }
+ close();omni.ready=omni.edit=true;
+ async function saveImageModels(profile,image,editor){
+  await settings('Media');
+  const other=profile==='normal'?'unrestricted':'normal';
+  const otherBefore={...engine.media[other]};
+  for(const key of ['Image','SourceImage']){
+   const option=offered(profile+key,omni.id);
+   check(option&&!option.disabled&&option.textContent===omni.name,'optional model in both selectors for '+profile)
+  }
+  change(profile+'Image',image);change(profile+'SourceImage',editor);
+  check($(profile+'SourceImageHint').textContent.includes('4 reference images'),'reference limit from the selected editor');
+  within(content);$('saveMedia').click();await wait(15);
+  check(defaultsSaved[profile].image===image&&defaultsSaved[profile].sourceImage===editor,'save selected defaults for '+profile);
+  check(Object.keys(otherBefore).every(key=>defaultsSaved[other][key]===otherBefore[key]),'other mode retains its settings');
+  check(engine.profiles.active===profile,'save does not switch the active model profile')
+ }
+ async function exerciseOmni(profile,count,override=false){
+  const before=sent.length,refs=Array.from({length:count},(_,i)=>'input-'+(i+1));
+  imageMode();
+  for(const id of refs)check(addFile(chatFile({...source,id})),'accepted reference '+id);
+  $('renderModel').click();
+  check(!offered('draftImage',omni.id).disabled,'draft supports '+count+' references');
+  if(override)change('draftImage',omni.id);
+  else check($('draftImage').value===omni.id,'profile choice applied to draft');
+  $('applyRender').click();
+  check($('renderModel').textContent===omni.name&&$('renderModel').getAttribute('aria-label').includes(omni.name),'full selected model name available');
+  within($('renderOptions'));within($('composer'));
+  const input=[profile,source.prompt,count,'✓'].join(' · ');
+  draft.value=input;fit();
+  if(override){
+   omni.ready=false;await send();
+   check(sent.length===before&&draft.value===input&&files.length===count,'unavailable draft model preserves prompt and inputs');
+   omni.ready=true
+  }
+  await send();
+  const payload=sent.at(-1);
+  check(sent.length===before+1&&payload.picture&&!payload.video&&payload.imageEngine===omni.id&&
+        payload.expectedProfile===profile&&payload.promptMode===originalDefaults[profile].promptMode,'selected editor and mode only');
+  check(payload.text===input&&payload.files.map(f=>f.id).join(',')===refs.join(',')&&
+        !('editRegion' in payload)&&!('videoEngine' in payload),'unchanged prompt and ordered references');
+  check(!renderDraft&&!picture&&!files.length,'submitted image options cleared')
+ }
+ for(const profile of profiles){
+  engine.profiles.active=profile;
+  const prior=originalDefaults[profile];
+  await saveImageModels(profile,omni.id,'');
+  await exerciseOmni(profile,0);await exerciseOmni(profile,1);
+  await saveImageModels(profile,prior.image,omni.id);
+  await exerciseOmni(profile,profile==='normal'?2:3);
+  await saveImageModels(profile,prior.image,prior.sourceImage);
+  await exerciseOmni(profile,4,true);
+  check(Object.keys(prior).every(key=>engine.media[profile][key]===prior[key]),'draft override leaves settings intact')
+ }
+ engine.profiles.active='normal';
+ // Queue several synthetic picker/paste/drop batches while the first is blocked.
+ const intake=post,received=[],pendingNames=()=>files.map(f=>f.id).join(',');
+ const exampleFile=id=>new File(['offline'],id+'.png',{type:'image/png'});
+ const numbers=scope=>[...scope.querySelectorAll('.photo-number')].map(t=>t.textContent).join(',');
+ let unblock;
+ post=async(k,data,name)=>{
+  if(k!=='upload')return intake(k,data,name);
+  received.push(name);
+  if(name==='first.png')await new Promise(r=>unblock=r);
+  if(name==='failure.png')throw Error('Synthetic upload failure');
+  return {id:name.split('.')[0],name,mime:data.type,kind:'upload'}
+ };
+ imageMode();$('add').click();find(content,'Attach reference images').click();
+ check($('uploads').multiple&&$('uploads').accept.includes('image/'),'multi-photo file picker');
+ const firstBatch=$('uploads').onchange({target:{files:[exampleFile('first'),exampleFile('second')]}});
+ draft.onpaste({clipboardData:{files:[exampleFile('third')]},preventDefault(){}});
+ const drop=new Event('drop',{bubbles:true,cancelable:true});
+ Object.defineProperty(drop,'dataTransfer',{value:{types:['Files'],files:[exampleFile('fourth')]}});
+ document.body.dispatchEvent(drop);
+ await upload([exampleFile('rejected')]);
+ check(drop.defaultPrevented&&uploadsInFlight===4&&$('send').disabled&&received.length===1&&$('hint').textContent.includes('4 files'),'all pending slots reserved');
+ unblock();await firstBatch;await uploadTail;
+ check(received.length===4&&!uploadsInFlight&&pendingNames()==='first,second,third,fourth','overlapping batches retain order');
+ check(numbers($('attachments'))==='1,2,3,4'&&!find($('attachments'),'Select area')&&$('pictureShape').value==='auto','numbered whole-image edit');
+ check($('renderModel').textContent==='FLUX.2 Klein 9B'&&engine.media.normal.sourceImage==='klein9','multi-image draft preserves selected editor');
+ $('renderModel').click();
+ check(['klein4','klein9','omni8'].every(id=>!offered('draftImage',id).disabled),'all installed editors accept four references');
+ change('draftImage','klein4');$('applyRender').click();
+ check(engine.media.normal.sourceImage==='klein9','multi-image override is draft-only');
+ within($('attachments'));within($('composer'));
+ check(!addFile(chatFile(source))&&files.length===4,'attachment reuse respects photo cap');
+ videoMode();check(picture&&!videoShape&&files.length===4,'cannot turn several inputs into a video');
+ const removePhoto=index=>$('attachments').querySelectorAll('[aria-label="Remove"]')[index].click();
+ removePhoto(1);removePhoto(2);
+ check(pendingNames()==='first,third'&&numbers($('attachments'))==='1,2','removed references renumbered');
+ draft.value='Synthetic two-image edit';fit();await send();
+ check(sent.at(-1).files.map(f=>f.id).join(',')==='first,third'&&sent.at(-1).imageEngine==='klein4'&&!('editRegion' in sent.at(-1)),'ordered image edit honors draft model');
+ const twoPhotos={...original,content:'Synthetic reference set',trace:{picture:true,sourceImage:true,sourceImageCount:2,imageEngine:'klein9'},
+                  attachments:[{...source,id:'b'}, {...source,id:'a'}]};
+ const numberedTurn=addTurn(twoPhotos);
+ check(numbers(numberedTurn)==='1,2','saved photos numbered in conversation order');
+ find(numberedTurn,'Edit prompt').click();
+ check(pendingNames()==='b,a'&&$('renderModel').textContent==='FLUX.2 Klein 9B','edit prompt keeps both references and renderer');
+ await send();
+ const previousMessages=chat.messages;chat.messages=[twoPhotos];
+ const imageReply=addTurn({...reply,trace:{picture:true},attachments:[source]});
+ const lookup=addTurn({...reply,trace:{photoLookup:true},attachments:[source],html:'<p>Test photo · <a href="https://example.invalid/">Source</a></p>'});
+ check(lookup.querySelectorAll('.image-card').length===1&&lookup.querySelector('.image-card + .body a')?.rel.includes('noreferrer')&&
+       lookup.querySelector('.photo-caption')&&!find(lookup,'Reuse prompt'),'lookup places one photo above linked caption');
+ check(imageReply.querySelector('.body + .image-card')&&!imageReply.querySelector('.photo-caption'),'ordinary image order unchanged');
+ find(imageReply,'Reuse prompt').click();
+ check(pendingNames()==='b,a'&&draft.value===twoPhotos.content,'image result reuses ordered references');
+ chat.messages=previousMessages;
+ await send();
+ await selectMedia('picture',{original:{...twoPhotos,attachments:[source]}});
+ check(!picture&&!files.length,'incomplete sets cannot be partially reused');
+ await selectMedia('picture',{original:{...saved,trace:{...saved.trace,imageEngine:'klein9'}}});
+ await upload([exampleFile('extra')]);
+ check(files.length===1&&near(activeArea())&&!addFile({...reference,id:'extra'}),'selected-area edits remain single-image');
+ await send();
+ const mixed=[exampleFile('x'),new File(['offline'],'document.txt',{type:'text/plain'}),...['y','z','p','q','r','s'].map(exampleFile)];
+ await upload(mixed);await upload([exampleFile('ninth')]);
+ check(!picture&&!videoShape&&files.length===8&&numbers($('attachments'))==='1,2,3,4,5,6,7','normal chat supports eight mixed files');
+ draft.value='Synthetic mixed input';await send();
+ check(sent.at(-1).files.length===8&&!('imageEngine' in sent.at(-1)),'mixed chat stays implicit');
+ await upload([exampleFile('failure'),exampleFile('after')]).catch(()=>{});
+ check(!files.length&&!uploadsInFlight&&!received.includes('after.png'),'failed upload releases remaining slots');
+ post=intake;
+ videoMode();$('renderModel').click();check(!offered('draftVideo','wan14'),'plain draft excludes reference video model');close();
+ $('add').click();find(content,'Attach a reference image').click();check(!$('uploads').multiple,'video picker limits input to one image');
+ addFile(chatFile(source));check($('renderModel').textContent==='Wan 2.2 A14B'&&$('renderDuration').textContent==='5 s'&&$('renderSound').textContent==='Silent','animation respects source-only limits');
+ $('renderModel').click();
+ check($('draftVideo').value==='wan14'&&$('draftSeconds').disabled&&$('draftSound').disabled,'source video locks duration and sound');
+ change('draftVideo','sound');check(!$('draftSound').disabled&&!$('draftSeconds').disabled,'a compatible source model can use other choices');
+ change('draftVideo','wan14');$('applyRender').click();
+ $('attachments').querySelector('[aria-label="Remove"]').click();
+ check($('renderModel').textContent.includes('Cinema')&&$('renderDuration').textContent==='10 s'&&$('renderSound').textContent==='Sound','regular video settings restored without reference');
+ addFile(chatFile(source));draft.value='Move the cloud';fit();await send();
+ check(sent.at(-1).videoEngine==='wan14'&&sent.at(-1).videoSeconds===5&&sent.at(-1).videoSound==='silent','reference uses capped animation settings');
+ draft.value='Continue from that image';fit();await send();
+ check(!('imageEngine' in sent.at(-1))&&!('videoEngine' in sent.at(-1))&&!sent.at(-1).files.length,'implicit prior-image requests stay server-routed');
+ engine.profiles.active='unrestricted';imageMode();addFile(chatFile(source));
+ check($('renderModel').textContent==='FLUX.2 Klein 9B','blank source preference follows standard image model');
+ videoMode();check($('renderModel').textContent==='Studio','blank source video preference follows regular model');
+ $('attachments').querySelector('[aria-label="Remove"]').click();$('attachments').querySelector('.media-chip button').click();
  engine.media.videos.push({id:'fastwan',name:'Earlier video',ready:true,seconds:[5],sounds:['silent']});
  const exported={id:'copy',name:'copy.pdf',mime:'application/pdf',available:true};
  await selectMedia('video',{original:{...original,attachments:[exported,source]}});
@@ -322,7 +510,7 @@ async function exercise(){
  await send();
  check(sent.at(-1).videoEngine==='fastwan'&&sent.at(-1).videoSeconds===5&&sent.at(-1).videoSound==='silent','legacy video settings sent');
  await selectMedia('picture',{original:{...saved,attachments:[source,exported]}});
- check($('renderModel').textContent==='Earlier image'&&near(activeArea()),'legacy image selection and renderer');
+ check($('renderModel').textContent==='FLUX.2 Klein 4B'&&near(activeArea()),'legacy image selection and renderer');
  await send();check(sent.at(-1).imageEngine==='klein4','legacy image settings sent');
  await selectMedia('video',{original:{...original,attachments:[exported]}});
  check(!videoShape&&!files.length,'export cannot substitute for an absent image');

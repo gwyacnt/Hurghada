@@ -304,13 +304,13 @@ def setup_gemma(root):
         sys.path.pop(0)
     gemma.install(root,run,fetch)
 
-def setup_video(root, *, images, video):
+def setup_video(root, *, images, video, source_models=False, omni_turbo=False):
     sys.path.insert(0,str(PKG))
     try:
         import video as media
     finally:
         sys.path.pop(0)
-    media.install(root,images=images,video=video)
+    media.install(root,images=images,video=video,source_models=source_models,omni_turbo=omni_turbo)
 
 def companion(root):
     # This is a signed client with no keys. Downloading it never starts a gateway.
@@ -397,6 +397,8 @@ def main():
     gemma=parser.add_mutually_exclusive_group()
     gemma.add_argument("--with-gemma",action="store_true",help="include TrevorJS Gemma 4 12B BF16 and projector (the default)")
     gemma.add_argument("--skip-gemma",action="store_true",help="omit Gemma and the CPU conversion (55 GB of temporary space)")
+    parser.add_argument("--with-source-models",action="store_true",help="also install Wan 2.2 A14B for image-to-video (20 GB, ignored with --skip-video)")
+    parser.add_argument("--with-omni-turbo",action="store_true",help="add Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation (13 GB, ignored with --skip-images)")
     parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and both FLUX.2 Klein image models (4B and 9B)")
     parser.add_argument("--skip-video",action="store_true",help="omit FastWan, both LTX 2.3 video profiles and playback plugins, keeping FFmpeg for media input")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
@@ -431,9 +433,17 @@ def main():
     if not a.skip_images:
         recommended+=9+12  # Klein 4B and 9B
         print("Including SD Turbo and FLUX.2 Klein 4B and 9B image models.")
+    with_omni=a.with_omni_turbo and not a.skip_images
+    if with_omni:
+        recommended+=13
+        print("Including optional Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation. See CREDITS.md for terms.")
     if not a.skip_video:
         recommended+=18+48  # FastWan and both LTX sets
         print("Including FastWan and both LTX 2.3 profiles with their audio decoders.")
+    with_wan=a.with_source_models and not a.skip_video
+    if with_wan:
+        recommended+=20
+        print("Including optional Wan 2.2 A14B for image-to-video.")
     free=shutil.disk_usage(root).free/1e9
     print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.",flush=True)
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
@@ -451,7 +461,7 @@ def main():
     if not a.skip_images:images(root)
     elif not a.skip_video:image_runtime(root)
     if not a.skip_images or not a.skip_video:
-        setup_video(root,images=not a.skip_images,video=not a.skip_video)
+        setup_video(root,images=not a.skip_images,video=not a.skip_video,source_models=with_wan,omni_turbo=with_omni)
     run("/usr/bin/python3","-B","-m","unittest","discover","-q",cwd=root)
     if a.stage_only:
         print("Staged and tested. No desktop services registered.")

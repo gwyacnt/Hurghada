@@ -11,7 +11,9 @@ import subprocess
 _app = Path(__file__).resolve().parents[1]/'app'
 _records = runpy.run_path(str(_app/'video_assets.py'))
 ASSETS, EDIT_ASSETS = _records['ASSETS'], _records['EDIT_ASSETS']
-STUDIO_ASSETS = runpy.run_path(str(_app/'studio_assets.py'))['ASSETS']
+_studio = runpy.run_path(str(_app/'studio_assets.py'))
+STUDIO_ASSETS = _studio['ASSETS']
+SOURCE_ASSETS = _studio['SOURCE_ASSETS']
 
 def matches(path, size, sha):
     if not path.is_file() or path.stat().st_size != size:
@@ -51,13 +53,23 @@ def fetch(path, size, sha, url):
         partial.unlink(missing_ok=True)
     raise SystemExit('Media model checksum mismatch for '+path.name)
 
-def install(root, *, images=True, video=True):
+def install(root, *, images=True, video=True, source_models=False, omni_turbo=False):
     if not (images or video):
         return
     root = Path(root)
     cli = root/'pictures/sd-cli'
     env = dict(os.environ, LD_LIBRARY_PATH=str(cli.parent))
     help_text = subprocess.check_output([cli, '--help'], env=env, stderr=subprocess.STDOUT, timeout=30)
+    with_omni = omni_turbo and images
+    if with_omni:
+        required = (b'--llm_vision', b'--sigmas', b'--lora-model-dir', b'--ref-image')
+        if not all(token in help_text for token in required):
+            raise SystemExit('Install the pinned renderer for Qwen Image 2.1 Omni Turbo.')
+    with_wan = source_models and video
+    if with_wan:
+        required = (b'--init-img', b'--high-noise-diffusion-model', b'--high-noise-steps')
+        if not all(token in help_text for token in required):
+            raise SystemExit('Install the pinned renderer for Wan 2.2 A14B image-to-video.')
     if video and not all(token in help_text for token in (b'vid_gen', b'--sigmas', b'--video-frames')):
         raise SystemExit('The installed sd-cli lacks video support. Reinstall the pinned image runtime.')
     if video:
@@ -68,6 +80,8 @@ def install(root, *, images=True, video=True):
     if images:
         _install_group(root/'image-models', EDIT_ASSETS)
         profiles.append('klein9')
+        if with_omni:
+            profiles.append('omni8')
         print('FLUX.2 Klein 4B image weights verified.', flush=True)
     if video:
         _install_group(root/'video-models', ASSETS)
@@ -75,7 +89,13 @@ def install(root, *, images=True, video=True):
         print('FastWan 2.2 5B, Wan VAE, UMT5 and H.264 video support verified.', flush=True)
     # Keep both profiles local. Downloading their weights never selects an engine.
     records = tuple(row for profile in profiles for row in STUDIO_ASSETS[profile])
+    if with_wan:
+        records += SOURCE_ASSETS['wan14']
     _install_group(root/'studio-models', records)
+    if with_omni:
+        print('Qwen Image 2.1 Omni Turbo weights and 8-step adapter verified.', flush=True)
+    if with_wan:
+        print('Wan 2.2 A14B image-to-video weights verified.', flush=True)
     if images:
         print('FLUX.2 Klein 9B image weights verified.', flush=True)
     if video:

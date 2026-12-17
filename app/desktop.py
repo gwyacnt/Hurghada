@@ -13,6 +13,80 @@ os.umask(0o077)
 GLib.set_application_name('Local AI')
 GLib.set_prgname('org.localai.Workspace')
 
+TITLEBAR_CSS=b"""
+headerbar.local-ai-titlebar {
+    min-height: 36px;
+    padding: 0 6px;
+    border: 0;
+    background: #181818;
+    box-shadow: none;
+    color: #fff;
+    text-shadow: none;
+}
+headerbar.local-ai-titlebar.light { background: #fff; color: #1f1f1f; }
+headerbar.local-ai-titlebar .title { color: inherit; font-size: 13px; font-weight: 600; }
+headerbar.local-ai-titlebar button.titlebutton {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 4px 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    box-shadow: none;
+    color: inherit;
+    -gtk-icon-shadow: none;
+}
+headerbar.local-ai-titlebar button.titlebutton:hover { background: alpha(currentColor, .10); }
+headerbar.local-ai-titlebar button.titlebutton:active { background: alpha(currentColor, .18); }
+headerbar.local-ai-titlebar button.titlebutton.close:hover { background: #c42b1c; color: #fff; }
+headerbar.local-ai-titlebar:backdrop .title,
+headerbar.local-ai-titlebar:backdrop button.titlebutton { opacity: .7; }
+"""
+
+def titlebar(window,web):
+    # Native decorations keep window-manager drag, double-click, menus and resizing.
+    bar=Gtk.HeaderBar(title=window.get_title(),has_subtitle=False,show_close_button=True)
+    if window.get_settings().get_property('gtk-decoration-layout')=='menu:close':
+        bar.set_decoration_layout('menu:minimize,maximize,close')
+    style=bar.get_style_context()
+    style.add_class('local-ai-titlebar')
+    provider=Gtk.CssProvider()
+    provider.load_from_data(TITLEBAR_CSS)
+    screen=window.get_screen()
+    Gtk.StyleContext.add_provider_for_screen(screen,provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def appearance(light):
+        if light:style.add_class('light')
+        else:style.remove_class('light')
+        background=Gdk.RGBA()
+        background.parse('#ffffff' if light else '#181818')
+        web.set_background_color(background)
+    appearance(False)
+
+    # WebKitGTK may omit theme-color notifications. The isolated world observes
+    # only the root theme flag, with no message handler exposed to page scripts.
+    manager=web.get_user_content_manager()
+    world='local-ai-appearance'
+    handler=manager.connect('script-message-received::titlebar',
+                            lambda _,result:appearance(result.get_js_value().to_boolean()))
+    manager.register_script_message_handler_in_world('titlebar',world)
+    manager.add_script(WebKit2.UserScript.new_for_world("""
+        if (location.origin === %s) {
+            const root = document.documentElement;
+            const update = () => window.webkit.messageHandlers.titlebar.postMessage(root.dataset.theme === 'light');
+            new MutationObserver(update).observe(root, {attributeFilter: ['data-theme']});
+            update();
+        }
+    """ % json.dumps(BASE),WebKit2.UserContentInjectedFrames.TOP_FRAME,
+        WebKit2.UserScriptInjectionTime.END,world,None,None))
+    def cleanup(*_):
+        manager.disconnect(handler)
+        manager.unregister_script_message_handler_in_world('titlebar',world)
+        Gtk.StyleContext.remove_provider_for_screen(screen,provider)
+    bar.connect('destroy',cleanup)
+    return bar
+
 def proof():
     msg=str(int(time.time()))+'.'+secrets.token_hex(16)
     return msg+'.'+hmac.new((ROOT/'data/web.key').read_bytes().strip(),msg.encode(),'sha256').hexdigest()
@@ -69,6 +143,7 @@ class Workspace(Gtk.Application):
         ctx=WebKit2.WebContext.new_ephemeral()
         ctx.connect('download-started',self.download)
         self.web=WebKit2.WebView.new_with_context(ctx)
+        self.window.set_titlebar(titlebar(self.window,self.web))
         settings=self.web.get_settings()
         settings.set_enable_developer_extras(False)
         settings.set_enable_write_console_messages_to_stdout(False)

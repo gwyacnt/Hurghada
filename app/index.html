@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#212121">
+  <meta name="theme-color" content="#181818">
   <title>Local AI</title>
   <link rel="stylesheet" href="/ui.css">
   <link rel="stylesheet" href="/stats.css">
@@ -26,6 +26,10 @@
       <label class="search"><i data-icon="search"></i><input id="query" type="search" placeholder="Search chats" aria-label="Search chats"></label>
     </nav>
     <div id="list">
+      <div id="pinnedGroup" hidden>
+        <div class="heading"><button id="pinFold" aria-expanded="true" aria-controls="pinnedItems"><i data-icon="pin"></i>Pinned<i data-icon="down"></i></button></div>
+        <div id="pinnedItems"></div>
+      </div>
       <div id="projectGroup">
         <div class="heading"><button id="fold" aria-expanded="true">Projects<i data-icon="down"></i></button><button id="addProject" class="icon" title="New project" aria-label="New project" data-icon="plus"></button></div>
         <div id="projects"></div>
@@ -44,6 +48,7 @@
       <div id="title"></div>
       <button id="model" title="Model and connection"><span class="dot"></span><span id="modelName">Connecting</span><i data-icon="down"></i></button>
       <button id="quickNew" aria-label="New chat" title="New chat" class="icon" data-icon="write"></button>
+      <button id="openInfo" type="button" class="icon" title="Open chat sidebar" aria-label="Open chat sidebar" aria-controls="chatInfo" aria-expanded="false" data-icon="panelRight"></button>
     </header>
     <section id="progress" hidden><span class="dot"></span><span id="progressText"></span><button id="details">Details</button></section>
     <div id="viewport" tabindex="-1">
@@ -60,6 +65,7 @@
           <h2>This chat has a title only</h2>
           <p>Import your ChatGPT data export to restore the messages before continuing.</p>
           <button class="primary" id="missing">Import history</button>
+          <button class="danger-text" id="removeTitle">Remove title</button>
         </section>
         <button type="button" id="returnToReview" hidden><i data-icon="write"></i>Return to prompt review<i data-icon="arrow"></i></button>
         <form id="composer">
@@ -110,6 +116,21 @@
       </div>
     </div>
   </main>
+  <div id="chatMenu" role="menu" aria-label="Chat options" hidden></div>
+  <button id="infoShade" type="button" tabindex="-1" aria-label="Close chat sidebar" hidden></button>
+  <aside id="chatInfo" aria-labelledby="infoHeading" hidden>
+    <div class="info-head"><h2 id="infoHeading">Chat details</h2><button class="icon" id="closeInfo" title="Close chat sidebar" aria-label="Close chat sidebar" data-icon="x"></button></div>
+    <div class="info-tabs" role="tablist" aria-label="Chat details">
+      <button type="button" id="overviewTab" role="tab" aria-controls="infoBody" aria-selected="true">Overview</button>
+      <button type="button" id="resourcesTab" role="tab" aria-controls="infoBody" aria-selected="false" tabindex="-1">Files &amp; links</button>
+      <button type="button" id="activityTab" role="tab" aria-controls="infoBody" aria-selected="false" tabindex="-1">Activity</button>
+    </div>
+    <div id="infoBody" role="tabpanel" aria-labelledby="overviewTab" tabindex="0"></div>
+    <div class="info-footer">
+      <button id="thinkingToggle" type="button" role="switch" aria-checked="false" aria-describedby="thinkingHelp"><i data-icon="activity"></i>Show thinking<span class="modeTrack" aria-hidden="true"></span></button>
+      <small id="thinkingHelp">Show progress and tool use with each reply.</small>
+    </div>
+  </aside>
   <input type="file" id="uploads" hidden multiple>
   <input type="file" id="exportFile" accept=".zip,.json" hidden>
   <dialog id="modal" aria-labelledby="modalHeading">

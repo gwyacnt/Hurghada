@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -130,7 +131,7 @@ class InstallerTests(unittest.TestCase):
         calls["check_system"].assert_called_once_with(True,video=True)
         calls["gemma"].assert_called_once_with(root,install.run,install.fetch)
         for name in ("tools","voice","images","stage"):calls[name].assert_called_once_with(root)
-        calls["setup_video"].assert_called_once_with(root,images=True,video=True)
+        calls["setup_video"].assert_called_once_with(root,images=True,video=True,source_models=False,omni_turbo=False)
         calls["setup_phone"].assert_not_called()
         calls["companion"].assert_called_once_with(root)
         self.run.assert_any_call(root/"engine/staging/bootstrap.sh","qwen4")
@@ -141,6 +142,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(json.loads((install.SRC/"engine/gemma.json").read_text())["context"],16384)
         self.assertIn("--ctx-size 16384",(install.SRC/"engine/gemma-start.sh").read_text())
         self.assertIn("--context 16384",(install.SRC/"engine/staging/prepare.sh").read_text())
+
+    def test_optional_models_respect_opt_outs_and_disk_estimates(self):
+        for images,video,wan,omni in product((False,True),repeat=4):
+            with self.subTest(images=images,video=video,wan=wan,omni=omni):
+                args=["--prefix",str(self.place)]
+                if wan:args.append("--with-source-models")
+                if omni:args.append("--with-omni-turbo")
+                if not images:args.append("--skip-images")
+                if not video:args.append("--skip-video")
+                calls=self.invoke(*args)
+                estimate=125+(21+13*omni)*images+(66+20*wan)*video
+                self.assertIn(f"about {estimate} GB",self.messages.getvalue())
+                self.assertEqual('Wan 2.2 A14B' in self.messages.getvalue(),wan and video)
+                self.assertEqual('Omni Turbo' in self.messages.getvalue(),omni and images)
+                if images or video:
+                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video,
+                                                                  source_models=wan and video,omni_turbo=omni and images)
+                else:calls["setup_video"].assert_not_called()
 
     def test_media_combinations_and_opt_outs(self):
         for images,video in ((True,True),(True,False),(False,True),(False,False)):
@@ -157,7 +176,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(calls["image_runtime"].called,video and not images)
                 calls["check_system"].assert_called_once_with(True,video=video)
                 if images or video:
-                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video)
+                    calls["setup_video"].assert_called_once_with(self.place,images=images,video=video,source_models=False,omni_turbo=False)
                 else:calls["setup_video"].assert_not_called()
                 calls["gemma"].assert_not_called()
                 calls["voice"].assert_not_called()
@@ -165,12 +184,14 @@ class InstallerTests(unittest.TestCase):
     def test_planning_checks_and_staging_do_not_fetch_chat_weights(self):
         for flag in ("--check","--plan","--stage-only"):
             with self.subTest(flag=flag):
-                calls=self.invoke("--with-gemma",flag)
+                calls=self.invoke("--with-gemma","--with-omni-turbo","--with-source-models",flag)
                 calls["gemma"].assert_not_called()
                 calls["setup_phone"].assert_not_called()
                 calls["companion"].assert_not_called()
                 if flag!="--stage-only":
                     for name in ("tools","images","voice","setup_video"):calls[name].assert_not_called()
+                if flag=="--plan":
+                    self.assertIn("about 245 GB",self.messages.getvalue())
                 if flag=="--check":
                     calls["check_system"].assert_called_once_with(False,video=True)
                     calls["stage"].assert_not_called()
@@ -363,7 +384,9 @@ class InstallerTests(unittest.TestCase):
         media=Mock()
         with patch.dict(sys.modules,{"video":media}):
             install.setup_video(self.place,images=False,video=True)
-        media.install.assert_called_once_with(self.place,images=False,video=True)
+            media.install.assert_called_once_with(self.place,images=False,video=True,source_models=False,omni_turbo=False)
+            install.setup_video(self.place,images=True,video=False,omni_turbo=True)
+            media.install.assert_called_with(self.place,images=True,video=False,source_models=False,omni_turbo=True)
 
 
 class MediaInstallerTests(unittest.TestCase):
@@ -378,9 +401,19 @@ class MediaInstallerTests(unittest.TestCase):
 
     def test_artifacts_are_pinned_to_public_https_revisions(self):
         studio=self.media.STUDIO_ASSETS
-        self.assertEqual({key:len(rows) for key,rows in studio.items()},{'klein9':2,'ltx':5,'ltx-open':5})
-        files=(*self.media.ASSETS,*self.media.EDIT_ASSETS,*studio['klein9'],*studio['ltx'],*studio['ltx-open'])
-        self.assertEqual(len(files),18)
+        self.assertEqual({key:len(rows) for key,rows in studio.items()},{'klein9':2,'ltx':5,'ltx-open':5,'omni8':5})
+        self.assertEqual(set(self.media.SOURCE_ASSETS),{'wan14'})
+        wan=self.media.SOURCE_ASSETS['wan14']
+        self.assertEqual([r[0] for r in wan],['Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
+            'Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf','wan_2.1_vae.safetensors'])
+        self.assertEqual(sum(r[1] for r in wan),19_557_273_110)
+        omni=studio['omni8']
+        self.assertCountEqual([r[0] for r in omni],['qwen-image-2.1-step90000-Q5_K_M.gguf',
+            'qwen_image_2.1_vae_bf16.safetensors','Qwen3VL-8B-Instruct-Q4_K_M.gguf',
+            'mmproj-Qwen3VL-8B-Instruct-F16.gguf','chatrlabs-omni-turbo-8step-fp32.safetensors'])
+        self.assertEqual(sum(r[1] for r in omni),12_746_016_408)
+        files=(*self.media.ASSETS,*self.media.EDIT_ASSETS,*studio['klein9'],*studio['ltx'],*studio['ltx-open'],*wan,*omni)
+        self.assertEqual(len(files),26)
         self.assertEqual(sum(r[1] for r in studio['klein9']),11_467_316_992)
         self.assertEqual(sum(r[1] for r in (*studio['ltx'],*studio['ltx-open'])),47_672_921_428)
         self.assertEqual(len({name for name,*_ in files}),len(files))
@@ -458,6 +491,57 @@ class MediaInstallerTests(unittest.TestCase):
                 self.assertEqual(directory,self.folder/'studio-models')
                 self.assertCountEqual(records,expected)
 
+    def test_omni_downloads_only_with_explicit_opt_in_and_images_enabled(self):
+        studio=self.media.STUDIO_ASSETS
+        image_flags=b'--llm_vision --lora-model-dir --ref-image --sigmas'
+        video_flags=b'vid_gen --sigmas --video-frames libx264 aac --init-img --high-noise-diffusion-model --high-noise-steps'
+        for images,video,omni in product((False,True),repeat=3):
+            help_text=(video_flags if video else b'')+b' '+(image_flags if images and omni else b'')
+            with self.subTest(images=images,video=video,omni=omni),patch.object(self.media,'fetch') as fetch, \
+                    patch.object(self.media.subprocess,'check_output',return_value=help_text), \
+                    patch.object(self.media.shutil,'which',return_value='ffprobe'):
+                self.media.install(self.folder,images=images,video=video,source_models=True,omni_turbo=omni)
+                expected=[]
+                if images:
+                    expected.extend(studio['klein9'])
+                    if omni:expected.extend(studio['omni8'])
+                if video:
+                    expected.extend(studio['ltx']+studio['ltx-open']+self.media.SOURCE_ASSETS['wan14'])
+                directory=self.folder/'studio-models'
+                self.assertCountEqual([c.args for c in fetch.call_args_list if c.args[0].parent==directory],
+                                      [(directory/name,size,sha,url) for name,size,sha,url in expected])
+
+    def test_omni_missing_renderer_flag_fails_before_download(self):
+        flags={b'--llm_vision',b'--sigmas',b'--lora-model-dir',b'--ref-image'}
+        for missing in flags:
+            with self.subTest(missing=missing),patch.object(self.media,'_install_group') as groups, \
+                    patch.object(self.media.subprocess,'check_output',return_value=b' '.join(flags-{missing})):
+                with self.assertRaisesRegex(SystemExit,'Omni Turbo'):
+                    self.media.install(self.folder,video=False,omni_turbo=True)
+                groups.assert_not_called()
+
+    def test_optional_wan_only_when_video_enabled(self):
+        help_text=b'vid_gen --sigmas --video-frames libx264 aac --init-img --high-noise-diffusion-model --high-noise-steps'
+        studio=self.media.STUDIO_ASSETS
+        for images,video in [(False,True),(True,False),(True,True)]:
+            with self.subTest(images=images,video=video),patch.object(self.media,'_install_group') as install_group, \
+                    patch.object(self.media.subprocess,'check_output',return_value=help_text if video else b''), \
+                    patch.object(self.media.shutil,'which',return_value='ffprobe'):
+                self.media.install(self.folder,images=images,video=video,source_models=True)
+                directory,records=install_group.call_args.args
+                self.assertEqual(directory,self.folder/'studio-models')
+                expected=studio['klein9'] if images else ()
+                if video:expected+=studio['ltx']+studio['ltx-open']+self.media.SOURCE_ASSETS['wan14']
+                self.assertCountEqual(records,expected)
+
+    def test_optional_wan_missing_renderer_flag_fails_before_download(self):
+        help_text=b'vid_gen --sigmas --video-frames --init-img --high-noise-diffusion-model'
+        with patch.object(self.media,'_install_group') as groups, \
+                patch.object(self.media.subprocess,'check_output',return_value=help_text):
+            with self.assertRaisesRegex(SystemExit,'Wan 2.2 A14B'):
+                self.media.install(self.folder,source_models=True)
+            groups.assert_not_called()
+
     def test_studio_links_reused_with_no_download_or_engine_change(self):
         studio=self.folder/'studio-models'
         studio.mkdir(mode=0o700)
@@ -468,13 +552,13 @@ class MediaInstallerTests(unittest.TestCase):
         source=engine/'gemma.json'
         source.write_text('{}')
         (engine/'config.json').symlink_to(source.name)
-        records={key:((key+'.gguf',*self.pin),) for key in ('klein9','ltx','ltx-open')}
+        records={key:((key+'.gguf',*self.pin),) for key in ('klein9','ltx','ltx-open','omni8')}
         for key in records:(studio/(key+'.gguf')).symlink_to(external)
         with patch.object(self.media,'STUDIO_ASSETS',records),patch.object(self.media,'ASSETS',()), \
                 patch.object(self.media,'EDIT_ASSETS',()),patch.object(self.media.subprocess,'run') as transfer, \
-                patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 aac '), \
+                patch.object(self.media.subprocess,'check_output',return_value=b'vid_gen --sigmas --video-frames libx264 aac --llm_vision --lora-model-dir --ref-image'), \
                 patch.object(self.media.shutil,'which',return_value='ffprobe'):
-            self.media.install(self.folder)
+            self.media.install(self.folder,omni_turbo=True)
             self.media.install(self.folder,images=False)
             external.write_bytes(b'changed')
             with self.assertRaisesRegex(SystemExit,'Unexpected media model'):

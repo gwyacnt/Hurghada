@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import copy
+import json
 import os
 import sqlite3
 import media_intent
@@ -36,7 +37,6 @@ class Preferences(unittest.TestCase):
             self.assertEqual(data['imageEngine'],image)
 
     def test_prompt_preferences_and_legacy_settings(self):
-        import json
         legacy=copy.deepcopy(profiles.DEFAULTS)
         self.db.execute('INSERT INTO preferences VALUES(?,?)',(profiles.KEY,json.dumps(legacy)))
         prefs=profiles.read(self.db)
@@ -125,10 +125,204 @@ class Preferences(unittest.TestCase):
                 media_intent.clip_settings(d)
             self.assertEqual(d,dict(text='user scene',**expected))
 
+    def test_source_engines_do_not_replace_text_defaults(self):
+        for mode,editor in [('normal','klein9'),('unrestricted','klein4')]:
+            prefs=profiles.read(self.db)
+            prefs[mode].update(sourceImage=editor,sourceVideo='wan14')
+            state=profiles.apply(self.db,prefs)
+            self.assertIn('5 seconds without sound',profiles.guidance(self.db,mode))
+            self.assertEqual({x['id'] for x in state['images']},{'klein4','klein9','omni8'})
+            self.assertTrue(all(x['maxImages']==4 and not x['sourceOnly'] for x in state['images']))
+            self.assertEqual([x['id'] for x in state['videos'] if x['sourceOnly']],['wan14'])
+            for kind,key,engine in [('picture','image',editor),('video','video','wan14')]:
+                data={'_modelProfile':mode,kind:True}
+                profiles.resolve(self.db,data,{})
+                self.assertEqual(data[key+'Engine'],prefs[mode][key])
+                data={'_modelProfile':mode,kind:True,'_mediaSource':Path('source.png')}
+                profiles.resolve(self.db,data,{})
+                self.assertEqual(data[key+'Engine'],engine)
+                if kind=='video':
+                    self.assertEqual((data['videoSeconds'],data['videoSound']),(5,'silent'))
+            # A client that predates the reference selectors can update its ordinary settings.
+            profiles.apply(self.db,copy.deepcopy(profiles.DEFAULTS))
+            self.assertEqual(profiles.read(self.db)[mode]['sourceVideo'],'wan14')
+            self.assertEqual(profiles.read(self.db)[mode]['sourceImage'],editor)
+
+    def test_omni_text_and_editor_can_be_selected_independently_for_each_profile(self):
+        defaults=profiles.read(self.db)
+        for mode in profiles.MODES:
+            other=next(k for k in profiles.MODES if k!=mode)
+            for field in ('image','sourceImage'):
+                prefs=copy.deepcopy(defaults)
+                prefs[mode].update(sourceImage=defaults[mode]['image'])
+                prefs[mode][field]='omni8'
+                state=profiles.apply(self.db,prefs)
+                model=next(item for item in state['images'] if item['id']=='omni8')
+                self.assertEqual(model['name'],'Qwen Image 2.1 Omni Turbo · 8 steps')
+                self.assertTrue(model['ready'] and model['edit'])
+                self.assertEqual((model['sourceOnly'],model['maxImages']),(False,4))
+                self.assertEqual(state[other]['image'],defaults[other]['image'])
+                self.assertNotEqual(state[other].get('sourceImage'),'omni8')
+                status=profiles.status(self.db,{},dict(active=mode))
+                self.assertEqual(status['pictureModel' if field=='image' else 'editImageModel'],model['name'])
+                for edit in (False,True):
+                    request=dict(_modelProfile=mode,picture=True)
+                    if edit:request['_mediaSource']=Path('source.png')
+                    profiles.resolve(self.db,request,{})
+                    self.assertEqual(request['imageEngine'],prefs[mode]['sourceImage' if edit else 'image'])
+                if field=='sourceImage':
+                    self.assertIn(model['name'],profiles.guidance(self.db,mode))
+                # Explicit choices never alter the default for another mode.
+                profiles.apply(self.db,{m:dict(v,sourceImage='') for m,v in defaults.items()})
+
+    def test_omni_editor_remains_available_when_the_text_model_is_disconnected(self):
+        prefs=profiles.read(self.db)
+        prefs['unrestricted']['sourceImage']='omni8'
+        profiles.apply(self.db,prefs)
+        self.ready.side_effect=lambda engine: engine=='omni8'
+        state=profiles.status(self.db,{},dict(active='unrestricted'))
+        self.assertFalse(state['picture'])
+        self.assertTrue(state['editImage'])
+        self.assertIn('Omni Turbo',profiles.guidance(self.db,'unrestricted'))
+        edit=dict(_modelProfile='unrestricted',picture=True,_mediaSource=Path('input.png'))
+        profiles.resolve(self.db,edit,{})
+        self.assertEqual(edit['imageEngine'],'omni8')
+        with self.assertRaisesRegex(ValueError,'not ready'):
+            profiles.resolve(self.db,dict(_modelProfile='unrestricted',picture=True),{})
+
+    def test_unavailable_omni_rejected_and_saved_selection_never_silently_substituted(self):
+        prefs=profiles.read(self.db)
+        self.ready.side_effect=lambda engine: engine!='omni8'
+        for field in ('image','sourceImage'):
+            changed=copy.deepcopy(prefs)
+            changed['normal'][field]='omni8'
+            with self.assertRaisesRegex(ValueError,'unavailable'):
+                profiles.apply(self.db,changed)
+            self.assertEqual(profiles.read(self.db),prefs)
+        for field in ('video','sourceVideo'):
+            with self.assertRaises(ValueError):
+                profiles.validate(dict(prefs['normal'],**{field:'omni8'}))
+        with self.assertRaises(ValueError):profiles.validate(dict(prefs['normal'],image='omni8',steps=12))
+        for mode in profiles.MODES:
+            for source in (None,Path('source.png')):
+                request=dict(_modelProfile=mode,picture=True,_mediaSource=source,imageEngine='omni8')
+                with self.assertRaisesRegex(ValueError,'not ready'):
+                    profiles.resolve(self.db,request,{})
+                request.update(retry='saved',imageEngine='klein4')
+                with self.assertRaisesRegex(ValueError,'not ready'):
+                    profiles.resolve(self.db,request,dict(imageEngine='omni8'))
+
+    def test_persisted_retired_editor_fields_are_ignored_only_when_reading(self):
+        old=profiles.read(self.db)
+        old['normal'].update(sourceImage='retired-editor',sourceVideo='wan14',obsoleteOption=55,
+                             promptMode='review',seconds=15)
+        old['unrestricted'].update(sourceImage='klein9',sourceVideo='wan14',obsoleteOption=90)
+        saved=json.dumps(old)
+        self.db.execute('INSERT INTO preferences VALUES(?,?)',(profiles.KEY,saved))
+        cleaned=copy.deepcopy(old)
+        for settings in cleaned.values():settings.pop('obsoleteOption')
+        cleaned['normal'].pop('sourceImage')
+        self.assertEqual(profiles.read(self.db),cleaned)
+        self.assertEqual(self.db.execute('SELECT value FROM preferences WHERE id=?',(profiles.KEY,)).fetchone()[0],saved)
+        with self.assertRaises(ValueError):profiles.apply(self.db,old)
+        self.assertEqual(profiles.read(self.db),cleaned)
+        profiles.apply(self.db,cleaned)
+        self.assertEqual(profiles.read(self.db),cleaned)
+
+    def test_source_engines_require_real_attachment_and_valid_options(self):
+        prefs=profiles.read(self.db)
+        for override in (dict(video='wan14',sound='silent',seconds=5),dict(sourceImage='wan14'),
+                         dict(sourceVideo='klein9'),dict(sourceImage=[]),dict(sourceImage='retired-editor'),
+                         dict(obsoleteOption=55)):
+            with self.assertRaises(ValueError):
+                profiles.apply(self.db,dict(prefs,normal=dict(prefs['normal'],**override)))
+        with self.assertRaisesRegex(ValueError,'source image'):
+            profiles.resolve(self.db,dict(video=True,videoEngine='wan14',_modelProfile='normal',sourceImage=True),{})
+        prefs['normal'].update(sourceImage='klein9',sourceVideo='wan14')
+        profiles.apply(self.db,prefs)
+        for option in (dict(videoSeconds=10),dict(videoSound='generated')):
+            with self.assertRaisesRegex(ValueError,'silent'):
+                profiles.resolve(self.db,dict(option,video=True,_modelProfile='normal',_mediaSource='local'),{})
+        self.ready.return_value=False
+        for kind in ('video','picture'):
+            with self.assertRaises(ValueError):
+                profiles.resolve(self.db,{'_modelProfile':'normal',kind:True,'_mediaSource':'local'},{})
+
+    def test_source_retry_keeps_supported_engine(self):
+        request=dict(_modelProfile='normal',picture=True,_mediaSource='source',retry='saved')
+        profiles.resolve(self.db,request,dict(imageEngine='klein9'))
+        self.assertEqual(request['imageEngine'],'klein9')
+        request=dict(_modelProfile='normal',video=True,_mediaSource='source',retry='saved')
+        profiles.resolve(self.db,request,dict(videoEngine='wan14',videoSeconds=5,videoSound='silent'))
+        self.assertEqual(request['videoEngine'],'wan14')
+
+    def test_retired_editor_retry_uses_available_profile_editor_without_mutating_history(self):
+        prefs=profiles.read(self.db)
+        prefs['normal'].update(sourceImage='klein9')
+        profiles.apply(self.db,prefs)
+        args=dict(_modelProfile='normal',picture=True,_mediaSource='source')
+        saved=dict(imageEngine='retired-editor',sourceImage=True,promptMode='review',obsoleteOption=41)
+        original=copy.deepcopy(saved)
+        with self.assertRaisesRegex(ValueError,'Unknown media model'):
+            profiles.resolve(self.db,dict(args,imageEngine='retired-editor'),{})
+        request=dict(args,retry='saved',imageEngine='klein4')
+        profiles.resolve(self.db,request,saved)
+        self.assertEqual((request['imageEngine'],request['promptMode']),('klein9','review'))
+        self.assertNotIn('obsoleteOption',request)
+        self.ready.return_value=False
+        profiles.resolve(self.db,request,saved)
+        self.assertEqual(request['imageEngine'],'klein4')
+        with self.assertRaisesRegex(ValueError,'not ready'):
+            profiles.resolve(self.db,request,dict(imageEngine='klein9'))
+        with patch.object(f,'image_ready',return_value=False):
+            with self.assertRaisesRegex(ValueError,'not ready'):profiles.resolve(self.db,request,saved)
+        self.assertEqual(saved,original)
+        self.assertEqual(profiles.read(self.db),prefs)
+
+    def test_wan_reference_arguments_without_rendering(self):
+        import video
+        motion=video.wan_command(video.SIZES['landscape'],profiles.files('wan14'))
+        def option(args,flag):
+            self.assertEqual(args.count(flag),1)
+            return args[args.index(flag)+1]
+        self.assertIn('I2V-A14B-LowNoise',option(motion,'--diffusion-model').name)
+        self.assertIn('I2V-A14B-HighNoise',option(motion,'--high-noise-diffusion-model').name)
+        self.assertEqual(option(motion,'--t5xxl'),video.DIRECTORY/video.ASSETS[2][0])
+        self.assertNotIn('--sigmas',motion)
+        self.assertEqual(option(motion,'--init-img'),'source.png')
+        self.assertEqual(option(motion,'--vae').name,'wan_2.1_vae.safetensors')
+        self.assertNotIn('-r',motion)
+
     def test_legacy_or_opt_out(self):
         with patch.object(profiles,'supplied',return_value=False):
             for preset in profiles.read(self.db).values():
                 self.assertEqual(preset,dict(image='klein4',video='fastwan',seconds=5,sound='silent',promptMode='original'))
+
+
+class OptionalImageModel(unittest.TestCase):
+    def test_omni_requires_executable_and_all_five_files_but_no_other_engine_or_video_tools(self):
+        folder=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        records=tuple((f'part-{i}.fixture',1,'','') for i in range(5))
+        self.enterContext(patch.object(profiles,'folder',return_value=folder))
+        self.enterContext(patch.dict(profiles.ASSETS,omni8=records))
+        self.enterContext(patch.object(profiles.shutil,'which',side_effect=AssertionError('unexpected video tools')))
+        self.enterContext(patch.object(f,'PICTURES',folder))
+        self.assertFalse(profiles.installed('omni8'))
+        paths=profiles.files('omni8')
+        self.assertEqual(paths,tuple(folder/row[0] for row in records))
+        for path in paths:path.write_bytes(b'0')
+        self.assertFalse(profiles.installed('omni8'))
+        executable=folder/'sd-cli'
+        executable.touch(mode=0o700)
+        self.assertTrue(profiles.installed('omni8'))
+        for path in paths:
+            path.write_bytes(b'00')
+            self.assertFalse(profiles.installed('omni8'))
+            path.write_bytes(b'0')
+        paths[1].unlink()
+        self.assertFalse(profiles.installed('omni8'))
+        with patch.dict(profiles.ASSETS,omni8=()):
+            self.assertFalse(profiles.installed('omni8'))
 
 
 class LocalRender(unittest.TestCase):
