@@ -75,7 +75,7 @@ class MediaAPI(unittest.TestCase):
         self.stream=self.patch(f,'stream',side_effect=AssertionError('unexpected inference'))
         self.research=self.patch(chat,'prepare_web',side_effect=AssertionError('unexpected research'))
         self.desktop=self.patch(chat,'desktop_access',side_effect=AssertionError('unexpected desktop access'))
-        self.title=self.patch(chat.chat_titles,'suggest',side_effect=AssertionError('unexpected title model'))
+        self.title=self.patch(chat.chat_titles,'suggest',return_value='Local media example')
         self.service=self.patch(f,'service',return_value=False)
         self.patch(f,'config',return_value={'name':'Fixture','model':'fake'})
         self.patch(server.dictation,'ready',return_value=False)
@@ -282,7 +282,9 @@ class MediaAPI(unittest.TestCase):
                 self.assertTrue(item['trace']['video'])
                 self.assertEqual(item['trace']['videoShape'],shape)
                 self.assertNotIn('path',json.dumps(item))
-        for mock in (self.online,self.title,self.choose,self.service,self.desktop,self.stream,self.research,self.edit):
+            self.assertEqual(server.api(self.db,'sidebar',{'watch':job['chat']})['title'], self.title.return_value)
+        self.assertEqual(self.title.call_count,3)
+        for mock in (self.online,self.choose,self.service,self.desktop,self.stream,self.research,self.edit):
             mock.assert_not_called()
 
     def test_cancelled_video_removes_both_outputs_and_retry_uses_saved_prompt(self):

@@ -75,7 +75,9 @@ def sidebar(c,running=None,watch=None,workflows=None):
     result={'revision':str(version)+':'+','.join(sorted(running.values()))+':'+','.join(sorted(workflows)),
             'active':next(iter(running.values()),None)}
     if isinstance(watch,str) and watch:
-        result['exists']=bool(c.execute('SELECT 1 FROM chats WHERE id=?',(watch,)).fetchone())
+        watched=c.execute('SELECT title FROM chats WHERE id=?',(watch,)).fetchone()
+        result['exists']=watched is not None
+        if watched:result['title']=watched[0]
     return result
 
 def mark_read(c,d):
@@ -677,6 +679,19 @@ def run(job,d):
     try:
         with contextlib.closing(connect()) as c:
             cid,mid=job['chat'],job['user']
+            # Name the chat while the local engine is available, before a long
+            # answer or a render pauses it. Never hold a DB write lock over inference.
+            first=d.pop('_titleSource',None)
+            if first:
+                notify('Naming chat')
+                title=chat_titles.suggest(first,job)
+                if job.get('cancel'):raise InterruptedError()
+                initial=chat_titles.fallback(first)
+                if title and title!=initial:
+                    with c:
+                        c.execute("UPDATE chats SET title=? WHERE id=? AND source='local' AND current_id=? AND title=?",
+                                  (title,cid,mid,initial))
+                notify('Preparing')
             outputs=[]
             latest=None
             media_options={'source':d['_mediaSource']} if d.get('_mediaSource') else {}
@@ -809,11 +824,6 @@ def run(job,d):
                             job['web'].update(status='unreviewed',revised=False)
                         else:answer=checked
             if job.get('cancel'):raise InterruptedError()
-            title=None
-            if not d.get('id') and not d.get('picture') and not d.get('video') and '_photoSubject' not in d and not d.get('retry') and len(d.get('text',''))>chat_titles.LIMIT:
-                notify('Naming chat')
-                title=chat_titles.suggest(d['text'],job)
-            if job.get('cancel'):raise InterruptedError()
             if not (d.get('video') or d.get('picture') or '_photoSubject' in d):model=f.config()['name']
             trace={'modelProfile':d.get('_modelProfile','normal'),'effort':job.get('effort'),'usage':job.get('usage'),'windowed':job.get('windowed',False),'recall':job.get('recall',False),'truncated':job.get('truncated',False),'seconds':round(time.monotonic()-started,2),'first':job.get('first'),'tools':job['tools'],'model':model}
             if d.get('video') or d.get('picture'):
@@ -848,10 +858,6 @@ def run(job,d):
             timeline=activity.snapshot(job)
             if timeline:trace['activity']=timeline
             with c:
-                if title:
-                    # Do not overwrite any user edit made while the first answer was running.
-                    c.execute("UPDATE chats SET title=? WHERE id=? AND source='local' AND current_id=? AND title=?",
-                              (title,cid,mid,chat_titles.fallback(d['text'])))
                 reply=importer.append(c,cid,'assistant',answer or 'Your file is ready.',mid)
                 for out in outputs:
                     name='Photo'+out.suffix if '_photoSubject' in d else None
@@ -937,8 +943,10 @@ def _begin(c,d):
         body=d.get('text','').strip()
         if not body and d.get('files'):body='Please review the attached files.'
         if not d.get('retry') and not 1<=len(body)<=16000:raise ValueError('Enter up to 16,000 characters.')
+        d.pop('_titleSource',None)
         with c:
             title=chat_titles.fallback(body)
+            first=not cid
             if not cid:
                 cid=uid()
                 now=time.time()
@@ -948,9 +956,11 @@ def _begin(c,d):
                     c.execute('INSERT INTO workflow_active VALUES(?,?)',(cid,os.getpid()))
                 if d.get('desktopDraft'):control.apply_draft(c,cid,d)
             elif not d.get('retry'):
-                c.execute("""UPDATE chats SET title=? WHERE id=? AND source='local'
+                first=c.execute("""UPDATE chats SET title=? WHERE id=? AND source='local'
                     AND title IN ('','Desktop session','New chat') AND current_id IS NULL
-                    AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_id=chats.id)""",(title,cid))
+                    AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_id=chats.id)""",(title,cid)).rowcount==1
+            if first and not d.get('_workflow') and not d.get('retry') and d.get('text','').strip():
+                d['_titleSource']=body
             if d.get('retry'):
                 mid=d['retry']
             else:

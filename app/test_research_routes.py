@@ -22,6 +22,7 @@ class TestRoutes(unittest.TestCase):
         stack.enter_context(patch.object(features,'DATA',home))
         stack.enter_context(patch.object(features,'config',return_value={'model':'fixture','name':'Fixture','tools':True}))
         stack.enter_context(patch.object(features,'online',return_value=True))
+        stack.enter_context(patch.object(chat.chat_titles,'suggest',return_value='Example research'))
         self.model=stack.enter_context(patch.object(features,'stream',return_value=('Fixture reply',[])))
         self.lookup=stack.enter_context(patch.object(inquiry,'investigate'))
         self.pc=stack.enter_context(patch.object(control,'run',return_value=('hardware sample',None)))

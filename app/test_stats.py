@@ -50,7 +50,7 @@ class DraftTests(unittest.TestCase):
             d = {'text': text, 'mode': 'coding', 'tools': True, 'id': 'a'}
             if reviewed:
                 job['web'] = {'rounds': 1, 'query': 'example'}
-                d.pop('id')
+                d['_titleSource'] = text
                 def auxiliary(*args):
                     return f.stream({'stream': True}, chat.online_research._PrivateJob(job))[0]
                 stack.enter_context(patch.object(chat.online_research, 'review', side_effect=auxiliary))
@@ -62,7 +62,7 @@ class DraftTests(unittest.TestCase):
                 return chat.detail(c, {'id': 'a'})['messages'][-1]['trace']
 
     def test_latest_survives_private_review_and_naming(self):
-        trace = self.save([self.stream(400, 40), self.stream(700, 50), self.stream(90, 8)], reviewed=True)
+        trace = self.save([self.stream(90, 8), self.stream(400, 40), self.stream(700, 50)], reviewed=True)
         self.assertEqual(trace['latest'], {'input': 400, 'output': 40, 'context': 8192})
         self.assertEqual(trace['usage'], {'input': 1190, 'output': 98, 'requests': 3})
 

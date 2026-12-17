@@ -198,6 +198,12 @@ function chatEntry(a){
  wrap.oncontextmenu=e=>{e.preventDefault();chatMenu(more,a)};
  return wrap
 }
+function updateChatTitle(title){
+ // Keep the active branch, streamed response, draft and any open dialog intact.
+ if(typeof title!=='string'||title===chat.title)return;
+ chat.title=title;
+ const node=$('title').querySelector('.ellipsis');if(node)node.textContent=title
+}
 async function sidebar(){
  const token=++queryCounter,q=$('query').value;
  const r=await post('list',{project,q});if(token!==queryCounter)return;
@@ -217,6 +223,7 @@ async function sidebar(){
  $('chats').replaceChildren(frag);markSelected();
  const current=chat&&r.chats.find(a=>a.id===chat.id);
  if(current){
+  updateChatTitle(current.title);
   const flagsChanged=chat.pinned!==current.pinned||chat.archived!==current.archived;
   Object.assign(chat,{pinned:current.pinned,archived:current.archived,unread:current.unread,unreadReply:current.unreadReply,running:current.running,scheduled:current.scheduled});
   if(flagsChanged)repaintPanel();
@@ -267,6 +274,8 @@ async function syncSidebar(){
    await state()
   }
   if(snapshot.revision!==results.revision&&!chatMenuAnchor)await sidebar();
+  // A filter can hide the open chat. Never apply a stale poll to a newer list.
+  if(watched&&chat?.id===watched&&snapshot.revision===results.revision)updateChatTitle(snapshot.title);
   scheduleRead()
  }catch{/* An offline sidebar will retry without interrupting a draft. */}
  finally{sidebarPolling=false}
@@ -280,19 +289,28 @@ function editChat(item=chat){
  if(!item?.id)item=chat;
  if(!item)return;
  const title=input(item.title),pr=select([['','No project'],...S.projects.map(x=>[x.id,x.name])],item.project_id||'');
- const id=item.id;
+ const id=item.id,originalTitle=title.value,originalProject=pr.value;
  async function edit(x){
-  await post('edit',{id,...x});close();await state();await sidebar();
+  await post('edit',{id,...x});close();
   if(chat?.id===id){
-   Object.assign(chat,x);if('project' in x)chat.project_id=x.project;
-   const node=$('title').querySelector('.ellipsis');if(node)node.textContent=chat.title;
+   if('title' in x)updateChatTitle(x.title);
+   if('project' in x)chat.project_id=x.project;
+   if('archived' in x)chat.archived=x.archived;
    repaintPanel()
   }
+  await state();await sidebar()
+ }
+ function save(){
+  // The model or another device may have named the chat while this dialog was open.
+  const changes={};
+  if(title.value!==originalTitle)changes.title=title.value.trim();
+  if(pr.value!==originalProject)changes.project=pr.value;
+  return Object.keys(changes).length?edit(changes):close()
  }
  const pin=button(item.pinned?'Unpin chat':item.archived?'Restore and pin':'Pin chat',async()=>{close();await setPin(item)},'','pin');
  const remove=button('Delete chat',()=>confirmDelete(item),'danger-text','trash');
  dialog('Chat details',field('Title',title),field('Project',pr),small('Source · '+item.source+'   /   '+date(item.created||item.updated,true)),
-  box('line',button('Save changes',()=>edit({title:title.value.trim(),project:pr.value}),'primary'),pin,
+  box('line',button('Save changes',save,'primary'),pin,
    button(item.archived?'Restore':'Archive',()=>edit({archived:!item.archived}),'','archive'),remove));
  title.focus();title.select()
 }

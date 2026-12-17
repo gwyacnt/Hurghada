@@ -33,10 +33,17 @@ post=async(key,d={})=>{
  if(key==='state')return clone(sampleState);
  if(key==='status')return engine;
  if(key==='desktop')return {mode:'ask'};
- if(key==='sidebar')return {revision:String(rev),exists:rows.some(r=>r.id===d.watch)};
+ if(key==='sidebar'){
+  const watched=rows.find(r=>r.id===d.watch);
+  return {revision:String(rev),exists:!!watched,title:watched?.title}
+ }
  if(key==='detail')return clone({...rows.find(o=>o.id===d.id),leaf:d.leaf||'answer',current_id:'answer',leaves:[{id:'answer'}],messages:demoTurns,conversation_files:[{id:'file',name:'notes.md',mime:'text/markdown',available:true,size:512}]});
  if(key==='preferences'){Object.assign(sampleState.preferences,d);return clone(sampleState.preferences)}
- if(key==='edit'){Object.assign(rows.find(o=>o.id===d.id),d);rev++;return {ok:true}}
+ if(key==='edit'){
+  const item=rows.find(o=>o.id===d.id);
+  Object.assign(item,d);if('project' in d)item.project_id=d.project||null;
+  rev++;return {ok:true}
+ }
  if(key==='delete_chat'){check(d.confirm===true,'missing confirmation');deletes.push(d.id);rows.splice(rows.findIndex(x=>x.id===d.id),1);rev++;return {ok:true}}
  if(key==='remove_title'){check(d.confirm===true&&d.id==='empty','title-only request');titles=[];rev++;return {ok:true}}
  if(key==='mark_read'){
@@ -60,6 +67,29 @@ async function exercise(){
  setTheme('light');check(document.querySelector('meta[name=theme-color]').content==='#ffffff','light chrome');setTheme('dark');
  check($('pinnedItems').contains(rowOf('a'))&&document.querySelectorAll('button[data-id="a"]').length===1,'pin has one row');
  check(rowOf('b').querySelector('.running')&&rowOf('c').querySelector('.new-message'),'running and unread affordances');
+ // Naming can finish during a response, even while the user is moving the chat.
+ document.body.dataset.ready='true';
+ const active=rows.find(r=>r.id==='d'),label=$('title').querySelector('.ellipsis'),turn=$('messages').firstElementChild;
+ draft.value='Unsent question';fit();
+ $('title').querySelector('button').click();
+ const titleField=content.querySelector('input'),initial=titleField.value;
+ content.querySelector('select').value='p';
+ active.title='Local search explained';active.running='naming';rev++;
+ await sidebar();
+ check(chat.title===active.title&&label.textContent===active.title&&rowOf('d').textContent===active.title,'new title in sidebar and header');
+ check(rowOf('d').querySelector('.running')&&turn===$('messages').firstElementChild&&draft.value==='Unsent question','title preserves stream and draft');
+ check(modal.open&&titleField.value===initial,'title refresh preserves the open edit dialog');
+ content.querySelector('button.primary').click();await wait(30);
+ check(active.project_id==='p'&&active.title==='Local search explained','moving chat keeps generated title');
+ $('query').value='Weekend';await sidebar();
+ $('title').querySelector('button').click();content.querySelector('input').value='My own title';
+ active.title='New title on another device';rev++;
+ await syncSidebar();
+ check(!rowOf('d')&&chat.title===active.title&&label.textContent===active.title,'filtered chat follows its watched title');
+ check(content.querySelector('input').value==='My own title','manual rename in progress is untouched');
+ content.querySelector('button.primary').click();await wait(30);
+ check(active.title==='My own title'&&label.textContent===active.title,'manual rename wins');
+ active.running=null;rev++;$('query').value='';draft.value='';fit();await sidebar();
  if(narrow())$('expand').click();
  rowOf('d').nextElementSibling.click();
  check(!$('chatMenu').hidden&&$('chatMenu').querySelectorAll('[role=menuitem]').length===4,'row actions');

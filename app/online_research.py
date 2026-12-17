@@ -44,7 +44,7 @@ class _PrivateJob(dict):
         return self.parent.get('cancel',False) if key=='cancel' else super().get(key,default)
 
 
-def _local(system,question,job,budget,*,deliberate=0):
+def _local(system,question,job,budget,*,deliberate=0,timeout=None):
     if job.get('cancel'):raise InterruptedError()
     config=features.config()
     body={**config.get('extra_body',{}),'model':config['model'],'temperature':0,
@@ -64,7 +64,7 @@ def _local(system,question,job,budget,*,deliberate=0):
         body.update(reasoning_effort='medium',reasoning_budget_tokens=thought,
                     max_tokens=budget+thought)
     private=_PrivateJob(job)
-    reply,calls=features.stream(body,private)
+    reply,calls=features.stream(body,private,timeout=timeout) if timeout is not None else features.stream(body,private)
     if calls or private.get('truncated'):return ''
     return reply.strip()
 

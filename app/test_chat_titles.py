@@ -1,5 +1,6 @@
 """Private first-message labels, with no engine, network or database needed."""
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 import chat_titles as titles
@@ -11,12 +12,22 @@ QUESTION = ('Can you explain how rainbows form when sunlight passes through tiny
 
 @patch('chat_titles.online_research._local')
 class TitleTests(unittest.TestCase):
-    def test_short_questions_are_deterministic(self, local):
-        for question in ('How are you?', 'How do I install Python 3.12?', 'Wat is dit?',
-                         'كيف يتكون قوس قزح؟', '你好，今天过得怎么样？', 'x' * 74):
-            self.assertEqual(titles.suggest(question, {}), question)
-        self.assertEqual(titles.suggest('  Two\n\twords   here ', {}), 'Two words here')
-        self.assertEqual(titles.suggest('', {}), 'New chat')
+    def test_short_questions_are_summarized_in_their_language(self, local):
+        for message, reply in [('My laptop keeps crashing', 'Troubleshooting laptop crashes'),
+                               ('How do I install Python 3.12?', 'Python 3.12 installation'),
+                               ('How are you?', 'Casual greeting'),
+                               ('Hoe maak ik zelf brood?', 'Zelf brood bakken'),
+                               ('كيف يتكون قوس قزح؟', 'تكوّن قوس قزح'),
+                               ('你好，今天过得怎么样？', '日常问候')]:
+            local.return_value = reply
+            self.assertEqual(titles.suggest(message, {}), reply)
+            self.assertIn(message, local.call_args.args[1])
+            self.assertEqual(local.call_args.kwargs['timeout'], 15)
+        self.assertEqual(local.call_count, 6)
+
+    def test_redacted_or_empty_messages_skip_inference(self, local):
+        for message in ('', '  ', 'api_key: abcdefgh', 'https://example.org'):
+            self.assertEqual(titles.suggest(message, {}), 'New chat')
         local.assert_not_called()
 
     def test_first_message_only(self, local):
@@ -104,7 +115,7 @@ class TitleTests(unittest.TestCase):
         local.return_value = 'Electric Bicycle vs. Electric Scooter Commute Comparison'
         self.assertEqual(titles.suggest(q, {}), local.return_value)
         self.assertLessEqual(len(local.call_args.args[1]), 1420)
-        self.assertNotIn('ENDMARK', local.call_args.args[1])
+        self.assertIn('ENDMARK', local.call_args.args[1])
 
 
 class LocalOnlyTests(unittest.TestCase):
@@ -121,6 +132,68 @@ class LocalOnlyTests(unittest.TestCase):
         self.assertIsNot(private, job)
         self.assertEqual(job['text'], 'Prior answer')
         search.assert_not_called()
+
+
+class TitleLifecycle(unittest.TestCase):
+    def setUp(self):
+        import chat, tempfile, threading
+        from pathlib import Path
+        self.chat = chat
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(chat, DB=root/'db.sqlite', lock=threading.Lock(), jobs={}))
+        self.enterContext(patch.multiple(chat.f, DATA=root, online=lambda: True,
+                                         config=lambda: {'model':'fixture','name':'Test','context':8192}))
+        self.enterContext(patch.object(chat, 'prepare_web', return_value=None))
+        self.model = self.enterContext(patch.object(chat.f, 'stream', return_value=('Fixture answer', [])))
+        self.namer = self.enterContext(patch.object(titles, 'suggest', return_value='Laptop startup troubleshooting'))
+        chat.init()
+        self.c = self.enterContext(closing(chat.connect()))
+
+    def send(self, **kw):
+        request = dict(text='Why will my laptop not start?', web='off', agents='off', tools=False)
+        request.update(kw)
+        ticket = self.chat.begin(self.c, request)
+        with self.chat.lock:
+            pass
+        job = self.chat.jobs[ticket['job']]
+        self.assertNotIn('error', job)
+        return ticket
+
+    def title(self, key):
+        return self.chat.sidebar(self.c, watch=key)['title']
+
+    def test_new_chat_named_before_answer_only_once(self):
+        def answer(body, job):
+            with closing(self.chat.connect()) as reader:
+                self.assertEqual(self.chat.sidebar(reader, watch=job['chat'])['title'], self.namer.return_value)
+            return 'Try the power supply.', []
+        self.model.side_effect = answer
+        ticket = self.send()
+        key = ticket['chat']
+        self.assertEqual(self.title(key), self.namer.return_value)
+        self.send(id=key, text='What next?')
+        self.send(id=key, retry=ticket['user'])
+        self.namer.assert_called_once()
+
+    def test_empty_placeholder_only_and_no_workflow_or_import_renames(self):
+        for key, title, source in [('p', 'Desktop session', 'local'), ('m', 'Chosen by me', 'local'),
+                                   ('i', 'New chat', 'chatgpt')]:
+            with self.c:
+                self.c.execute('INSERT INTO chats VALUES(?,?,NULL,1,1,?,NULL)', (key,title,source))
+            self.send(id=key)
+            self.assertEqual(self.title(key), self.namer.return_value if key=='p' else title)
+        self.send(_workflow=True)
+        self.namer.assert_called_once()
+
+    def test_manual_rename_wins_while_model_is_naming(self):
+        def rename(text, job):
+            with closing(self.chat.connect()) as db, db:
+                db.execute('UPDATE chats SET title=? WHERE id=?', ('Custom name', job['chat']))
+            return 'Model choice'
+        self.namer.side_effect = rename
+        ticket = self.send()
+        self.assertEqual(self.title(ticket['chat']), 'Custom name')
+        self.assertEqual(self.chat.jobs[ticket['job']]['text'], 'Fixture answer')
 
 
 if __name__ == '__main__':

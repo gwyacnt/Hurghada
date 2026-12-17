@@ -318,7 +318,7 @@ def online():
     try: return engine_request('models',2).status_code==200
     except requests.RequestException: return False
 
-def stream(body,job):
+def stream(body,job,*,timeout=360):
     started=time.monotonic()
     # This call alone. A later unmeasured tool turn must not inherit its predecessor.
     job.pop('_lastUsage',None)
@@ -328,7 +328,7 @@ def stream(body,job):
     end_marker=False
     request=dict(body,stream_options={'include_usage':True}) if body.get('stream') else body
     usage={}
-    with engine_request('chat/completions',360,request) as r:
+    with engine_request('chat/completions',timeout,request) as r:
         if r.status_code>=400:
             details=r.content[:8192].decode(errors='ignore').lower()
             if any(k in details for k in ['context length','exceeds the available','too many tokens','context size']): raise ValueError('This request exceeds the context window. Shorten it or attach a smaller excerpt.')

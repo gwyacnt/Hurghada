@@ -114,6 +114,8 @@ Use `./setup --help` for additional options. You can set `--prefix` to a separat
 
 ## Manage chats
 
+New chats briefly show a provisional label. The active local model summarizes the first request in its original language, including short questions and image or video prompts. Only the first message text is used for naming. The title appears in the sidebar and chat header. If the model is unavailable, the provisional label stays. Renaming a chat takes precedence over automatic naming. Follow-ups, retries, imports and scheduled runs keep their existing titles.
+
 Hover over a chat and select **…**, right-click it, or tap **…** on a phone. Choose **Pin chat** to keep it above projects, **Archive chat** to set it aside or **Delete chat** to remove it. Deletion requires confirmation and removes all local branches. It also removes the chat’s private images, videos, thumbnails, uploaded files, generated documents and imported attachment copies from disk. Files shared with another chat or the library are kept. If removal fails, the app reports it and retries at service startup. Original exports remain intact. Reimporting an export can restore its original messages, but cannot recover deleted local replies.
 
 For a **Titles only** entry, open it and choose **Remove title**. This only removes a placeholder from the local list.
@@ -167,7 +169,7 @@ Automatic research skips host-only questions, new attachments, image and video g
 
 ### Desktop access
 
-Click the access label below the message box or open **Settings and tools → Desktop**. Pick **This chat** for a single conversation or **Desktop default** for new and existing chats without their own setting. Select a level and apply it. **Use desktop default** removes a chat’s override. Access persists until you change it, including across app restarts. Fresh installations start in **Isolated** mode. A draft choice applies when the first message is sent. The chat takes its title from that message, with local summarization for long requests. An unsent access choice expires if the app is closed.
+Click the access label below the message box or open **Settings and tools → Desktop**. Pick **This chat** for a single conversation or **Desktop default** for new and existing chats without their own setting. Select a level and apply it. **Use desktop default** removes a chat’s override. Access persists until you change it, including across app restarts. Fresh installations start in **Isolated** mode. A draft choice applies when the first message is sent. An unsent access choice expires if the app is closed.
 
 | Level | What runs on your desktop |
 | --- | --- |

@@ -71,6 +71,7 @@ class PhotoRequest(unittest.TestCase):
         self.enterContext(patch.object(chat,'DB',self.home/'local.sqlite'))
         self.enterContext(patch.object(chat,'jobs',{}))
         self.enterContext(patch.object(chat,'lock',threading.Lock()))
+        name=self.enterContext(patch.object(chat.chat_titles,'suggest',return_value='Photo of Example Place'))
         self.enterContext(patch.object(f,'online',return_value=True))
         self.enterContext(patch.object(media_intent,'classify',return_value='PHOTO Example Place'))
         self.enterContext(patch.object(server.model_profiles,'read',return_value={'active':'normal','normal':'fixture'}))
@@ -87,6 +88,7 @@ class PhotoRequest(unittest.TestCase):
         self.assertNotIn('error',job)
         self.lookup.assert_called_once_with('Example Place',job)
         detail=server.api(db,'detail',dict(id=ticket['chat']))
+        self.assertEqual(detail['title'], name.return_value)
         reply=detail['messages'][-1]
         self.assertTrue(reply['trace']['photoLookup'])
         self.assertFalse(reply['trace'].get('picture'))
