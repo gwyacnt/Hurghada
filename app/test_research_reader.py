@@ -48,6 +48,36 @@ class Reader(unittest.TestCase):
         self.assertEqual(self.job['web']['dateUnknown'],1)
         self.assertEqual([c.args[0] for c in self.search.call_args_list],queries)
 
+        self.assertIsNone(self.search.call_args.kwargs.get('window'))
+
+    def test_window_discovery_hints_are_never_publication_evidence(self):
+        window = {'start':'2026-03-01','end':'2026-03-30'}
+        self.job.update(_publicationWindow=window)
+        self.search.return_value = [dict(hit(ROOT),priority=1,published='2026-03-08'),
+                                    dict(hit(EXTERNAL),priority=-1,published='2024-01-10')]
+        def response(url,*args):
+            meta='<meta property="article:published_time" content="2026-03-03">' if url==EXTERNAL else ''
+            return 'text/html',meta+'<title>Solar cycle</title><article><p>'+TEXT+'</p></article>'
+        self.request.side_effect=response
+        row, = self.collect(['solar cycle March 2026'])
+        self.assertEqual(row['url'], EXTERNAL)
+        self.assertEqual(row['published'],'2026-03-03')
+        self.assertNotIn('priority',row)
+        self.assertEqual(self.job['web']['dateUnknown'],1)
+        self.assertEqual(self.search.call_args.kwargs['window'],window)
+        self.assertEqual(self.search.call_count,1)
+        self.assertFalse(self.collect(['March 2026']))
+        self.assertEqual(self.search.call_count,1)
+
+    def test_dated_page_cannot_match_by_headline_and_year_alone(self):
+        self.job['_publicationWindow']={'start':'2026-03-01','end':'2026-03-30'}
+        self.search.return_value = [hit(ROOT)]
+        self.request.return_value = ('text/html','<meta property="article:published_time" content="2026-03-03">'
+                                    '<title>Solar cycle 2031</title><article><p>'
+                                    'A concert is planned for 2031 in the main city auditorium.</p></article>')
+        self.assertFalse(self.collect(['solar cycle 2031 March 2026']))
+        self.request.assert_called_once()
+
     def test_page_publication_survives_ranking_prompt_and_citation(self):
         self.search.return_value = [dict(hit(ROOT), published='2026-12-10')]
         self.request.return_value = ('text/html', '<meta property="article:published_time" '

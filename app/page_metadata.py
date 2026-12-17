@@ -223,10 +223,47 @@ def _plain(value, limit=160):
     return _clean(_CONTACT.sub(' ', value), limit)
 
 
-def _schema(soup):
+def _article(entity):
+    return any(isinstance(kind, str) and re.fullmatch(
+        r'(?:https?://schema\.org/)?(?:[A-Za-z]*Article|BlogPosting|LiveBlogPosting|Report)', kind)
+        for kind in _many(entity.get('@type'))[:12])
+
+
+def _page_ids(soup, url):
+    """Compare local document identifiers only. Never fetch a canonical or schema URL."""
+    def key(value):
+        if not isinstance(value, str) or not value.strip() or len(value) > 2048:
+            return None
+        try:
+            part = urlsplit(urljoin(url, value.strip()))
+            if (part.scheme not in ('http', 'https') or not part.hostname or part.username is not None
+                    or part.port not in (None, 80, 443)):
+                return None
+            return (part.hostname.removeprefix('www.'), part.path.rstrip('/'), part.query)
+        except ValueError:
+            return None
+
+    page = key(url)
+    identities = {page}
+    canonical = soup.find('link', rel='canonical', href=True)
+    alias = key(canonical['href']) if canonical else None
+    if page and alias and alias[0] == page[0]:
+        identities.add(alias)
+
+    def matches(value):
+        if isinstance(value, dict):
+            value = value.get('url') or value.get('@id')
+        target = key(value)
+        return bool(target and target in identities)
+    return matches
+
+
+def _schema(soup, url):
     """Use one unambiguous main entity. Resolve references within the page only."""
     nodes = []
     for tag in soup.find_all('script', type=re.compile(r'^application/ld\+json\b', re.I), limit=50):
+        if tag.find_parent(['aside', 'nav', 'footer', 'template', 'blockquote']):
+            continue
         raw = tag.string or ''
         if len(raw) > 800_000:
             continue
@@ -264,7 +301,22 @@ def _schema(soup):
                       and ref['@id'] != node.get('@id')}
         main = [n for n in nodes if n.get('@type') and
                 (not isinstance(n.get('@id'), str) or n['@id'] not in referenced)]
-    entity = main[0] if len(main) == 1 else {}
+    # Templates sometimes embed another article's dates, author, and headline.
+    # A sole Article object is not proof that it describes the fetched URL.
+    matches = _page_ids(soup, url)
+    candidates = []
+    for node in main:
+        if not _article(node):
+            continue
+        locations = [v for k in ('mainEntityOfPage', 'url') for v in _many(node.get(k))[:8]
+                     if isinstance(v, str) or isinstance(v, dict) and ('url' in v or '@id' in v)]
+        if locations and all(matches(v) for v in locations):
+            candidates.append(node)
+        elif not locations and len(main) == 1:
+            candidates.append(node)
+    entity = candidates[0] if len(candidates) == 1 else {}
+    if len(main) == 1 and not _article(main[0]):
+        entity = main[0]
     return entity, resolve
 
 
@@ -351,7 +403,7 @@ def _parse(url, html, query):
     soup = BeautifulSoup(html, 'html.parser')
     for tag in soup.select('nav, footer, style, noscript, template, iframe, svg, [hidden], [aria-hidden=true], del, s, strike'):
         tag.decompose()
-    entity, resolve = _schema(soup)
+    entity, resolve = _schema(soup, url)
     for tag in soup.find_all('script'):
         tag.decompose()
     if not entity:
@@ -362,6 +414,8 @@ def _parse(url, html, query):
         key = _str(tag.get('property') or tag.get('name')).casefold()
         if key and tag.get('content'):
             tags.setdefault(key, tag['content'])
+    if tags.get('og:url') and not _page_ids(soup, url)(tags['og:url']):
+        tags = {key: value for key, value in tags.items() if not key.startswith('og:')}
     heading = soup.find('h1') or soup.title
     title = (_plain(entity.get('headline') or entity.get('name')) or _plain(tags.get('og:title'))
              or (_plain(heading.get_text(' ', strip=True), 180) if heading else ''))

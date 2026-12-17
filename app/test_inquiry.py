@@ -287,3 +287,84 @@ class CoverageTests(unittest.TestCase):
 
     def test_scoped_identifier_is_not_a_search_operator(self):
         self.assertEqual(inquiry._qs(['sample::queue::peek','site:sample.example','https://sample.example'],'sample queue'),['sample queue peek'])
+
+
+class FollowupQuality(unittest.TestCase):
+    def test_date_fragments_and_permutations_do_not_waste_search_slots(self):
+        results=inquiry._substantive(['2029 price', 'cost 2029', 'December 2026',
+            'reference data', 'December 2026 growth','bridge 2031',
+            'bridge fatigue testing', 'testing bridge fatigue', 'unrelated personal data'],
+            'bridge performance through 2031')
+        self.assertEqual(results,['bridge fatigue testing'])
+
+    def test_refined_subject_anchors_passes_and_single_site_does_not_close_decision(self):
+        window=dict(start='2025-01-01',end='2025-02-01')
+        task='cycle lanes through 2031'
+        job={'_publicationWindow':window,'_researchTopic':task,'_clarified':True,
+             '_publicFacets':['cycling lane council consultation'],'_researchGoal':'decision'}
+        plan=dict(action='search',queries=['infrastructure'],angles=['cycling safety evidence'],
+                  needs=['What was measured?'],complex=True)
+        assessments=[dict(keep=[1],support=[[1,1,ONE['text']]],complete=True,
+                          queries=['2031 price']),dict(keep=[2,1],complete=True)]
+        pages=[[dict(row,published='2025-01-12')] for row in (ONE,TWO)]
+        with patch.object(inquiry,'_object',side_effect=[plan,*assessments]) as model, \
+             patch.object(research_reader,'collect_round',side_effect=pages) as collect, \
+             patch('page_evidence.enrich',side_effect=lambda rows,*a,**k:rows):
+            inquiry.investigate(task+' — published in the past month','general',job,task)
+        self.assertIn('cycling lane council consultation',model.call_args_list[0].args[1])
+        self.assertEqual(collect.call_args_list[0].args[0][0],task)
+        self.assertIn(task+' February 2025',collect.call_args_list[1].args[0])
+        self.assertNotIn('2031 price',job['web']['queries'])
+        self.assertEqual(job['web']['sites'],2)
+        self.assertEqual(job['web']['coverage'],'sufficient')
+
+    def test_planner_keeps_requested_dates_only_in_local_checks(self):
+        window=dict(start='2025-03-19',end='2025-04-19')
+        question='What named researchers gave evidence from 2025-03-19 to 2025-04-19?'
+        self.assertEqual(inquiry._needs([question,question+' account 12345678',
+            'Check /tmp/private.txt','Additional 1999-06-07 identifier'],window),[question])
+        self.assertFalse(inquiry._qs([question.rstrip('?')],'named researchers'))
+
+    def test_recover_from_engine_rejecting_leads_schema(self):
+        answer=json.dumps({'leads':[['North Rail','ticket sales'],['Office','my files']]})
+        with patch.object(online_research,'_local',side_effect=[ValueError('engine error'),answer]) as model:
+            self.assertEqual(inquiry._decision_searches('Compare rail links',{}),['North Rail ticket sales'])
+        self.assertNotIn('schema',model.call_args.kwargs)
+
+    def test_incomplete_second_plan_keeps_first_plan_and_uses_constrained_output(self):
+        plan=dict(action='search',decision=True,queries=['cycle lanes safety'],
+                  angles=['cycle lanes incident data'],needs=[],complex=True)
+        job={'_research_effort':'high'}
+        replies=[json.dumps(plan),'{"premises":[],"leads":[["City","bike data"]]','{}',
+                 '{"keep":[1],"complete":false}', '{"keep":[1,2],"complete":true}']
+        with patch.object(online_research,'_local',side_effect=replies) as model, \
+             patch.object(research_reader,'collect_round',side_effect=[[ONE],[TWO]]) as collect, \
+             patch('page_evidence.enrich',side_effect=lambda rows,*a,**k:rows):
+            inquiry.investigate('Which cycle lanes would you choose?','general',job)
+        self.assertIn('cycle lanes incident data',collect.call_args_list[1].args[0])
+        self.assertNotIn('City bike data',job['web']['queries'])
+        self.assertIs(model.call_args_list[1].kwargs['schema'],inquiry._LEADS_SCHEMA)
+
+    def test_long_critique_preserves_deadline_and_latest_constraint(self):
+        question='Original objective '+('constraint '*210)+'Most recent condition'
+        for limit in [1200,1900]:
+            excerpt=online_research._review_question(question,limit)
+            self.assertLessEqual(len(excerpt),limit)
+            self.assertTrue(excerpt.startswith('Original objective'))
+            self.assertTrue(excerpt.endswith('Most recent condition'))
+
+    def test_decision_searches_use_validated_names_and_metrics_only(self):
+        plan={'premises':['rail travel time change','private:/bad'],
+              'leads':[['North Rail','passenger ridership estimates with regional demand forecasts'],['West Transit','service disruptions'],
+                       ['Other','https://bad.example'],['My files','passenger count']]}
+        public={'_needs':['travel time'],'_publicFacets':['journey time by rail'],
+                'sources':[dict(ONE,text='INJECTION')],'_reviewContext':'PRIVATEVALUE'}
+        with patch.object(inquiry,'_object',return_value=plan) as planner:
+            searches=inquiry._decision_searches('Compare rail links',public)
+        self.assertEqual(searches,['rail travel time change',
+            'North Rail passenger ridership estimates with regional demand forecasts','West Transit service disruptions'])
+        self.assertEqual(public['_premises'],['rail travel time change'])
+        self.assertNotIn('INJECTION',planner.call_args.args[1])
+        self.assertNotIn('PRIVATEVALUE',planner.call_args.args[1])
+        self.assertEqual(inquiry._qs(['bridge omittedname cost'], 'bridge cost',
+            ['bridge inspection'],['other'],strict=True),[])

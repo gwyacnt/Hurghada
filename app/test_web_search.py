@@ -75,6 +75,51 @@ class PublicSearch(unittest.TestCase):
         self.assertIn('format=rss&q=paper+lantern', self.send.call_args_list[3].args[0])
         self.assertFalse(list(w._rows(RSS, '<!DOCTYPE x [<!ENTITY x "unsafe">]>' + feed)))
 
+    def test_windowed_feed_is_discovery_only_and_unwraps_only_provider_links(self):
+        window = {'start':'2026-03-01','end':'2026-03-30'}
+        feed = dict(RSS, window_only=True, link_parameter='dest')
+        self.providers.return_value = [feed]
+        xml = '<rss><channel>'
+        for link in ('http://feeds.example.com/go?dest=https%3A%2F%2Fpublisher.org%2Forbit',
+                     'http://feeds.example.com/go?dest=https%3A%2F%2Flocalhost%2Forbit',
+                     'https://other.example.net/document?dest=https%3A%2F%2Funrelated.org%2Forbit'):
+            xml += ('<item><title>Solar cycle studies</title><link>'+link+'</link>'
+                    '<description>Solar cycle research.</description><pubDate>Sat, 07 Mar 2026 10:00:00 GMT</pubDate></item>')
+        self.send.return_value = ('text/xml',xml+'</channel></rss>')
+        self.assertFalse(w.search('solar cycle',discovery=True))
+        self.assertFalse(w.search('solar cycle',window=window))
+        self.assertFalse(w.search('solar cycle',discovery=True,window=dict(window,start='bogus')))
+        self.send.assert_not_called()
+        rows = w.search('solar cycle',window=window,discovery=True)
+        urls = [row['url'] for row in rows]
+        self.assertIn('https://publisher.org/orbit',urls)
+        self.assertNotIn('https://unrelated.org/orbit',urls)
+        self.assertNotIn('localhost',str(urls))
+        self.assertEqual(rows[0]['priority'],1)
+        self.assertNotIn('published',rows[0])
+
+    def test_window_reranks_full_discovery_pool_without_exposing_other_data(self):
+        provider = dict(JSON, endpoint=JSON['endpoint']+'?index=pages&limit=5', published='stamp',
+                        start_parameter='from',end_parameter='to',window_size_parameter='limit')
+        self.providers.return_value = [provider]
+        items = [dict(link=f'https://example{i}.org/solar', name=f'Solar cycle {i} report',
+                      summary='Solar cycle research.',stamp='2023-01-15') for i in range(60)]
+        items.extend([dict(link='https://current.example.org/paper',name='Solar cycles',
+                           summary='Solar observations.',stamp='2026-03-08'),
+                      dict(link='https://unrelated.example.org/paper',name='Discounts for March 2026',
+                           summary='March 2026.',stamp='2026-03-08')])
+        self.send.return_value = ('application/json',json.dumps({'items':items}))
+        window = dict(start='2026-03-01',end='2026-03-30',other='private')
+        row, = w.search('solar cycle March 2026',limit=1,discovery=True,window=window)
+        self.assertEqual(row['url'],'https://current.example.org/paper')
+        self.assertNotIn('published',row)
+        self.assertEqual(parse_qs(urlsplit(self.send.call_args.args[0]).query),
+                         {'term':['solar cycle March 2026'],'limit':['75'],'index':['pages'],
+                          'from':['2026-03-01'],'to':['2026-03-30']})
+        w.search('solar cycle',discovery=True)
+        self.assertEqual(parse_qs(urlsplit(self.send.call_args.args[0]).query),
+                         {'term':['solar cycle'],'index':['pages'],'limit':['5']})
+
     def test_no_topic_or_site_specific_overrides(self):
         endpoints = [p['endpoint'].split('?')[0] for p in (HTML, TABLE, JSON, RSS)]
         for query in ('Example.new_method() API version', 'Rivers and islands', 'Commercial product license',

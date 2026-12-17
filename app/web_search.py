@@ -1,6 +1,9 @@
 """Uncredentialed general search. No chat access, redirects, result fetching or on-disk logging."""
 from __future__ import annotations
 
+import calendar
+from datetime import date
+from email.utils import parsedate_to_datetime
 import html
 from http.client import HTTPException
 import json
@@ -58,7 +61,32 @@ def _providers():
     return valid
 
 
-def _get(provider, query, deadline, state):
+def _date(value):
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    return ''
+
+
+def _window_endpoint(endpoint, provider, window):
+    """Keep the original provider origin and pacing key. Only add validated calendar dates."""
+    parts = urlsplit(endpoint)
+    fields = {}
+    for key, value in (('start_parameter', window['start']), ('end_parameter', window['end']),
+                       ('window_size_parameter', '75')):
+        param = provider.get(key)
+        if isinstance(param, str) and re.fullmatch(r'[\w-]{1,32}', param) and param != provider.get('parameter', 'q'):
+            fields[param] = value
+    if not fields:
+        return endpoint
+    kept = [pair for pair in parts.query.split('&') if pair and pair.split('=')[0] not in fields]
+    return parts._replace(query='&'.join(kept + [urlencode(fields)])).geturl()
+
+
+def _get(provider, query, deadline, state, window=None):
     endpoint = provider['endpoint']
     with _LOCK:
         now = time.monotonic()
@@ -77,8 +105,9 @@ def _get(provider, query, deadline, state):
         with _LOCK:
             if time.monotonic() >= deadline or time.monotonic() < _COOLDOWN.get(endpoint, 0):
                 return ''
-    suffix = '&' if urlsplit(endpoint).query else '?'
-    url = endpoint + suffix + urlencode({provider.get('parameter', 'q'): query})
+    target = _window_endpoint(endpoint, provider, window) if window else endpoint
+    suffix = '&' if urlsplit(target).query else '?'
+    url = target + suffix + urlencode({provider.get('parameter', 'q'): query})
     if not _public_url(url):
         return ''
     state.clear()
@@ -110,7 +139,7 @@ def _direct_link(provider, href):
         return ''
 
 
-def _rows(provider, body):
+def _rows(provider, body, dated=False):
     """Decode organic results from the configured provider response, never from chat content."""
     if provider['format'] == 'html':
         soup = BeautifulSoup(body, 'html.parser')
@@ -126,15 +155,27 @@ def _rows(provider, body):
         data = json.loads(body)
         items = data.get(provider.get('results', 'results')) if isinstance(data, dict) else data
         if isinstance(items, list):
-            for item in items[:50]:
+            for item in items[:100 if dated else 50]:
                 if isinstance(item, dict):
-                    yield tuple(item.get(provider.get(field, field)) for field in ('title', 'url', 'snippet'))
+                    row = tuple(item.get(provider.get(field, field)) for field in ('title', 'url', 'snippet'))
+                    yield (*row, _date(item.get(provider.get('published')))) if dated else row
     elif provider['format'] == 'rss':
         if re.search(r'<!\s*(?:DOCTYPE|ENTITY)', body, re.I):
             return
         for item in ElementTree.fromstring(body).findall('./channel/item')[:30]:
             snippet = re.sub(r'<[^>]{0,300}>', ' ', item.findtext('description') or '')
-            yield item.findtext('title'), item.findtext('link'), html.unescape(snippet)
+            link = item.findtext('link')
+            if provider.get('link_parameter'):
+                link = _direct_link(provider, link)
+            row = (item.findtext('title'), link, html.unescape(snippet))
+            if dated:
+                try:
+                    day = parsedate_to_datetime((item.findtext('pubDate') or '')[:100]).date().isoformat()
+                except (TypeError, ValueError, OverflowError):
+                    day = ''
+                yield (*row, day)
+            else:
+                yield row
 
 
 def _words(text):
@@ -156,14 +197,33 @@ def _subject(query):
     return ' '.join(words) or query
 
 
-def _rank(rows, words, limit, query='', discovery=False):
-    words = _words(_subject(query)) or words
-    wanted = set(words)
+def _subject_text(query, window):
+    # A planner may append a month for indexes without date support. Don't let
+    # calendar terms stand in for the subject, or drop an unrelated target year.
+    if not window:
+        return query
+    parts = query.rsplit(' ', 2)
+    if (len(parts) >= 2 and parts[-2].casefold() in {m.casefold() for m in calendar.month_name[1:]}
+            and len(parts[-1]) == 4 and parts[-1].isdecimal()
+            and window['start'][:4] <= parts[-1] <= window['end'][:4]):
+        return parts[0] if len(parts) == 3 else ''
+    return query
+
+
+def _rank(rows, words, limit, query='', discovery=False, window=None):
+    words = _words(_subject(_subject_text(query, window))) or words
+
+    def roots(tokens):
+        if not window:
+            return set(tokens)
+        return {s[:-1] if len(s) >= 5 and s.endswith('s') and not s.endswith('ss') else s for s in tokens}
+
+    wanted = roots(words)
     framing = {'latest', 'current', 'today', 'currently', 'newest', 'official', 'reference',
                'documentation', 'manual', 'recent', 'recently', 'overview', 'guide'}
     anchors = wanted - framing
-    seen, titles, hosts, ranked = set(), set(), {}, []
-    for pos, (title, url, text) in enumerate(rows):
+    seen, titles, hosts, ranked = set(), {}, {}, []
+    for pos, (title, url, text, *dates) in enumerate(rows):
         # Older indexes sometimes store only the cleartext form of an address.
         # A proposed HTTPS equivalent must pass a real page read before any use.
         proposed = discovery and isinstance(url, str) and url.lower().startswith('http://')
@@ -180,11 +240,13 @@ def _rank(rows, words, limit, query='', discovery=False):
             r'(?:utm_\w+|gclid|fbclid|msclkid)=', pair, re.I))
         url = urlunsplit(('https', u.netloc, u.path, params, u.fragment))
         key = (host, u.path.rstrip('/'), params)
-        title_words = set(_words(title))
-        hits = wanted & (title_words | set(_words(text + ' ' + unquote(u.path + ' ' + u.fragment) + ' ' + host)))
+        title_words = roots(_words(title))
+        hits = wanted & (title_words | roots(_words(text + ' ' + unquote(u.path + ' ' + u.fragment) + ' ' + host)))
         if wanted and len(hits) < min(5, max(1, math.ceil(len(wanted) * .55))):
             continue
         if anchors and not anchors & hits:
+            continue
+        if window and not any(not term.isdecimal() for term in hits):
             continue
         authority = host.endswith(('.gov', '.edu', '.gov.uk', '.ac.uk', '.int')) or _documentation(url)
         score = (len(hits) + .45 * len(wanted & title_words)) / max(1, len(wanted))
@@ -195,16 +257,23 @@ def _rank(rows, words, limit, query='', discovery=False):
         if any(len(w) >= 4 and w in host.split('.')[:-1] for w in wanted):
             score += .15
         lead = proposed or not text
-        ranked.append((score, key, {'title': title, 'url': url, 'text': '' if lead else text,
-                                    'kind': 'lead' if lead else 'search'}))
+        row = {'title': title, 'url': url, 'text': '' if lead else text, 'kind': 'lead' if lead else 'search'}
+        if window and dates and dates[0]:
+            # Discovery priority only. A feed's date or crawl time cannot be cited.
+            row['priority'] = 1 if window['start'] <= dates[0] <= window['end'] else -1
+            score += row['priority'] * .95
+        ranked.append((score, key, row))
     result = []
     for _, key, row in sorted(ranked, key=lambda x: -x[0]):
         host = key[0]
         title = row['title'].casefold()
-        if key in seen or title in titles or hosts.get(host, 0) >= 3:
+        # A syndicated version may be the only readable copy. The reader
+        # deduplicates actual text after the pages have been checked.
+        copies = titles.setdefault(title, set())
+        if key in seen or host in copies or len(copies) >= (2 if window else 1) or hosts.get(host, 0) >= 3:
             continue
         seen.add(key)
-        titles.add(title)
+        copies.add(host)
         hosts[host] = hosts.get(host, 0) + 1
         result.append(row)
         if len(result) == limit:
@@ -212,8 +281,12 @@ def _rank(rows, words, limit, query='', discovery=False):
     return result
 
 
-def _lookup(query, limit, deadline, result, state, cancel, discovery):
-    providers = _providers()
+def _lookup(query, limit, deadline, result, state, cancel, discovery, window):
+    providers = [p for p in _providers() if window or not p.get('window_only')]
+    # Dated research should not stop at five hits from an undated index.
+    # Respect configuration order and collect the enabled date-aware providers.
+    last_dated = max((i for i, p in enumerate(providers) if window and
+                      (p.get('window_only') or p.get('start_parameter') or p.get('published'))), default=0)
     rows = []
     for index, provider in enumerate(providers):
         remaining = deadline - time.monotonic()
@@ -221,18 +294,18 @@ def _lookup(query, limit, deadline, result, state, cancel, discovery):
             break
         cutoff = deadline if index == len(providers) - 1 else deadline - remaining * .3
         try:
-            body = _get(provider, query, cutoff, state)
+            body = _get(provider, query, cutoff, state, window)
             if body and time.monotonic() < deadline and not (cancel and cancel()):
-                rows.extend(_rows(provider, body))
-                result[:] = _rank(rows, _words(query), limit, query, discovery)
-            if len(result) >= min(limit, 5):
+                rows.extend(_rows(provider, body, bool(window)))
+                result[:] = _rank(rows, _words(query), limit, query, discovery, window)
+            if len(result) >= min(limit, 5) and index >= last_dated:
                 break
         except (HTTPException, OSError, ValueError, UnicodeError, RecursionError, KeyError, TypeError,
                 ElementTree.ParseError, zlib.error, SyntaxError, AssertionError):
             continue
 
 
-def search(query, limit=8, timeout=8, *, cancel=None, discovery=False):
+def search(query, limit=8, timeout=8, *, cancel=None, discovery=False, window=None):
     """Return organic results. Only the reader can opt into non-citable, HTTPS-only leads."""
     if not isinstance(query, str) or len(query) > 350 or type(limit) is not int or limit <= 0:
         return []
@@ -240,6 +313,9 @@ def search(query, limit=8, timeout=8, *, cancel=None, discovery=False):
     if (not query or not re.search(r'\w', query) or type(timeout) not in (int, float)
             or not 0 < timeout < math.inf or (cancel and cancel())):
         return []
+    if not (discovery and isinstance(window, dict) and _date(window.get('start')) and
+            _date(window.get('end')) and window['start'] <= window['end']):
+        window = None
     deadline = time.monotonic() + min(timeout, 12.0)
     if not _SLOTS.acquire(blocking=False):
         return []
@@ -247,7 +323,7 @@ def search(query, limit=8, timeout=8, *, cancel=None, discovery=False):
 
     def request():
         try:
-            _lookup(query, min(limit, 10), deadline, result, state, cancel, discovery)
+            _lookup(query, min(limit, 10), deadline, result, state, cancel, discovery, window)
         finally:
             _SLOTS.release()
 

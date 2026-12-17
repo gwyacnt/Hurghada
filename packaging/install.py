@@ -265,6 +265,12 @@ engine/llama-start.sh engine/select.sh engine/staging/bootstrap.sh engine/stagin
 engine/start.sh engine/strata-start.sh fallback.sh integration.py phone-access.sh
 """.split())
 
+# Update only byte-identical bundled defaults. An edited list, including
+# an empty list that disables providers, is always the user's choice.
+_PREVIOUS_SEARCH_CONFIGS = frozenset({
+    '62641fa768b03f0ae5121d520663363922d8931097fbd7a8e59feaca4b8ba97e',
+})
+
 def stage(root):
     check_prefix(root)
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -289,7 +295,8 @@ def stage(root):
         p=SRC/rel;dest=root/rel
         if p.is_symlink() or not p.resolve().is_relative_to(SRC) or not dest.resolve().is_relative_to(root):raise SystemExit("Unsafe manifest entry.")
         if rel == "search_providers.json" and dest.is_file() and not dest.is_symlink():
-            continue
+            if digest(dest) not in _PREVIOUS_SEARCH_CONFIGS:
+                continue
         dest.parent.mkdir(parents=True,exist_ok=True)
         text=p.read_text()
         if rel in INTEGRATION:text=text.replace("@APP_DIR@",str(root))

@@ -473,6 +473,7 @@ def build_context(c,cid,mid,d,job):
         system+='\nThe evidence check found only partial support. Provide the supported findings and clearly identify the gaps. Do not fill missing details, dates, numbers or conditions from memory. Use general reasoning only where the assumptions and derivation are explicit.'
     if job.get('web',{}).get('status')=='skipped':
         system+='\nThis request did not produce a safe public lookup. Explain this accurately when relevant. Never claim the whole session lacks internet access. Do not invent current prices or dates.'
+    if sources:system+='\n'+online_research.guidance(job)
     if sources:system+='\nHurghada supplied online research for this turn. Explain what the evidence establishes, what remains unknown, and why. Preserve the user’s constraints throughout. Do not infer more than a source states. Answer the exact terms asked, even if a different question is more common. Do not silently substitute a similar term or infer equivalence from similar names. Address each part in proportion to its importance. Prefer a short direct explanation, a worked example or a comparison table to repeated caveats. Use the requested format. An unverified premise is not a reason to omit well-supported context. Do not expand an abbreviation unless certain of every word.'
     window=job.get('web',{}).get('publicationWindow')
     if window:
@@ -794,6 +795,8 @@ def prepare_web(c,cid,mid,d,job):
         try:
             job['_research_effort']=pref.get('effort','high')
             job['_reviewQueries']=mode=='research' and d.get('planReview') is True
+            if topic and not job['_reviewQueries']:
+                research_context.scope_followup(c,cid,row['parent_id'],row['content'],job)
             try:inquiry.investigate(question,mode,job,topic)
             finally:job.pop('searchPlan',None)
             if topic and job.get('web',{}).get('query'):

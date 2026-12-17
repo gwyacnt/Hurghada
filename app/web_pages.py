@@ -159,12 +159,13 @@ def _references(page, url, query):
 
 
 _PUBLICATION_KEYS = frozenset({
-    'article:published_time', 'og:published_time', 'datepublished', 'pubdate',
-    'publishdate', 'publication_date', 'citation_publication_date', 'citation_online_date',
+    'article:published_time', 'og:published_time', 'og:article:published_time', 'datepublished', 'pubdate',
+    'publishdate', 'date_published', 'published_at', 'publication_date', 'publicationdate',
+    'citation_publication_date', 'citation_online_date',
     'dc.date.issued', 'dcterms.issued', 'prism.publicationdate',
 })
 _PUBLISHED_LABEL = re.compile(
-    r'^\s*(?:(?:first |originally )?published(?: online)?(?: on)?|publication date|'
+    r'^\s*(?:(?:first |originally )?published(?: online)?(?: on)?|first publication|publication date|'
     r'date (?:of publication|published))\b\s*[:–-]?\s*', re.I)
 _MONTHS = {label: n for n, word in enumerate(
     'january february march april may june july august september october november december'.split(), 1)
@@ -184,7 +185,11 @@ def _calendar_day(raw):
         numeric = re.fullmatch(r'([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})', value)
         if numeric:
             return date(int(numeric[1]), int(numeric[3]), int(numeric[4])).isoformat()
-        named = re.fullmatch(r'(?:(\d{1,2}) ([a-z]{3,9})\.?|([a-z]{3,9})\.? (\d{1,2})),? (\d{4})', value)
+        named = re.fullmatch(
+            r'(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]{0,6},? )?'
+            r'(?:(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3,9})\.?|([a-z]{3,9})\.? (\d{1,2})(?:st|nd|rd|th)?),? (\d{4})'
+            r'(?:,? (?:at )?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: ?[ap]\.?m\.?)?'
+            r'(?: (?:[a-z]{2,5}|[+-]\d{2}:?\d{2}))?)?', value)
         if named:
             return date(int(named[5]), _MONTHS[named[2] or named[3]], int(named[1] or named[4])).isoformat()
     except (ValueError, KeyError):
@@ -192,46 +197,73 @@ def _calendar_day(raw):
     return None
 
 
-def _article_dates(soup):
+def _article_dates(soup, url):
     """Read page-level metadata before stripping scripts. Never execute them."""
-    from page_metadata import _schema
+    from page_metadata import _article, _page_ids, _schema
+    og = soup.find('meta', property='og:url', content=True)
+    graph_matches = not og or _page_ids(soup, url)(og['content'])
     for tag in soup.find_all('meta', limit=400):
         keys = {str(tag.get(attr, '')).casefold().strip() for attr in ('property', 'name', 'itemprop')}
-        if keys & _PUBLICATION_KEYS and not tag.find_parent(['aside', 'nav', 'footer', 'template']):
-            yield _calendar_day(tag.get('content'))
+        if not keys & _PUBLICATION_KEYS:
+            continue
+        if not graph_matches and any(k.startswith(('og:', 'article:')) for k in keys):
+            continue
+        if tag.find_parent(['aside', 'nav', 'footer', 'template', 'blockquote', 'article', 'li']):
+            continue
+        if tag.find_parent(attrs={'itemscope': True}):
+            continue
+        yield _calendar_day(tag.get('content'))
     # The structured-page reader resolves mainEntity and @graph locally and
     # declines ambiguous graphs. Avoid unrelated embedded comments or products.
-    entity, _ = _schema(soup)
-    types = entity.get('@type')
-    for kind in (types if isinstance(types, list) else [types]):
-        if isinstance(kind, str) and re.fullmatch(
-                r'(?:https?://schema\.org/)?(?:[A-Za-z]*Article|BlogPosting|LiveBlogPosting|Report)', kind):
-            yield _calendar_day(entity.get('datePublished'))
-            break
+    entity, _ = _schema(soup, url)
+    if _article(entity):
+        yield _calendar_day(entity.get('datePublished'))
 
 
 def _byline_dates(main):
     # A time element can be an event, comment or revision. Require an explicit
     # publication field or publication label within the article's byline.
-    articles = main.find_all('article', limit=2)
+    from page_metadata import _article
+
+    def in_article(tag):
+        scope = tag.find_parent(attrs={'itemscope': True, 'itemtype': True})
+        return scope is None or _article({'@type': scope['itemtype'].split()})
+
+    def revision(tag):
+        return ('datemodified' in str(tag.get('itemprop', '')).casefold().split() or
+                bool(set(tag.get('class', [])) & {'modified', 'last-modified', 'date-modified'}))
+
+    articles = main.find_all('article', limit=2) if main.name != 'article' else []
     if len(articles) > 1:
         return
     root = articles[0] if articles else main
-    for tag in root.find_all(['time', 'span', 'data'], limit=160):
+    for tag in root.find_all(['time', 'span', 'data', 'meta'], limit=160):
         if tag.find_parent(['aside', 'blockquote', 'li', 'footer', 'nav']):
             continue
+        if not in_article(tag) or revision(tag):
+            continue
         if ('datepublished' in str(tag.get('itemprop', '')).casefold().split()
-                or tag.name == 'time' and (tag.has_attr('pubdate') or 'published' in tag.get('class', []))):
+                or tag.name == 'time' and (tag.has_attr('pubdate') or
+                                           set(tag.get('class', [])) & {'published', 'date-published', 'publish-date'})):
             yield _calendar_day(tag.get('datetime') or tag.get('content') or tag.get_text(' ', strip=True))
     for node in root.find_all(string=_PUBLISHED_LABEL, limit=8):
-        if node.find_parent(['blockquote', 'li', 'table', 'pre', 'code', 'figure', 'a', 's', 'del']):
+        if (not in_article(node) or revision(node.parent)
+                or node.find_parent(['blockquote', 'li', 'table', 'pre', 'code', 'figure', 'a', 's', 'del'])):
             continue
         value = _PUBLISHED_LABEL.sub('', str(node)).strip()
+        if not value and node.parent.name in ('strong', 'b', 'span', 'em', 'label'):
+            text = node.parent.next_sibling
+            if isinstance(text, str):
+                value = text.strip().lstrip(':').strip()
         if not value:
             sibling = node.find_next_sibling() or node.parent.find_next_sibling()
-            if sibling and sibling.name in ('time', 'span', 'strong', 'b'):
+            if sibling and sibling.name in ('time', 'span', 'strong', 'b') and not revision(sibling):
                 value = sibling.get('datetime') or sibling.get_text(' ', strip=True)
-        yield _calendar_day(value)
+        # A revision beside the original byline is never the publication date.
+        if len(value) <= 240:
+            value = re.split(r'\b(?:last )?(?:updated|modified|revised)\b', value,
+                             maxsplit=1, flags=re.I)[0].rstrip(' \t\n|·,–-')
+            yield _calendar_day(value)
 
 
 def _extract(url, mime, document, query, references=None):
@@ -254,18 +286,31 @@ def _extract(url, mime, document, query, references=None):
         if document.count('<') > 90_000:
             return None
         soup = BeautifulSoup(document, 'html.parser')
-        published.update(_article_dates(soup))
+        published.update(_article_dates(soup, url))
         for node in soup.select('footer, script, style, form, noscript, template, '
                                 'svg, iframe, canvas, [hidden], [aria-hidden=true]'):
             node.decompose()
         if references is not None:
             references.extend(_references(soup, url, query))
-        for node in soup.select('nav, aside, [role=navigation], [role=menu], [role=menubar], [role=tree]'):
+        for node in soup.select('nav, aside, [role=navigation], [role=menu], [role=menubar], [role=tree], '
+                                '[role=contentinfo], [role=complementary], [role=search], '
+                                '.related-posts, .related-articles, .advertisement, .comment-list, .cookie-banner'):
             node.decompose()
         heading = soup.title or soup.find('h1')
         if heading:
             title = heading.get_text(' ', strip=True) or title
-        main = soup.find('main') or soup.find('article') or soup.find(role='main') or soup.body or soup
+        main = soup.find('main') or soup.find(role='main') or soup.body or soup
+        # Prefer the article owning the page heading. Do not mix in adjacent
+        # recommendations, comments, or a more recent date from an article card.
+        headings = main.find_all('h1', limit=2)
+        article = headings[0].find_parent('article') if len(headings) == 1 else None
+        if not article and main.name not in ('main', 'article') and main.get('role') != 'main':
+            articles = main.find_all('article', limit=2)
+            article = articles[0] if len(articles) == 1 else None
+        if article:
+            main = article
+            for other in main.find_all('article'):
+                other.decompose()
         published.update(_byline_dates(main))
         fragment = unquote(urlsplit(url).fragment)
         anchor = main.find(id=fragment) if fragment else None

@@ -69,6 +69,8 @@ class Pages(unittest.TestCase):
                 '<meta property="article:published_time" content="2026-02-29">',
                 '<meta name="date" content="2026-02-01">',
                 '<time datetime="2026-02-28">January</time>',
+                '<p>Published: <time itemprop="dateModified" datetime="2026-02-28">Last update</time></p>',
+                '<section itemscope itemtype="https://schema.org/Comment">Published February 28, 2026</section>',
                 '<script type="application/ld+json">{"@type":"Article","dateModified":"2026-02-28"}</script>',
                 '<script type="application/ld+json">{"@type":"Person","datePublished":"2026-02-28"}</script>',
                 '<script type="application/ld+json">{"@type":"Article","datePublished":"2026-02-28"</script>',
@@ -79,6 +81,46 @@ class Pages(unittest.TestCase):
             with self.subTest(markup=markup):
                 row = pages._extract(URL, 'text/html', markup + '<p>' + BODY + '</p>', '')
                 self.assertNotIn('published', row)
+
+    def test_date_belongs_to_the_article_being_read(self):
+        body = '<main><article><h1>Test report</h1><p>' + BODY + '</p></article></main>'
+        for extra in (
+                '<script type="application/ld+json">{"@type":"Article","url":"/different",'
+                '"datePublished":"2026-03-19"}</script>',
+                '<script type="application/ld+json">{"@type":"Article","mainEntityOfPage":'
+                '{"@id":"https://docs.example.org/other#webpage"},"datePublished":"2026-03-19"}</script>',
+                '<meta property="og:url" content="/elsewhere">'
+                '<meta property="article:published_time" content="2026-03-19">',
+                '<article><meta itemprop="datePublished" content="2026-03-19"></article>',
+                '<div itemscope itemtype="https://schema.org/Comment">'
+                '<meta itemprop="datePublished" content="2026-03-19"></div>'):
+            with self.subTest(extra=extra):
+                row = pages._extract(URL, 'text/html', extra + body, 'documentation')
+                self.assertNotIn('published', row)
+
+    def test_labeled_dates_with_clock_and_adjacent_revisions(self):
+        for markup in [
+                '<p>Published: Monday, March 2, 2026 at 3:10 PM EST | Updated March 7, 2026</p>',
+                '<p><strong>Published:</strong> 2nd March 2026, 15:10 GMT</p>',
+                '<p>Originally published: Mar. 2, 2026 – Last updated: March 9, 2026</p>',
+                '<meta name="published_at" content="2026-03-02T18:09:10+02:00">',
+                '<time class="publish-date" datetime="2026-03-02">March 2, 2026</time>']:
+            with self.subTest(markup=markup):
+                row = pages._extract(URL, 'text/html', markup + '<p>' + BODY + '</p>', '')
+                self.assertEqual(row.get('published'), '2026-03-02')
+
+    def test_ignore_dates_and_passages_in_other_stories(self):
+        other = ('<article><meta itemprop="datePublished" content="2026-09-10">'
+                 '<p>Unrelated title mentions this topic many times in a teaser.</p></article>')
+        html = ('<main>' + other + '<article><h1>Research</h1>'
+                '<time itemprop="datePublished" datetime="2024-06-05"></time>'
+                '<p>' + BODY + '</p>' + other +
+                '<div role="complementary"><p>Unrelated newsletter subscription promotion.</p></div>'
+                '<div class="comment-list"><p>Published: 2026-11-06</p></div></article></main>')
+        row = pages._extract(URL, 'text/html', html, 'Unrelated title newsletter')
+        self.assertEqual(row['published'], '2024-06-05')
+        self.assertIn(BODY, row['text'])
+        self.assertNotIn('Unrelated', row['text'])
 
     def test_pinned_verified_no_user_context(self):
         url = URL + '?topic=batteries#section'

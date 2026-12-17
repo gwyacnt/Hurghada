@@ -35,6 +35,13 @@ class WorkflowTurns(unittest.TestCase):
         self.enterContext(patch.multiple(f, ROOT=self.home, DATA=data, GENERATED=data/'generated'))
         def mock(module, name, **options):
             return self.enterContext(patch.object(module, name, **options))
+        # chat.run releases the generation lock before tasks.finished writes
+        # failed turns. Keep the fixture and its DB alive through that write.
+        run = chat.run
+        def tracked_run(*args):
+            self.addCleanup(threading.current_thread().join, 5)
+            return run(*args)
+        mock(chat, 'run', new=tracked_run)
         mock(f, 'config', return_value=dict(model='fixture', name='Test model', context=8192, tools=True))
         mock(f, 'online', return_value=True)
         mock(f, 'service', return_value=False)

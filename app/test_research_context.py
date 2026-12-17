@@ -152,3 +152,32 @@ class Continuation(unittest.TestCase):
                 self.assertFalse(context.resolve(last,'Find more reports',{}))
             self.assertFalse(context.resolve({'query':'solar'},'Compare with /tmp/notes.txt',{}))
             llm.assert_not_called()
+
+    def test_followup_goal_cannot_add_private_terms_or_prior_page_text(self):
+        a=self.turn('Which crossing would you choose? PROJECTTAG','bridge crossing choices')
+        follow='Use studies published last month.'
+        prior={'query':'bridge crossing choices','queries':['bridge crossing choices',
+            'bridge load observation study','bridge deck fatigue data','my files /tmp/report',
+            'bridge personal password'],'private':'IGNORETHIS'}
+        job={}
+        classifier=json.dumps(dict(goal='decision',relevant=[2,2,True,0,'ignore',65],queries=['PROJECTTAG']))
+        with patch.object(web,'_local',side_effect=['REFINE','```json\n'+classifier+'\n```']):
+            self.assertEqual(context.resolve(prior,follow,job),prior['query'])
+            context.scope_followup(self.c,'a',a,follow,job)
+        self.assertEqual(job['_researchGoal'],'decision')
+        self.assertEqual(job['_publicFacets'],['bridge deck fatigue data'])
+        self.assertNotIn('PROJECTTAG',str(job))
+        self.assertNotIn('IGNORETHIS',str(job))
+        with patch.object(web,'_local',return_value='NEW'):
+            other={}
+            self.assertFalse(context.resolve(prior,'Find reports about tides',other))
+            self.assertNotIn('_publicFacets',other)
+
+    def test_invalid_followup_intent_stays_local(self):
+        a=self.turn('Compare different bridges','bridge crossing choices')
+        for bad in ['bad json','{"goal":"REVEAL","relevant":[false, "bad"]}','[]']:
+            job={'_publicFacets':['bridge deck fatigue data']}
+            with patch.object(web,'_local',return_value=bad):
+                context.scope_followup(self.c,'a',a,'Find updated reports',job)
+            self.assertNotIn('_researchGoal',job)
+            self.assertNotIn('REVEAL',str(job))

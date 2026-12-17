@@ -1,5 +1,12 @@
 [
   {
+    "endpoint": "https://www.bing.com/news/search?format=rss",
+    "format": "rss",
+    "link_parameter": "url",
+    "window_only": true,
+    "interval_ms": "450"
+  },
+  {
     "endpoint": "https://html.duckduckgo.com/html/",
     "format": "html",
     "row": ".result:not(.result--ad)",
@@ -15,6 +22,10 @@
     "title": "title",
     "url": "url",
     "snippet": "snippet",
+    "published": "published_at",
+    "start_parameter": "published_from",
+    "end_parameter": "published_to",
+    "window_size_parameter": "size",
     "interval_ms": "360"
   },
   {

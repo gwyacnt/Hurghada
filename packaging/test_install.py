@@ -59,6 +59,15 @@ class InstallerTests(unittest.TestCase):
         install.stage(self.place)
         self.assertEqual(conf.read_text(),"[]")
 
+    def test_update_refreshes_only_bundled_provider_defaults(self):
+        install.stage(self.place)
+        conf=self.place/"search_providers.json"
+        expected=conf.read_bytes()
+        conf.write_bytes(b'[{"endpoint":"https://example.org"}]')
+        with patch.object(install,"_PREVIOUS_SEARCH_CONFIGS",{install.digest(conf)}):
+            install.stage(self.place)
+        self.assertEqual(conf.read_bytes(),expected)
+
     def test_remove_unmodified_obsolete_sources_only(self):
         self.place.mkdir()
         old=self.place/"retired.py"

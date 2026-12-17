@@ -49,6 +49,27 @@ class PageMetadata(unittest.TestCase):
         self.assertEqual(row['text'], 'Archive index')
         self.assertEqual(row['metadata'], {})
 
+    def test_article_attribution_cannot_come_from_another_document(self):
+        other = article(headline='Unrelated paper', datePublished='2026-01-03',
+                        author={'name':'Other writer'}, mainEntityOfPage='/different#webpage')
+        visible = ('<h1>Visible title</h1><meta name="description" content="Primary report">'
+                   '<meta property="og:url" content="/other"><meta property="og:title" content="Other title">'
+                   '<meta property="og:type" content="article"><meta property="article:published_time" content="2026-02-14">')
+        row = metadata.parse_page(URL, markup(other, visible))
+        self.assertEqual(row['title'], 'Visible title')
+        self.assertEqual(row['text'], 'Primary report')
+        self.assertEqual(row['metadata'], {})
+
+    def test_canonical_page_identity_selects_a_single_matching_article(self):
+        primary = article(headline='Primary report', datePublished='2025-06-04',
+                          mainEntityOfPage={'@id':'https://pages.example.org/item/#webpage'})
+        extra = article(headline='Other story', datePublished='2026-02-03', mainEntityOfPage='/other')
+        response = markup([primary, extra], '<link rel="canonical" href="/item">')
+        row = metadata.parse_page(URL + '/amp', response)
+        self.assertEqual(row['title'], 'Primary report')
+        self.assertIn('2025-06-04', row['text'])
+        self.assertNotIn('2026', row['text'])
+
     def test_schema_fields_stay_nested_and_verbatim(self):
         # Multiple values, future validity and units remain associated in the source.
         entity = {'@type': 'Event', 'name': 'Synthetic event', 'offers': [

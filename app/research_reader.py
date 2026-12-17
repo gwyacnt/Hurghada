@@ -93,7 +93,7 @@ def _normalize(raw, kind):
     return dict(title=title, url=url, text=text, kind=kind, **_publication(raw, kind))
 
 
-def _score(row, terms):
+def _score(row, terms, *, dated=False):
     """Require the subject in the source itself, not just in search snippets or metadata."""
     url = urlsplit(row['url'])
     title = _terms(row['title'])
@@ -103,6 +103,9 @@ def _score(row, terms):
     if not terms or len(match) < min(len(terms), 4, max(2, (len(terms) + 1) // 2)):
         return 0
     if row['kind'] == 'page' and (len(row['text']) < 38 or not (body & terms)):
+        return 0
+    if dated and row['kind'] == 'page' and not any(not word.isdecimal() for word in body & terms):
+        # A matching headline with only a year in the actual passage is insufficient.
         return 0
     publisher = bool({w for w in terms if len(w) >= 3} & set(url.hostname.split('.')[:-1]))
     return ((3 * len(match) + 2.5 * len(terms & title) + 2 * len(terms & body)) / len(terms)
@@ -237,7 +240,11 @@ def collect_round(queries, job, seen, candidates=()):
     queries = _public_queries(queries)
     if not queries:
         return []
-    terms = {q: _terms(q) for q in queries}
+    window = job.get('_publicationWindow')
+    terms = {q: _terms(web_search._subject_text(q, window)) for q in queries}
+    queries = [q for q in queries if terms[q]]
+    if not queries:
+        return []
     old = {_key(clean) for url in seen if (clean := _url(url))}
     now = time.monotonic()
     deadline = now + _ROUND_TIMEOUT
@@ -247,12 +254,12 @@ def collect_round(queries, job, seen, candidates=()):
         if job.get('cancel'):
             return []
         return web_search.search(query, limit=10, timeout=timeout, cancel=lambda: job.get('cancel', False),
-                                 discovery=True)
+                                 discovery=True, window=window if not job.get('_approvedTopics') else None)
 
     results = _parallel(queries, search, job, now + _SEARCH_TIMEOUT + .2, 4)
     leads = {}
 
-    def consider(row, query, rank, target, *, short=''):
+    def consider(row, query, rank, target, *, short='', priority=0):
         key = _key(row['url'])
         if key in old:
             return
@@ -262,6 +269,8 @@ def collect_round(queries, job, seen, candidates=()):
         if not score:
             return
         score += 1.8 / (1 + rank)
+        if window and priority in (-1, 1):
+            score += 3 * priority
         if key not in target or score > target[key]['score']:
             target[key] = dict(row=row, query=query, score=score, site=_site(row['url']))
 
@@ -269,12 +278,14 @@ def collect_round(queries, job, seen, candidates=()):
         for index, raw in enumerate((hits or [])[:10]):
             row = _normalize(raw, 'search')
             if row:
-                consider(row, query, index, leads)
+                consider(row, query, index, leads, priority=raw.get('priority'))
     # Long-tail phrases may match nothing in a smaller index. Discover leads
     # with fewer words, then read and evaluate against the *original* queries.
     if not job.get('_approvedTopics') and (len(leads) < 5 or len({v['site'] for v in leads.values()}) < 3):
         history = job.get('web', {}).get('queries', [])
-        fragments = dict(_shorten(queries, history if isinstance(history, list) else []))
+        # Shortening month-qualified queries must not produce date-only searches.
+        candidates_for_shortening = [q for q in queries if web_search._subject_text(q, window) == q]
+        fragments = dict(_shorten(candidates_for_shortening, history if isinstance(history, list) else []))
         if fragments and not job.get('cancel'):
             job['stage'] = 'Checking shorter public search terms'
             if isinstance(history, list):
@@ -286,7 +297,7 @@ def collect_round(queries, job, seen, candidates=()):
                 for index, raw in enumerate((hits or [])[:10]):
                     row = _normalize(raw, 'search')
                     if row:
-                        consider(row, fragments[phrase], index+1, leads, short=phrase)
+                        consider(row, fragments[phrase], index+1, leads, short=phrase, priority=raw.get('priority'))
     # Planner-proposed URLs are discovery leads only. They are never citations unless
     # their own page is successfully read and independently matches the subject.
     direct = []
@@ -336,7 +347,7 @@ def collect_round(queries, job, seen, candidates=()):
             if row:
                 seen.add(row['url'])
                 key = _key(row['url'])
-                value = max(_score(row, wanted) for wanted in terms.values())
+                value = max(_score(row, wanted, dated=bool(window)) for wanted in terms.values())
                 if key not in old and key not in pages and value:
                     weight = value + .15 * item['score'] + _precision(row, queries, terms)
                     pages[key] = dict(row=row, query=query, site=_site(row['url']),
@@ -368,7 +379,6 @@ def collect_round(queries, job, seen, candidates=()):
         ref.update(strict=True, followed=True)
     more = {**leads, **references}
     extra = _diverse([item for key, item in more.items() if key not in old], _MAX_OPEN - len(first))
-    window = job.get('_publicationWindow')
     if extra and (references or window or len(pages) < 6) and deadline - time.monotonic() > .4:
         gather(extra, False)
     if window:
