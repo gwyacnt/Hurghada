@@ -384,10 +384,21 @@ def _final_pass(question,answer,job,retry=False):
     if len(data)>34000:return answer
     job['stage']='Verifying the conclusion against the evidence'
     check=_PrivateJob(job)
+    temporal=''
+    if state.get('publicationWindow') or job.get('_researchGoal')=='decision':
+        temporal=(' Audit each present-tense premise separately. Distinguish publication date, observation '
+                  'period and forecast horizon. Do not align a missing horizon to the requested deadline.')
+        data+=('\n\nEnd of provisional answer. Priority check before returning KEEP or REVISE: '
+               'For EACH trend the answer says is confirmed, supported, or partly supported, identify '
+               'the passage reporting the observed change. If the cited evidence is an outlook, an '
+               'expectation, a forecast, a target or a plan, it does not prove a change has happened. '
+               'Return REVISE and explicitly change such verdicts to unverified. In those sentences '
+               'explain the forecast separately from what was observed. Apply this to headings and '
+               'tables too. Do not print a checklist.')
     body={**cfg.get('extra_body',{}),'model':cfg['model'],'temperature':0,
           'max_tokens':min(6500,max(3200,len(answer)//2+1900)),'stream':True,
           'reasoning_effort':'high','reasoning_budget_tokens':1536,
-          'messages':[{'role':'system','content':_FINAL+' '+guidance(job)+' Today is '+str(datetime.date.today())+'.'},
+          'messages':[{'role':'system','content':_FINAL+' '+guidance(job)+temporal+' Today is '+str(datetime.date.today())+'.'},
                       {'role':'user','content':data}]}
     body.pop('chat_template_kwargs',None)
     if retry:

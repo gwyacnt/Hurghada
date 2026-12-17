@@ -153,6 +153,21 @@ class FinalReviewTests(unittest.TestCase):
         self.assertEqual(job['usage']['requests'],2 if job['web'].get('reviewRetry') else 1)
         return output,job['web']
 
+    def test_dated_review_checks_forecasts_against_observations(self):
+        article=dict(ONE,text='The agency forecasts that traffic will decrease next quarter.')
+        job={'web':{'rounds':2,'pages':1,'status':'limited','publicationWindow':{
+            'start':'2025-01-01','end':'2025-03-20'}},'effort':'high','sources':[article]}
+        corrected='The agency expects a decrease next quarter [1]. Current traffic is unverified.'
+        with patch.object(online_research.features,'config',return_value={'model':'qwen4-sample'}), \
+             patch.object(online_research.features,'stream',return_value=('REVISE\n'+corrected,[])) as model:
+            answer=online_research.finalize('Is traffic falling?','Traffic is down [1].',job)
+        messages=model.call_args.args[0]['messages']
+        self.assertIn('forecast horizon',messages[0]['content'])
+        self.assertIn('observed change',messages[1]['content'])
+        self.assertIn(article['text'],messages[1]['content'])
+        self.assertEqual(answer,corrected)
+        self.assertEqual(job['web']['status'],'partial')
+
     def test_revision_corrects_citations(self):
         new,web=self.judge('REVISE\nThe observed lanes meet the published requirements [2] [37].')
         self.assertEqual(web['finalCheck'],'revised')
