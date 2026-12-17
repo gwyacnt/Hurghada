@@ -1,6 +1,6 @@
 # Upstream projects and credits
 
-Qwen Desk Kit provides the desktop shell, local delegation, media controls, import adapters, tool wrappers, mobile pairing and wake protocol, integration tests and setup scripts. Work began with an incomplete local HTML shell. The source package contains no original user data, third-party model weights, bundled repositories or proprietary fonts. Setup downloads models and runtimes separately.
+Hurghada provides the desktop shell, local delegation, media controls, import adapters, tool wrappers, mobile pairing and wake protocol, integration tests and setup scripts. Work began with an incomplete local HTML shell. The source package contains no original user data, third-party model weights, bundled repositories or proprietary fonts. Setup downloads models and runtimes separately.
 
 ## Media model terms
 

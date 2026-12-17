@@ -90,30 +90,42 @@ window.LocalTasks=(()=>{
    const actions=box('line');
    const message=[row.text,...row.directions].filter(Boolean).join('\n\n');
    const details=el('details');
-   details.append(el('summary','',message.slice(0,100)+(message.length>100?'…':'')||'Attached files'),el('div','plain',message));
-   const group=box('group task-item',box('line',el('strong','',labels[row.state]),small(date(row.created,true))),details);
+   details.append(el('summary','',message.slice(0,100)+(message.length>100?'…':'')||(row.owner===false?'Private draft':'Attached files')),el('div','plain',message));
+   const group=box('group task-item',box('line',el('strong','',labels[row.state]),small([row.origin,date(row.created,true)].filter(Boolean).join(' · '))),details);
    if(row.files)group.append(small(row.files+' attachment'+(row.files>1?'s':'')));
    if(row.error)group.append(p(row.error));
    async function change(action){
-    if(action==='resume'&&!confirm('Queue this prompt again with its saved options and current local settings? Desktop access: '+row.access+'.'))return;
+    if(action==='resume'&&row.checkpoint&&!confirm('Finish a text answer from saved evidence? No actions, tools or searches will be repeated. Check anything interrupted before you retry it.'))return;
+    if(action==='resume'&&!row.checkpoint&&!confirm('Queue this prompt again with its saved options and current local settings? Desktop access: '+row.access+'.'))return;
     if(action==='discard'&&['paused','queued'].includes(row.state)&&!confirm('Discard this waiting request? Later requests that depend on it will pause.'))return;
     await post('tasks',{id:row.id,action});await panel();syncSidebar()
    }
    if(row.chat)actions.append(button('Open chat',async()=>{close();await openChat(row.chat,row.reply||row.user||null)},'click'));
    if(row.state==='running')actions.append(button('Stop',async()=>{await post('stop',{id:row.id});close()},'click'));
-   if(row.state==='paused')actions.append(button('Resume',()=>change('resume'),'click'));
-   if(row.state==='interrupted')group.append(small('Open the saved message to retry manually.'));
+   if(row.owner===false){
+    if(['interrupted','paused','queued'].includes(row.state))group.append(small('Manage this request on the '+row.origin.toLowerCase()+'.'));
+    items.append(group);group.append(actions);continue
+   }
+   if(row.checkpoint){
+    group.append(small(row.checkpoint+' · Resume as a read-only answer without running any actions.'));
+    actions.append(button('Finish from saved evidence',()=>change('resume'),'click'))
+   }else if(row.state==='paused')actions.append(button('Resume',()=>change('resume'),'click'));
+   else if(row.state==='interrupted')group.append(small('Open the saved message to retry manually.'));
    if(message&&['interrupted','paused','failed'].includes(row.state))actions.append(button('Copy text',()=>copyText(message),'click'));
    if(row.state!=='running')actions.append(button(['queued','paused'].includes(row.state)?'Discard':'Dismiss',()=>change('discard'),'click'));
    items.append(group);group.append(actions)
   }
-  dialog('Tasks',links,rows.length?items:p('No recent tasks on this device.'))
+  dialog('Tasks',links,rows.length?items:p('No recent tasks.'))
  }
 
  function editor(row={}){
-  const title=input(row.title||'','Schedule name'),prompt=input(row.prompt||'','What should Local AI do?',6);
+  const title=input(row.title||'','Schedule name'),prompt=input(row.prompt||'','What should Hurghada do?',6);
   title.maxLength=120;prompt.maxLength=16000;
   const when=input(row.time||'09:00');when.type='time';when.step=60;
+  const zone=input(row.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  zone.maxLength=80;
+  const web=input(),tools=input();web.type=tools.type='checkbox';
+  web.checked=!!row.web;tools.checked=!!row.tools;
   const days=box('task-days');
   const checks=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((name,i)=>{
    const label=el('label'),check=input();check.type='checkbox';check.checked=!row.days||row.days.includes(i);
@@ -125,7 +137,7 @@ window.LocalTasks=(()=>{
    saveButton.disabled=true;
    try{
     await post('schedule-edit',{id:row.id,digest:row.digest,delete:remove,title:title.value,prompt:prompt.value,
-     time:when.value,days:checks.flatMap((c,i)=>c.checked?[i]:[])});
+     time:when.value,zone:zone.value.trim(),web:web.checked,tools:tools.checked,days:checks.flatMap((c,i)=>c.checked?[i]:[])});
     await settings('Workflows')
    }catch(e){error.textContent=e.message;saveButton.disabled=false}
   }
@@ -133,7 +145,10 @@ window.LocalTasks=(()=>{
   const actions=box('line',saveButton,button('Cancel',()=>settings('Workflows')));
   if(row.id)actions.append(button('Delete',()=>save(true),'click'));
   dialog(row.id?'Edit schedule':'New schedule',field('Name',title),field('Prompt',prompt),
-   field('Time in UTC',when),days,small('Keep the PC awake and stay signed in at the scheduled time. Save, then enable after reviewing. Scheduled chats run locally without tools or web access.'),error,actions);
+   field('Local time',when),field('Time zone',zone),days,
+   box('line',tools,'Allow the clock, offline Python and document creation'),
+   box('line',web,'Allow public web searches'),
+   small('Keep the PC awake and signed in. Missed times are skipped. Public searches send queries online. Leave both options off for text-only answers. Save, then enable after reviewing.'),error,actions);
   title.focus()
  }
  return {get pending(){return pending},busy,paint,poll,observe,queued,panel,editor}

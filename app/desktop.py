@@ -10,7 +10,7 @@ from gi.repository import Gtk, WebKit2, Gio, GLib, Gdk
 ROOT=Path(__file__).resolve().parent
 BASE='http://127.0.0.1:18765'
 os.umask(0o077)
-GLib.set_application_name('Local AI')
+GLib.set_application_name('Hurghada')
 GLib.set_prgname('org.localai.Workspace')
 
 TITLEBAR_CSS=b"""
@@ -135,7 +135,7 @@ class Workspace(Gtk.Application):
             self.window.present()
             threading.Thread(target=self.ensure,daemon=True,args=(False,)).start()
             return
-        self.window=Gtk.ApplicationWindow(application=self,title='Local AI')
+        self.window=Gtk.ApplicationWindow(application=self,title='Hurghada')
         self.window.set_default_size(1200,820)
         self.window.set_size_request(440,440)
         self.window.set_icon_from_file(str(ROOT/'logo.svg'))
@@ -208,7 +208,7 @@ class Workspace(Gtk.Application):
                     time.sleep(.12)
                 except Exception:time.sleep(.12)
         except Exception:pass
-        GLib.idle_add(self.error,'The local chat service did not start. Try opening Local AI again.')
+        GLib.idle_add(self.error,'The local chat service did not start. Try opening Hurghada again.')
     def load(self):
         if self.window:threading.Thread(target=self.ensure,daemon=True,args=(False,)).start()
         return False

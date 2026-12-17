@@ -21,12 +21,21 @@ def matches(path, size, sha):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest() == sha
 
-def fetch(path, size, sha, url):
+def fetch(path, size, sha, url, *, repair=False):
     if matches(path, size, sha):
         print('Verified', path.name, flush=True)
         return
-    if path.is_symlink() or path.exists():
+    if path.is_symlink() or path.exists() and (not repair or not path.is_file()
+            or path.stat().st_nlink!=1 or path.stat().st_uid!=os.getuid()):
         raise SystemExit(f'Unexpected media model at {path}. Verify it before retrying setup.')
+    # Keep a mismatching original until the replacement passes size and SHA checks.
+    def activate():
+        if path.exists():
+            import secrets
+            old = path.with_name(path.name + '.damaged-' + secrets.token_hex(5))
+            os.link(path, old, follow_symlinks=False)
+            print('Saved original', old)
+        partial.replace(path)
     partial = path.with_suffix(path.suffix+'.part')
     if partial.is_symlink() or (partial.exists() and
             (not partial.is_file() or partial.stat().st_nlink != 1 or partial.stat().st_uid != os.getuid())):
@@ -35,7 +44,7 @@ def fetch(path, size, sha, url):
     for attempt in range(2):
         if partial.exists() and partial.stat().st_size >= size:
             if matches(partial, size, sha):
-                partial.replace(path)
+                activate()
                 return
             partial.unlink()
         used = partial.stat().st_size if partial.exists() else 0
@@ -48,12 +57,12 @@ def fetch(path, size, sha, url):
             if transfer.returncode not in (33, 36) or attempt:
                 raise SystemExit('Media download interrupted. Rerun setup to resume '+path.name+'.')
         elif matches(partial, size, sha):
-            partial.replace(path)
+            activate()
             return
         partial.unlink(missing_ok=True)
     raise SystemExit('Media model checksum mismatch for '+path.name)
 
-def install(root, *, images=True, video=True, source_models=False, omni_turbo=False):
+def install(root, *, images=True, video=True, source_models=False, omni_turbo=False, repair=False):
     if not (images or video):
         return
     root = Path(root)
@@ -76,22 +85,23 @@ def install(root, *, images=True, video=True, source_models=False, omni_turbo=Fa
         encoders = subprocess.check_output(['ffmpeg','-hide_banner','-encoders'], timeout=20)
         if b'libx264 ' not in encoders or b' aac ' not in encoders or not shutil.which('ffprobe'):
             raise SystemExit('Install the Debian ffmpeg package with libx264, AAC and ffprobe.')
+    options={"repair":True} if repair else {}
     profiles = []
     if images:
-        _install_group(root/'image-models', EDIT_ASSETS)
+        _install_group(root/'image-models', EDIT_ASSETS, **options)
         profiles.append('klein9')
         if with_omni:
             profiles.append('omni8')
         print('FLUX.2 Klein 4B image weights verified.', flush=True)
     if video:
-        _install_group(root/'video-models', ASSETS)
+        _install_group(root/'video-models', ASSETS, **options)
         profiles.extend(('ltx', 'ltx-open'))
         print('FastWan 2.2 5B, Wan VAE, UMT5 and H.264 video support verified.', flush=True)
     # Keep both profiles local. Downloading their weights never selects an engine.
     records = tuple(row for profile in profiles for row in STUDIO_ASSETS[profile])
     if with_wan:
         records += SOURCE_ASSETS['wan14']
-    _install_group(root/'studio-models', records)
+    _install_group(root/'studio-models', records, **options)
     if with_omni:
         print('Qwen Image 2.1 Omni Turbo weights and 8-step adapter verified.', flush=True)
     if with_wan:
@@ -101,7 +111,7 @@ def install(root, *, images=True, video=True, source_models=False, omni_turbo=Fa
     if video:
         print('Both LTX 2.3 video profiles and their audio decoders verified.', flush=True)
 
-def _install_group(directory, records):
+def _install_group(directory, records, **options):
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink() or directory.stat().st_uid != os.getuid() or stat.S_IMODE(directory.stat().st_mode) & 0o077:
         raise SystemExit('Media models require a private directory. Verified individual model links are supported.')
@@ -116,4 +126,4 @@ def _install_group(directory, records):
             raise SystemExit('Unexpected media model lock file.')
         fcntl.flock(lock, fcntl.LOCK_EX)
         for record in records:
-            fetch(directory/record[0], *record[1:])
+            fetch(directory/record[0], *record[1:], **options)

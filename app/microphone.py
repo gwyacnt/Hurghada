@@ -301,7 +301,7 @@ def preview(token):
     return output.getvalue()
 
 
-def finish(token, discard=False):
+def finish(token, discard=False, *, start=0):
     """Stop, reap and consume the session once. Meter tests never retain any PCM."""
     global _active
     with _GATE:
@@ -319,7 +319,12 @@ def finish(token, discard=False):
             output = io.BytesIO()
             with wave.open(output, 'wb') as wav:
                 wav.setparams((1, 2, _RATE, 0, 'NONE', 'not compressed'))
-                wav.writeframes(session.audio)
+                # A spoken interruption includes a short pre-roll without
+                # transcribing the entire preceding answer or silent wait.
+                offset = int(start * _RATE) * 2
+                if offset >= len(session.audio):
+                    raise ValueError('No speech was captured after the interruption.')
+                wav.writeframes(session.audio[offset:])
             return output.getvalue()
         finally:
             session.audio.clear()

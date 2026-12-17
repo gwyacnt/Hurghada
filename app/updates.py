@@ -22,7 +22,7 @@ import features as f
 
 
 VERSION = "v0.5.0"
-_REPOSITORY = "gwyacnt/qwen-desk-kit"
+_REPOSITORY = "gwyacnt/Hurghada"
 _API = "https://api.github.com/repos/" + _REPOSITORY
 _ARCHIVE = "https://codeload.github.com/" + _REPOSITORY + "/zip/"
 _TAG = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
@@ -46,7 +46,7 @@ def _get(url, accept, limit, destination=None):
     data = bytearray()
     with requests.Session() as session:
         session.trust_env = False
-        headers = {"Accept": accept, "User-Agent": "qwen-desk-kit-update-check", "Accept-Encoding": "identity"}
+        headers = {"Accept": accept, "User-Agent": "Hurghada-update-check", "Accept-Encoding": "identity"}
         with session.get(url, headers=headers, allow_redirects=False, stream=True, timeout=(5, 15)) as response:
             if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 raise ValueError("GitHub could not provide this release. Try again later.")
@@ -88,7 +88,7 @@ def _latest(c):
 def _check_archive(path, tag, sha):
     # GitHub's generated source ZIP is unsigned. Structural checks are an
     # integrity screen only. Installing requires a separately approved signature.
-    prefix = "qwen-desk-kit-" + sha + "/"
+    prefix = "Hurghada-" + sha + "/"
     with zipfile.ZipFile(path, "r") as bundle:
         items = bundle.infolist()
         if (len(items) > 4000 or sum(i.file_size for i in items) > 128 * 1024**2
@@ -170,6 +170,13 @@ def _status(c):
     available = bool(latest and _version(latest) > _version(VERSION))
     result = dict(installed=VERSION, enabled=bool(row["enabled"]), downloads=bool(row["downloads"]),
                   checked=row["checked"], latest=latest, available=available, error=row["error"])
+    import signed_updates
+    try:
+        key = signed_updates.trust()
+    except Exception:
+        key = ''
+        result['error'] = 'Check the signing key and permissions.'
+    result.update(publisher=key, automatic=bool(key and row['publisher'] == key))
     if row["staged"]:
         try:
             if _existing(row):
@@ -192,16 +199,27 @@ def api(c, d):
             c.execute("""CREATE TABLE IF NOT EXISTS release_state(
                 id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER DEFAULT 0, downloads INTEGER DEFAULT 0,
                 checked REAL, latest TEXT, revision TEXT, staged TEXT, digest TEXT, error TEXT)""")
+            if 'publisher' not in {r[1] for r in c.execute('PRAGMA table_info(release_state)')}:
+                c.execute("ALTER TABLE release_state ADD COLUMN publisher TEXT DEFAULT ''")
             c.execute("INSERT OR IGNORE INTO release_state(id) VALUES(1)")
         row = _read(c)
         if action == "configure":
             enabled, downloads = d.get("enabled"), d.get("downloads")
             if type(enabled) is not bool or type(downloads) is not bool or downloads and not enabled:
                 raise ValueError("Choose valid update preferences.")
+            import signed_updates
+            publisher = d.get('publisher','')
+            if not isinstance(publisher, str) or publisher and (not downloads or publisher != signed_updates.trust()):
+                raise ValueError('Verify the local publisher before enabling automatic installation.')
+            if row['publisher'] and publisher != row['publisher']:
+                signed_updates.api(c, dict(_desktop=True, action='cancel', _autoOnly=True))
             with c:
-                c.execute("UPDATE release_state SET enabled=?,downloads=? WHERE id=1", (enabled, downloads))
+                c.execute("UPDATE release_state SET enabled=?,downloads=?,publisher=? WHERE id=1",
+                          (enabled, downloads, publisher))
         if action == "remove":
             if _existing(row):
+                import signed_updates
+                signed_updates.api(c, dict(_desktop=True, action='cancel'))
                 _path().unlink()
             with c:
                 c.execute("UPDATE release_state SET staged=NULL,digest=NULL,error=NULL WHERE id=1")
@@ -221,6 +239,10 @@ def api(c, d):
                     latest = _read(c)
                     if automatic and latest["downloads"] and latest["revision"]:
                         _stage(c, latest["latest"])
+                        if latest['publisher']:
+                            import signed_updates
+                            signed_updates.api(c,dict(_desktop=True, action='arm', _automatic=True,
+                                tag=latest['latest'], digest=_read(c)['digest']))
             except (OSError, requests.RequestException, zipfile.BadZipFile, RuntimeError, EOFError):
                 with c:
                     c.execute("UPDATE release_state SET error=? WHERE id=1",

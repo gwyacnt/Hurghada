@@ -1,7 +1,8 @@
 import os,sys,ssl,threading,unittest,uuid,time,json,hashlib,secrets,urllib.request,tempfile,contextlib,importlib.util
 from pathlib import Path
 from unittest.mock import patch
-import mobile as m, wake_relay as relay, server, control
+import mobile as m, wake_relay as relay, control
+from test_video_api import server
 
 class TestMobile(unittest.TestCase):
  def setUp(self):
@@ -79,6 +80,10 @@ class TestMobile(unittest.TestCase):
   import requests
   with tempfile.TemporaryDirectory() as td:
    folder=Path(td)
+   self.enterContext(patch.object(server.chat,'DB',folder/'isolated.sqlite'))
+   self.enterContext(patch.object(server,'status',return_value={'name':'test'}))
+   self.enterContext(patch.object(server.f,'DATA',folder))
+   server.chat.init()
    conf={'url':'https://127.0.0.1:0','token':secrets.token_hex(32)}
    pin=m.cert(folder,'127.0.0.1')
    handler=m.handler(server.Handler,conf,True)
@@ -101,6 +106,10 @@ class TestMobile(unittest.TestCase):
       self.assertEqual(session.post(host+'/api/'+endpoint,json={}).status_code,403)
      auth={'X-Local-AI':'desktop','Origin':host}
      self.assertTrue(session.post(host+'/api/status',json={},headers=auth).ok)
+     # The Android bridge accepts underscores and rejects hyphens.
+     with patch.dict(server.chat.jobs,{'synthetic':{'id':'synthetic'}}), patch('media_prompt.approve',return_value={'ok':True}) as approve:
+      self.assertEqual(session.post(host+'/api/approve_media',json={'id':'synthetic'},headers=auth).json(),{'ok':True})
+      self.assertFalse(approve.call_args.args[1]['_desktop'])
      # Exercise the assets available to the original Android loopback proxy.
      page=session.get(host+'/').text
      self.assertNotIn('/stats.js',page)

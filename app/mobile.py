@@ -48,7 +48,7 @@ def cert(folder,address):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
     key=ec.generate_private_key(ec.SECP256R1())
-    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'Local AI private service')])
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'Hurghada private service')])
     now=datetime.datetime.now(datetime.timezone.utc)
     crt=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number())
          .not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=730))
@@ -343,7 +343,7 @@ def run(parent):
 
 def enable_tailnet(power_only=False):
     app=f.ROOT/'phone-access.sh'
-    subprocess.Popen(['/usr/bin/gnome-terminal','--title=Local AI · Phone access','--','/bin/bash',str(app)]+(['--headless'] if power_only else []),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    subprocess.Popen(['/usr/bin/gnome-terminal','--title=Hurghada · Phone access','--','/bin/bash',str(app)]+(['--headless'] if power_only else []),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def details():
     return {'ready':ACTIVE,'message':MESSAGE,'paired':(PATH/'pairing.json').is_file(),'armed':IDLE.armed,'guard':Path('/etc/systemd/system/local-ai-headless-power.service').is_file(),'disabled':(PATH/'disabled').exists()}
 if __name__=='__main__':

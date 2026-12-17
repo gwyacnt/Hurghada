@@ -24,6 +24,9 @@ browser_worker.py
 canvas.css
 canvas.js
 canvas.py
+canvas_code.py
+canvas_formats.py
+canvas_preview.py
 chat.py
 chat_files.py
 chat_titles.py
@@ -54,6 +57,7 @@ extensions.py
 fallback.sh
 features.py
 flowchart.py
+goal_loop.py
 headless_power.py
 host_specs.py
 image_history.py
@@ -62,11 +66,13 @@ index.html
 inquiry.py
 intake.py
 integration.py
+interactive_browser.py
 link_research.py
 local-ai-engine.service
 local-ai-headless-power.service
 local-ai-wake-proof.service
 local-ai.service
+local_connectors.py
 local_references.py
 localtools.py
 logo.svg
@@ -93,6 +99,7 @@ portrait.py
 portrait_assets.py
 portrait_worker.py
 predictions.py
+project_index.py
 reply_language.py
 research_plan.py
 research_reader.py
@@ -129,11 +136,13 @@ test_extensions.py
 test_flowchart.py
 test_history_upgrade.py
 test_host_specs.py
+test_hurghada.py
 test_importer.py
 test_inquiry.py
 test_intake.py
 test_integration.py
 test_link_research.py
+test_local_connectors.py
 test_local_references.py
 test_localtools.py
 test_media_input.py
@@ -167,6 +176,7 @@ test_transcription.py
 test_updates.py
 test_video.py
 test_video_api.py
+test_voice_session.py
 test_web_pages.py
 test_web_search.py
 test_workflow_runner.py

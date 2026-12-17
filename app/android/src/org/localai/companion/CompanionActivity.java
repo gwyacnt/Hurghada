@@ -129,7 +129,7 @@ public final class CompanionActivity extends Activity {
         scroll.addView(page,new ScrollView.LayoutParams(-1,-2));
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.ic_local_ai);
         page.addView(icon,new LinearLayout.LayoutParams(dp(62),dp(62)));
-        TextView title=label(pairing==null?"Pair your PC":"Local AI",32,TEXT);
+        TextView title=label(pairing==null?"Pair your PC":"Hurghada",32,TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);add(page,title,24);
         add(page,label(pairing==null?"Open your private chat workspace over Tailscale.":"Your private workspace",17,MUTED),4);
         if (pairing==null) {

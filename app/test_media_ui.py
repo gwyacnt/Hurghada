@@ -611,7 +611,7 @@ async function exercise(){
  const proposal={token:'current',original:'Pan up <tag>',proposed:'Pan up slowly <b>across</b>'};
  post=async(k,data)=>{
   if(k==='job'){reviewPolls++;return {...reviewState}}
-  if(k==='approve-media'){
+  if(k===(desktop?'approve-media':'approve_media')){
    approvals.push(data);
    if(approvals.length===1)throw Error('Approval failed <b>temporarily</b>');
    if(approvals.length===2)return new Promise(resolve=>finishApproval=resolve);

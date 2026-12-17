@@ -16,6 +16,8 @@ import updates as u
 class ReleaseChecks(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        import signed_updates
+        self.enterContext(patch.object(signed_updates, '_ROOT', self.home/'runtime'))
         self.enterContext(patch.object(u.f, 'DATA', self.home))
         self.db = self.enterContext(closing(importer.connect(self.home/'local.sqlite')))
         self.revision = 'a' * 40
@@ -28,7 +30,7 @@ class ReleaseChecks(unittest.TestCase):
 
     def bundle(self, extra=None, tag=None):
         data = io.BytesIO()
-        prefix = 'qwen-desk-kit-' + self.revision + '/'
+        prefix = 'Hurghada-' + self.revision + '/'
         with zipfile.ZipFile(data, 'w') as archive:
             archive.comment = self.revision.encode()
             archive.writestr(prefix+'setup', 'no code is executed')

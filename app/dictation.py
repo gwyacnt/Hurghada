@@ -1,5 +1,6 @@
 """Private desktop input selection, scoped mobile settings and local speech recognition."""
 import os
+import math
 import threading
 
 import features
@@ -100,10 +101,13 @@ def api(c, d):
             raise ValueError('This recording has ended. Start a new one.')
         if action == 'level':
             return microphone.level(token)
+        start = d.get('start', 0)
+        if type(start) not in (int, float) or not 0 <= start <= 180 or not math.isfinite(start):
+            raise ValueError('Invalid recording offset.')
         _, test, language = _session
         _session = None
         discard = test or action == 'cancel'
-        data = microphone.finish(token, discard=discard)
+        data = microphone.finish(token, discard=discard, **({"start": start} if start else {}))
     # Whisper runs without the input open or the capture lock held.
     if discard:
         return {'discarded': True}

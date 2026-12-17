@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -133,7 +134,46 @@ class QualityChecks(unittest.TestCase):
         self.assertEqual(result['summary'], 'De beeldverhouding klopt niet.')
         self.assertNotIn('base64', self.model.call_args.args[1])
 
-    def test_video_is_a_single_frame_no_duplicate_veto_or_correction(self):
+    def test_local_palette_shift_despite_stable_global_tone(self):
+        base=Image.new('RGB',(280,280),(120,120,120))
+        target=Image.new('RGB',(280,280),(125,120,110))
+        result=base.copy()
+        draw=ImageDraw.Draw(result)
+        draw.rectangle((0,0,59,59),fill=(240,100,0))
+        draw.rectangle((220,220,279,279),fill=(0,140,240))
+        failed=review._palette_check([base,target],result,2)
+        self.assertEqual(failed['status'],'mismatch')
+        self.assertIn('local',failed['summary'])
+        self.assertIsNone(review._palette_check([base,target],result,0))
+        self.assertIsNone(review._palette_check([base,result],result,2))
+        # One small, intentional marker should not veto the whole composition.
+        result=base.copy()
+        ImageDraw.Draw(result).ellipse((20,20,28,28),fill='red')
+        self.assertIsNone(review._palette_check([base,target],result,2))
+
+    def test_movie_checks_actual_samples_with_poster_fallback(self):
+        clip=self.home/'example.mp4'
+        subprocess.run(['/usr/bin/ffmpeg','-nostdin','-v','error',
+            '-f','lavfi','-i','color=c=red:size=160x80:duration=1:rate=4',
+            '-f','lavfi','-i','color=c=blue:size=160x80:duration=1:rate=4',
+            '-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0[v]','-map','[v]',
+            '-threads','1','-c:v','libx264',str(clip)],check=True,timeout=12)
+        job={'stage':'Checking movie'}
+        result=self.inspect(self.refs[0],video=True,clip=clip,references=[],job=job)
+        self.assertEqual(result['frames'],3)
+        self.assertEqual(job['stage'],'Checking movie')
+        payload=self.model.call_args.args[1]
+        self.assertNotIn(str(clip),json.dumps(payload))
+        self.assertIn('3 video stills',payload[0]['text'])
+        raw=payload[1]['image_url']['url'].split(',',1)[1]
+        with Image.open(io.BytesIO(base64.b64decode(raw))) as sheet:
+            self.assertGreater(sheet.getpixel((720,260))[0],220)
+            self.assertGreater(sheet.getpixel((240,760))[2],220)
+        clip.write_bytes(b'broken')
+        result=self.inspect(self.refs[0],video=True,clip=clip,references=[])
+        self.assertEqual(result['frames'],1)
+
+    def test_poster_only_fallback_no_duplicate_veto_or_correction(self):
         self.model.return_value = json.dumps(dict(self.success, status='mismatch', correction='Add a circle.'))
         result = self.inspect(self.refs[0], video=True)
         self.assertFalse(result['correction'])

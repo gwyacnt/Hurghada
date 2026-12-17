@@ -18,6 +18,11 @@ import zipfile
 
 PKG = Path(__file__).resolve().parent
 SRC = PKG.parent / "app"
+sys.path.insert(0,str(PKG))
+try:
+    import planning
+finally:
+    sys.path.pop(0)
 DEPENDENCIES = """python3 python3-venv python3-bs4 python3-requests python3-pil python3-markdown-it
 python3-cryptography python3-gi gir1.2-webkit2-4.1 python3-gi-cairo cmake ninja-build
 bubblewrap libseccomp2 espeak-ng poppler-utils poppler-data fonts-dejavu-core git curl gnome-terminal
@@ -26,7 +31,7 @@ zenity build-essential mesa-vulkan-drivers libvulkan1 zstd libgomp1 libjpeg62-tu
 libpng16-16t64 libwebp7 libtiff6 libopenjp2-7 libarchive13t64 libgif7 desktop-file-utils
 ca-certificates iproute2 libcurl4t64 openssl libatomic1 libnuma1 libdrm-amdgpu1 libstdc++6
 systemd libpam-systemd dbus-user-session sudo util-linux gzip tar xz-utils tzdata
-fontconfig libexttextcat-data fonts-liberation fonts-noto-core fonts-noto-color-emoji ffmpeg
+nodejs fontconfig libexttextcat-data fonts-liberation fonts-noto-core fonts-noto-color-emoji ffmpeg
 gir1.2-gtk-3.0 gsettings-desktop-schemas xdg-desktop-portal xdg-desktop-portal-gtk""".split()
 VIDEO_DEPENDENCIES = """gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-gl""".split()
@@ -122,10 +127,13 @@ def check_system(install, video=True):
         "--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","/usr/bin/true",timeout=10)
     ram=int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0])/1048576
     print(f"Memory {ram:.1f} GiB. Systemd user session and offline workers ready.")
+    vram=0.0
     for card in sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total")):
         if "-" not in card.parts[-3] and (card.parent/"vendor").read_text().strip()=="0x1002":
+            vram=max(vram,int(card.read_text())/2**30)
             print(f"AMD {card.parts[-3]} · {int(card.read_text())/2**30:.1f} GiB VRAM")
     print("System dependencies and AMD device access OK.",flush=True)
+    return ram,vram
 
 def digest(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -178,6 +186,25 @@ def remove_obsolete(root, manifest):
 def integration_path(name):
     return Path.home()/(".config/systemd/user" if name.endswith(".service") else ".local/share/applications")/name
 
+def templates(root,name):
+    text=(SRC/name).read_text()
+    return tuple(t.replace("@APP_DIR@",str(root)).encode() for t in (text,text.replace("Hurghada","Local AI")))
+
+
+def migrate_templates(root):
+    # Only replace exact unmodified, previously shipped integration files.
+    for name in INTEGRATION:
+        target=integration_path(name)
+        current,old=templates(root,name)
+        if old==current or target.is_symlink() or not target.is_file() or target.read_bytes()!=old:
+            continue
+        if (root/name).read_bytes()!=current or target.stat().st_uid!=os.getuid():
+            raise SystemExit("Local integration changed while installing.")
+        with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as temp:
+            temp.write(current)
+        Path(temp.name).replace(target)
+
+
 def legacy_install(root):
     """Recognize the original private layout only with all three installed templates."""
     if root.name!="LocalAI" or root.is_symlink() or not root.is_dir():return False
@@ -188,10 +215,10 @@ def legacy_install(root):
         if (path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid()
                 or path.stat().st_mode & 0o077 or path.stat().st_size<32):return False
     for name in INTEGRATION:
-        expected=(SRC/name).read_text().replace("@APP_DIR@",str(root)).encode()
+        expected=templates(root,name)
         for path in (root/name,integration_path(name)):
             if (path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid()
-                    or path.stat().st_mode & 0o022 or path.read_bytes()!=expected):return False
+                    or path.stat().st_mode & 0o022 or path.read_bytes() not in expected):return False
     return True
 
 def prefix_for(prefix):
@@ -224,7 +251,7 @@ def check_prefix(root):
     if root.exists() and (root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077):
         raise SystemExit("Choose a private directory you own with mode 0700.")
     check_portrait_dirs(root)
-    for name in ("data","data/generated","data/uploads","data/imported","cache","engine","engine/config",
+    for name in ("android","data","data/updates","data/generated","data/uploads","data/imported","cache","engine","engine/config",
                  "engine/runtime","engine/logs","engine/cache","engine/models","engine/share","voice","pictures","tools-venv"):
         path=root/name
         if path.is_symlink() or path.exists() and (not path.is_dir() or path.stat().st_uid!=os.getuid() or path.stat().st_mode & 0o022):
@@ -246,6 +273,12 @@ def stage(root):
         with marker.open("x") as f:f.write("1\n")
     for name in ("data/generated","data/uploads","data/imported","cache","engine/runtime","engine/logs","voice","pictures"):
         (root/name).mkdir(parents=True,exist_ok=True)
+    key=root/"data/updates/publisher.pem"
+    key.parent.mkdir(mode=0o700,exist_ok=True)
+    if not os.path.lexists(key):
+        with key.open("xb") as target:
+            target.write((PKG/"publisher.pem").read_bytes())
+        key.chmod(0o600)
     for name in ("web.key","engine.key"):
         p=root/"data"/name
         if not p.exists():
@@ -269,11 +302,11 @@ def stage(root):
     if not (root/"data/local.sqlite").exists():
         run("/usr/bin/python3","-B","-c","import chat;chat.init()",cwd=root)
 
-def tools(root):
+def tools(root,repair=False):
     env=root/"tools-venv"
     if not (env/"bin/python").is_file():run("/usr/bin/python3","-m","venv",env)
     pip=(env/"bin/python","-m","pip","--disable-pip-version-check")
-    run(*pip,"install","--only-binary=:all:","--require-hashes","-r",PKG/"requirements.txt")
+    run(*pip,"install",*(["--force-reinstall"] if repair else []),"--only-binary=:all:","--require-hashes","-r",PKG/"requirements.txt")
     run(*pip,"check")
     for line in (PKG/"ocr.sha256").read_text().splitlines():
         sha,url=line.split()
@@ -281,16 +314,16 @@ def tools(root):
         fetch(p,sha,url)
         run("dpkg-deb","-x",p,env/"ocr")
 
-def voice(root):
+def voice(root,repair=False):
     src=root/"cache/whisper.cpp"
     dst=root/"voice"
-    if not (dst/"whisper-cli").is_file() or not (dst/"revision").exists() or (dst/"revision").read_text().strip()!=WHISPER:
+    if repair or not (dst/"whisper-cli").is_file() or not (dst/"revision").exists() or (dst/"revision").read_text().strip()!=WHISPER:
         if not (src/".git").exists():run("git","init","-q",src)
         run("git","fetch","--depth","1","https://github.com/ggml-org/whisper.cpp.git",WHISPER,cwd=src)
         run("git","checkout","--detach",WHISPER,cwd=src)
         run("cmake","-G","Ninja","-S",src,"-B",src/"build","-DCMAKE_BUILD_TYPE=Release",
             "-DBUILD_SHARED_LIBS=OFF","-DWHISPER_BUILD_TESTS=OFF","-DWHISPER_BUILD_SERVER=OFF","-DGGML_NATIVE=ON")
-        run("cmake","--build",src/"build","--target","whisper-cli","-j4")
+        run("cmake","--build",src/"build",*(["--clean-first"] if repair else []),"--target","whisper-cli","-j4")
         shutil.copy2(src/"build/bin/whisper-cli",dst/"whisper-cli")
         shutil.copy2(src/"LICENSE",dst/"LICENSE")
         (dst/"revision").write_text(WHISPER+"\n")
@@ -347,19 +380,20 @@ def setup_gemma(root):
         sys.path.pop(0)
     gemma.install(root,run,fetch)
 
-def setup_video(root, *, images, video, source_models=False, omni_turbo=False):
+def setup_video(root, *, images, video, source_models=False, omni_turbo=False, repair=False):
     sys.path.insert(0,str(PKG))
     try:
         import video as media
     finally:
         sys.path.pop(0)
-    media.install(root,images=images,video=video,source_models=source_models,omni_turbo=omni_turbo)
+    media.install(root,images=images,video=video,source_models=source_models,omni_turbo=omni_turbo,**({"repair":True} if repair else {}))
 
 def companion(root):
     # This is a signed client with no keys. Downloading it never starts a gateway.
-    apk=root/"android/LocalAI.apk"
-    fetch(apk,"a03e83353ad2d3f50d0924f1db1343382eb5ef84c21342b032e6c223a946b359",
-          "https://github.com/gwyacnt/qwen-desk-kit/releases/download/v0.2.0/LocalAI.apk")
+    apk=root/"android/Hurghada.apk"
+    apk.parent.mkdir(mode=0o700,exist_ok=True)
+    fetch(apk,"b7a33a02213ef4ddbeee54038513417a69c874b631f641150e5a60c7ef0c985e",
+          "https://github.com/gwyacnt/Hurghada/releases/download/v0.5.0/Hurghada.apk")
     print("Verified companion APK:",apk)
 
 def setup_phone(root):
@@ -390,13 +424,15 @@ def check_integration(root,staging):
         target=integration_path(name)
         if not (target.exists() or target.is_symlink()):continue
         original=root/name
-        expected=(SRC/name).read_text().replace("@APP_DIR@",str(root)).encode()
-        matches=not target.is_symlink() and target.is_file() and original.is_file() and original.read_bytes()==target.read_bytes()
+        expected=templates(root,name)
+        matches=(not target.is_symlink() and target.is_file() and not original.is_symlink()
+                 and original.is_file() and original.read_bytes() in expected
+                 and target.stat().st_uid==os.getuid() and not target.stat().st_mode & 0o022)
         if not matches:
             if staging and not original.exists():continue
             raise SystemExit("Keeping an unrelated or modified launcher or service: "+str(target))
-        if expected!=target.read_bytes():
-            raise SystemExit("Integration changed. Close Local AI and run python3 "+str(root/"integration.py")+" remove before updating.")
+        if target.read_bytes() not in expected:
+            raise SystemExit("Integration changed. Close Hurghada and run python3 "+str(root/"integration.py")+" remove before updating.")
         if staging:raise SystemExit("Use a separate, empty --prefix for staging or planning.")
 
 # The first desktop release could place just the finished weights on a second
@@ -433,6 +469,38 @@ def linked_qwen(root):
         raise SystemExit("Unexpected linked Qwen4 configuration. Existing files were kept.")
     return True
 
+def activate(root):
+    migrate_templates(root)
+    run("/usr/bin/python3","-B",root/"integration.py","restore")
+    run("systemctl","--user","restart","local-ai.service")
+
+
+def repair_component(root,a):
+    target=a.repair
+    if target=="tools":tools(root,repair=True)
+    elif target=="voice":voice(root,repair=True)
+    elif target=="phone":companion(root)
+    elif target=="gemma":setup_gemma(root)
+    elif target=="chat":
+        model=a.model or "qwen4"
+        if model=="llama":
+            run(root/"fallback.sh","--check")
+        else:
+            group=("qwen4","gyro") if model=="both" else (model,)
+            for name in group:
+                if name=="qwen4" and linked_qwen(root):
+                    run(root/"engine/strata-start.sh","qwen4","--plan")
+                    continue
+                run(root/"engine/staging/bootstrap.sh",name)
+                run(root/"engine/staging/prepare.sh",name)
+    elif target in ("images","video"):
+        if target=="images":images(root)
+        else:image_runtime(root)
+        setup_video(root,images=target=="images",video=target=="video",
+                    source_models=a.with_source_models,omni_turbo=a.with_omni_turbo,repair=True)
+    print(f"Verified {target}. Conversation data and active model selection kept.")
+
+
 def main():
     parser=argparse.ArgumentParser(prog="./setup",description=__doc__,allow_abbrev=False)
     parser.add_argument("--prefix",type=Path,help="private installation directory (default: ~/.local/share/qwen-desk-kit)")
@@ -453,6 +521,11 @@ def main():
     parser.add_argument("--import-codex",action="store_true",help="import indexed local Codex chats from this account")
     parser.add_argument("--import-zip",type=Path,help="import a local export without altering its source")
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--wizard",action="store_true",help="choose a hardware-sized model set and local drive")
+    mode.add_argument("--repair",nargs="?",const="all",choices=("all","app","dependencies","chat","gemma","tools","voice","images","video","phone"),help="repair one component or the full installation")
+    mode.add_argument("--backup",type=Path,metavar="FILE",help="save a private offline backup to a new file")
+    mode.add_argument("--restore",type=Path,metavar="FILE",help="restore a trusted local backup and retain the prior data")
+    mode.add_argument("--validate",action="store_true",help="run local chat, dictation, image and video checks on an installed desktop")
     mode.add_argument("--check",action="store_true",help="check prerequisites without modifying anything")
     mode.add_argument("--plan",action="store_true",help="stage application and signed engines, show plans without fetching weights or integrating")
     mode.add_argument("--stage-only",action="store_true",help="prepare and test a private copy without downloading chat models or registering services")
@@ -461,19 +534,32 @@ def main():
         check_system(False,video=not a.skip_video)
         return
     root=prefix_for(a.prefix)
-    primary=a.model or "qwen4"
-    models=("qwen4","gyro") if primary=="both" else (primary,)
     if a.import_zip and not a.import_zip.expanduser().is_file():parser.error("Export file does not exist.")
     check_prefix(root)
+    installed=(root/".qwen-desk-kit").is_file() or legacy_install(root)
+    if a.backup or a.restore or a.validate or a.repair:
+        if not installed:parser.error("Choose an existing installation with --prefix.")
+        if a.backup or a.restore:
+            command="backup" if a.backup else "restore"
+            run("/usr/bin/python3","-BI",PKG/"maintenance.py",command,root,(a.backup or a.restore).expanduser().absolute())
+            return
+        if a.validate:
+            run("/usr/bin/python3","-BI",PKG/"validate.py",root)
+            return
     check_integration(root,a.stage_only or a.plan)
-    check_system(True,video=not a.skip_video)
+    hardware=check_system(True,video=not a.skip_video)
+    if a.repair and a.repair not in ("all","app"):
+        repair_component(root,a)
+        return
+    planning.guide(a,hardware,installed or a.plan or a.stage_only)
+    primary=a.model or "qwen4"
+    models=("qwen4","gyro") if primary=="both" else (primary,)
     reuse=not (a.plan or a.stage_only) and "qwen4" in models and linked_qwen(root)
     selection=root/"engine/config.json"
     keep_selection=a.model is None and selection.is_symlink() and selection.is_file()
     if keep_selection and os.readlink(selection) not in {"qwen4.json","gyro.json","gemma.json","iq4.json","inkling.json","llama.json"}:
         raise SystemExit("Unrecognized model selection. Existing configuration kept.")
     fresh=not (root/"engine/config.json").exists() and not (root/"engine/models").exists()
-    stage(root)
     recommended={"qwen4":70,"gyro":110,"both":165,"llama":10}[primary]
     if not a.skip_gemma and not a.stage_only:
         recommended+=55
@@ -493,12 +579,24 @@ def main():
     if with_wan:
         recommended+=20
         print("Including Wan 2.2 A14B for image-to-video.")
-    free=shutil.disk_usage(root).free/1e9
+    if fresh and not installed and not (a.plan or a.stage_only) and a.prefix is None:
+        root=planning.choose(root,recommended,a.wizard)
+        check_prefix(root)
+        check_integration(root,False)
+    free=planning.available(root)
     print(f"Available storage {free:.1f} GB. Allow about {recommended} GB for a fresh installation with prepared files.",flush=True)
     if fresh and not (a.plan or a.stage_only) and free<recommended:
         raise SystemExit("Please free enough space or select a private --prefix on a larger disk before downloading models.")
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
         print("Space is below the fresh-install estimate. The model planner reports download size only.",flush=True)
+    progress=planning.Progress(recommended)
+    progress.step(f"Installing Hurghada in {root}")
+    stage(root)
+    if a.repair=="app":
+        activate(root)
+        print("Desktop app repaired. Models and preferences kept.")
+        return
+    progress.step("Checking chat weights",1)
     prepare=[model for model in models if model!="llama" and not (reuse and model=="qwen4")]
     if prepare and not a.stage_only:
         run(root/"engine/staging/bootstrap.sh","both" if len(prepare)>1 else prepare[0])
@@ -506,13 +604,19 @@ def main():
             run(root/"engine/staging/prepare.sh",model,env=dict(os.environ,STRATA_PLAN_ONLY="1" if a.plan else "0"))
     if a.plan:return
     if reuse:run(root/"engine/strata-start.sh","qwen4","--plan",stdout=subprocess.DEVNULL)
-    if not a.skip_gemma and not a.stage_only:setup_gemma(root)
-    tools(root)
-    if not a.skip_voice:voice(root)
+    progress.step("Checking auxiliary models",{"qwen4":68,"gyro":108,"both":163,"llama":8}[primary])
+    auxiliary=not a.skip_gemma and not a.stage_only
+    if auxiliary:setup_gemma(root)
+    progress.step("Installing local tools and speech",55 if auxiliary else 0)
+    repair={"repair":True} if a.repair=="all" else {}
+    tools(root,**repair)
+    if not a.skip_voice:voice(root,**repair)
+    progress.step("Checking media runtimes",1)
     if not a.skip_images:images(root)
     elif not a.skip_video:image_runtime(root)
     if not a.skip_images or not a.skip_video:
-        setup_video(root,images=not a.skip_images,video=not a.skip_video,source_models=with_wan,omni_turbo=with_omni)
+        setup_video(root,images=not a.skip_images,video=not a.skip_video,source_models=with_wan,omni_turbo=with_omni,**repair)
+    progress.step("Testing the desktop",recommended-progress.done)
     run("/usr/bin/python3","-B","-m","unittest","discover","-q",cwd=root)
     if a.stage_only:
         print("Staged and tested. No desktop services registered.")
@@ -521,10 +625,9 @@ def main():
     if a.import_zip:run("/usr/bin/python3","-B",root/"sync_history.py","--apply","--export",a.import_zip.expanduser().resolve())
     if a.import_codex:run("/usr/bin/python3","-B",root/"sync_history.py","--codex","--apply")
     if not keep_selection:run(root/"engine/select.sh",models[0])
-    run("/usr/bin/python3","-B",root/"integration.py","restore")
-    run("systemctl","--user","restart","local-ai.service")
+    activate(root)
     if a.phone:setup_phone(root)
-    print("Installed in",root,"\nOpen Local AI in GNOME or run gtk-launch org.localai.Workspace.")
+    print("[100%] Installed in",root,"\nOpen Hurghada in GNOME or run gtk-launch org.localai.Workspace.")
 
 if __name__=="__main__":
     os.umask(0o077)

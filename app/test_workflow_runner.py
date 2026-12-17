@@ -501,6 +501,19 @@ class WorkflowTurns(unittest.TestCase):
         self.assertEqual(self.paths(reply),[])
         self.assertEqual(list(f.GENERATED.iterdir()),[])
 
+    def test_second_correction_requires_new_evidence_and_has_hard_budget(self):
+        first=dict(status='mismatch',summary='Wrong scene.',correction='Keep framing.')
+        second=dict(status='mismatch',summary='A yellow cast covers the corner.',correction='Use neutral lighting.')
+        third=dict(status='mismatch',summary='The object is missing.',correction='Retain the object.')
+        for terminal in (self.pass_result,third):
+            self.edit.reset_mock()
+            self.review.side_effect=[first,second,terminal]
+            _,_,reply=self.send()
+            self.assertEqual(self.edit.call_count,3)
+            self.assertIn('Keep framing.',self.edit.call_args.args[0])
+            self.assertIn('Use neutral lighting.',self.edit.call_args.args[0])
+            self.assertEqual(len(self.paths(reply)),int(terminal==self.pass_result))
+
     def test_revised_edit_keeps_only_the_successful_output(self):
         self.review.side_effect=[dict(status='mismatch',summary='Wrong scene.',correction='Keep framing.'), self.pass_result]
         _,_,reply=self.send()
@@ -612,7 +625,7 @@ class WorkflowTurns(unittest.TestCase):
                     self.assertEqual(status,'skipped')
                     self.assertIn('could not verify',reply['content'])
 
-    def test_review_uses_only_video_poster_and_never_promotes_model_links(self):
+    def test_review_supplies_video_and_poster_and_never_promotes_model_links(self):
         self.plan.return_value=({'steps':['film']},'A short clip')
         with patch.object(f,'config',return_value=dict(name='Test',vision=True)),patch.object(
                 media_review,'inspect',return_value=dict(status='pass',summary='A flower is visible.',correction='')) as inspect:
@@ -620,6 +633,7 @@ class WorkflowTurns(unittest.TestCase):
             self.assertIn('Single-frame preview',reply['content'])
             self.assertEqual(inspect.call_args.args[0],self.paths(reply)[0].with_suffix('.jpg'))
             self.assertTrue(inspect.call_args.args[2])
+            self.assertEqual(inspect.call_args.kwargs['clip'],self.paths(reply)[0])
         for observation in ('<|tool_call>', 'Visit https://invalid.example/path','[link](file:///a)','call:tool{}'):
             self.assertIsNone(media_review.parse(json.dumps({'status':'pass','summary':observation})))
 

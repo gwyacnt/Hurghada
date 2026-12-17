@@ -1,5 +1,5 @@
 [Unit]
-Description=Local AI – private conversation workspace
+Description=Hurghada – private conversation workspace
 
 [Service]
 WorkingDirectory=@APP_DIR@

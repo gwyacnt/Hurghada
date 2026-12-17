@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Local AI
+Name=Hurghada
 Comment=Chat privately with Qwen, your projects and files
 Exec=/usr/bin/python3 -B "@APP_DIR@/desktop.py"
 Icon=@APP_DIR@/logo.svg
@@ -8,4 +8,4 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=org.localai.Workspace
 Categories=Utility;
-Keywords=Qwen;Strata;Chat;Assistant;Local AI;
+Keywords=Qwen;Strata;Chat;Assistant;Hurghada;

@@ -64,7 +64,7 @@ def run_local(history,work):
                 conn.execute("INSERT INTO preferences VALUES('effort',?)",(json.dumps('low'),))
                 for role,content in history[:-1]:importer.append(conn,cid,role,content)
             start=time.monotonic()
-            ticket=chat.begin(conn,{'id':cid,'text':history[-1][1],'tools':False,'_desktop':False})
+            ticket=chat.begin(conn,{'id':cid,'text':history[-1][1],'tools':False,'web':'off','_desktop':False})
             job=chat.jobs[ticket['job']]
             while not job['done']:
                 if time.monotonic()-start>600:raise RuntimeError('Model timeout')

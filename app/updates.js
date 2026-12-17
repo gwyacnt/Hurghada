@@ -6,7 +6,7 @@ window.LocalUpdates=(()=>{
  async function checkDue(){
   try{
    const r=await request('auto');
-   if(r.checkedNow&&r.available&&!r.error)notify('Local AI '+r.latest+' is available in Settings → Privacy.')
+   if(r.checkedNow&&r.available&&!r.error)notify('Hurghada '+r.latest+' is available in Settings → Privacy.')
   }catch{/* An offline or busy update service must not interrupt a chat. */}
  }
  function boot(){
@@ -29,25 +29,32 @@ window.LocalUpdates=(()=>{
   function render(r){
    const enabled=input(),downloads=input();
    enabled.type=downloads.type='checkbox';enabled.checked=r.enabled;downloads.checked=r.downloads;
-   const save=button('Save preferences',()=>load('configure',{enabled:enabled.checked,downloads:downloads.checked}),'click');
+   const automatic=input();
+   automatic.type='checkbox';automatic.checked=!!r.automatic;
+   const save=button('Save preferences',()=>load('configure',{enabled:enabled.checked,downloads:downloads.checked,publisher:automatic.checked?r.publisher:''}),'click');
    function change(){
     downloads.disabled=!enabled.checked;
     if(downloads.disabled)downloads.checked=false;
-    save.disabled=enabled.checked===r.enabled&&downloads.checked===r.downloads
+    automatic.disabled=!r.publisher||!downloads.checked;
+    if(automatic.disabled)automatic.checked=false;
+    save.disabled=enabled.checked===r.enabled&&downloads.checked===r.downloads&&automatic.checked===!!r.automatic
    }
-   enabled.onchange=downloads.onchange=change;change();
+   enabled.onchange=downloads.onchange=automatic.onchange=change;change();
    const check=button('Check now',()=>load('check'),'click');
    root.replaceChildren(el('strong','','App updates · '+r.installed),
     p('Checks contact GitHub for public release information. GitHub sees your IP address. No chat, file, model or account data is sent.'),
     box('line',enabled,'Check daily while the desktop app is open'),
     box('line',downloads,'Download new source ZIPs in the background'),
+    box('line',automatic,'Install verified code updates on next backend start'),
+    small(r.publisher?'Trust this publisher for automatic updates only after checking its SHA-256 fingerprint. '+r.publisher:'Automatic installation needs a verified Ed25519 public key in data/updates/publisher.pem.'),
     box('line',save,check),status);
+   automatic.setAttribute('aria-label','Install signed code updates automatically');
    enabled.setAttribute('aria-label','Check daily for releases');
    downloads.setAttribute('aria-label','Download update ZIPs automatically');
    status.textContent=r.error||(actionText(r));
    if(r.latest){
     const link=el('a','click','Review '+r.latest+' on GitHub');
-    link.href='https://github.com/gwyacnt/qwen-desk-kit/releases/tag/'+encodeURIComponent(r.latest);
+    link.href='https://github.com/gwyacnt/Hurghada/releases/tag/'+encodeURIComponent(r.latest);
     link.rel='noopener noreferrer';
     const actions=box('line',link);
     if(r.available&&r.staged!==r.latest)actions.append(button('Download source ZIP',()=>load('stage',{tag:r.latest}),'click'));

@@ -9,7 +9,7 @@ if [[ ! -x /usr/bin/python3 ]] || ! /usr/bin/python3 -BI -c 'import argparse, pl
         case "$option" in
             --check) echo 'Missing Debian package: python3. Run ./setup to install prerequisites.' >&2; exit 1 ;;
             -h|--help)
-                echo 'Usage: ./setup [--skip-gemma] [--skip-video] [--skip-voice] [--skip-images] [--check | --stage-only | --plan]'
+                echo 'Usage: ./setup [--wizard | --repair [COMPONENT] | --backup FILE | --restore FILE | --validate] [--skip-gemma] [--skip-video] [--skip-voice] [--skip-images] [--check | --stage-only | --plan]'
                 echo 'A fresh default installation needs about 247 GB, including both chat models, dictation, SD Turbo, both Klein models, FastWan and both LTX profiles, Omni Turbo and Wan A14B.'
                 echo 'A normal install first installs Python 3 through apt. Full help is available after installing python3.'
                 exit 0 ;;

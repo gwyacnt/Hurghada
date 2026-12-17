@@ -301,7 +301,7 @@ class ChatIntegration(unittest.TestCase):
     def test_intake_drives_public_roles_and_keeps_findings_private(self):
         plan = dict(steps=['answer'],experts=['research','data'])
         with patch.object(intake,'decide',return_value=(plan,'')):
-            job = self.send(['Private note one','Private note two','Answer'],_orchestrate=True,tools=False)
+            job = self.send(['{}','Private note one','Private note two','Answer'],_orchestrate=True,tools=False)
         history = chat.detail(self.c,{'id':job['chat']})
         trace = history['messages'][-1]['trace']
         roles = [s for s in trace['workflow']['steps'] if s['kind']=='expert']
@@ -310,7 +310,7 @@ class ChatIntegration(unittest.TestCase):
         self.assertIn('Private note one',self.calls[-1]['messages'][-1]['content'])
         self.assertNotIn('Private note',json.dumps(history))
         self.assertEqual(trace['team']['usage']['requests'],2)
-        self.assertEqual(trace['usage']['requests'],3)
+        self.assertEqual(trace['usage']['requests'],4)
 
     def test_actions_are_completed_before_private_review(self):
         call={'id':'tool1','type':'function','function':{'name':'clock','arguments':'{}'}}

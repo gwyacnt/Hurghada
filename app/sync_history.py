@@ -1,4 +1,4 @@
-"""Offline desktop history importer for Local AI.
+"""Offline desktop history importer for Hurghada.
 
 Accepts a directory of user-visible message projections already fetched from the
 desktop application's approved history tools. No credentials, network or cookies.
@@ -591,14 +591,14 @@ data on its own. Existing local databases are backed up before --apply.
         if args.codex:
             profile=args.codex_home or os.environ.get('CODEX_HOME') or HOME/'.codex'
             if any(path.samefile(args.db) for path in _codex_databases(profile)):
-                parser.error('Choose a separate Local AI database, outside the source indexes.')
+                parser.error('Choose a separate Hurghada database, outside the source indexes.')
         try:
             with imp.readonly(args.db) as original:
                 tables={r[0] for r in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         except sqlite3.Error:
-            parser.error('The selected output is not a Local AI database.')
+            parser.error('The selected output is not a Hurghada database.')
         if tables and not {'chats','messages','projects','catalog'}<=tables:
-            parser.error('The selected output is not a Local AI database.')
+            parser.error('The selected output is not a Hurghada database.')
         backup(args.db)
     with contextlib.closing(imp.connect(args.db) if args.apply else sqlite3.connect(args.db.resolve().as_uri()+'?mode=ro',uri=True)) as c:
         c.row_factory=sqlite3.Row

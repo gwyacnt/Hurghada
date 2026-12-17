@@ -1,5 +1,6 @@
 """Plan in the background, bind app-owned inputs, and execute dependent local tasks."""
 import contextlib
+import difflib
 import json
 from pathlib import Path
 import secrets
@@ -382,26 +383,37 @@ class Visual:
         result=media_review.inspect(path.with_suffix('.jpg') if video else path,
             prompt,video,self.job,references=refs,language=self.language,
             directional=bool(kind=='edit' and self.edit and self.edit.directional),
-            shape=q.get('pictureShape','auto') if not video else 'auto')
+            shape=q.get('pictureShape','auto') if not video else 'auto',clip=path if video else None)
         self.check()
         if result['status']!='uncertain':self.flags['previewReview']=True
-        self.flags.setdefault('reviews',[]).append({'kind':kind,'status':result['status']})
+        review={'kind':kind,'status':result['status']}
+        if video:review['frames']=result.get('frames',1)
+        self.flags.setdefault('reviews',[]).append(review)
         return result
 
-    def correction(self,kind,q,attempt,result):
-        if (kind!='edit' or not self.auto or attempt or self.job.get('restartWarning')
+    def correction(self,kind,q,attempt,result,previous):
+        if (kind!='edit' or not self.auto or attempt>=2 or self.job.get('restartWarning')
+                or result.get('status')!='mismatch' or not result.get('summary')
                 or q['promptMode']=='review' or not result.get('correction')
                 or self.d.get('imageEngine') or self.d.get('retry')):
             return None
-        # One bounded retry with a different installed editor if available.
+        # Never loop on a repeated visual failure. A second correction needs
+        # a different observed problem AND a new remedy from a fresh render.
+        def similar(a,b):
+            return difflib.SequenceMatcher(None,a.casefold(),b.casefold(),autojunk=False).ratio()>=.8
+        if any(similar(old['correction'],result['correction']) or similar(old['summary'],result['summary'])
+               for old in previous):
+            return None
+        previous.append(dict(result,engine=q['imageEngine']))
         candidates=auto_route.editors(self.profile,multiple=len(self.images)>1,lettering=self.plan.get('lettering'))
-        alternate=next((key for key in candidates if key!=q['imageEngine']),q['imageEngine'])
-        prompt=q['text']+'\n'+result['correction']
+        used={old['engine'] for old in previous}
+        alternate=next((key for key in candidates if key not in used),q['imageEngine'])
+        prompt='\n'.join([q['text'],*(old['correction'] for old in previous)])
         try:media_render.validate_prompt(prompt)
         except ValueError:return None
         q['imageEngine']=self.settings[kind]['imageEngine']=alternate
         self.save_plan()
-        self.flow.end(detail='The edit missed the request. Trying one more pass.')
+        self.flow.end(detail=f'Visual discrepancy detected. Correction {attempt+1} of 2.')
         index=next((i for i,row in enumerate(self.flow.steps) if row['status']=='pending'),len(self.flow.steps))
         for offset,(key,label) in enumerate((('edit','Refining the edit'),('review','Check the revised image'))):
             self.flow.steps.insert(index+offset,dict(id=str(len(self.flow.steps)+1),kind=key,label=label,status='pending'))
@@ -447,7 +459,8 @@ class Visual:
         elif kind=='edit' and q['imageEngine']==portrait.KEY:
             path=self.portrait_edit(refs)
         else:
-            for attempt in range(2):
+            previous=[]
+            for attempt in range(3):
                 self.check()
                 self.model=self.renderer(kind,q)
                 args={'engine':q['imageEngine'],'shape':q['pictureShape']}
@@ -461,7 +474,7 @@ class Visual:
                 result=self.examine(kind,q,path,refs,prompt)
                 if not result:break
                 if result['status']=='mismatch':
-                    retry=self.correction(kind,q,attempt,result)
+                    retry=self.correction(kind,q,attempt,result,previous)
                     if retry:
                         prompt=retry
                         continue
@@ -508,9 +521,12 @@ class Visual:
             self.flow.end(detail='Video file and poster opened')
             result=self.examine(kind,q,path,(),prompt)
             if result:
-                self.flow.end('skipped' if result['status']!='pass' else 'done','One preview frame')
+                frames=result.get('frames',1)
+                detail=f'{frames} still samples' if frames>1 else 'One preview frame'
+                self.flow.end('skipped' if result['status']!='pass' else 'done',detail)
                 if result['summary']:
-                    self.receipts.append(('**Single-frame preview**\n\n' if self.language in ('','en') else '')+result['summary'])
+                    heading=f'**Visual check of {frames} stills**' if frames>1 else '**Single-frame preview**'
+                    self.receipts.append((heading+'\n\n' if self.language in ('','en') else '')+result['summary'])
             if self.language in ('','en'):
                 self.receipts.append(str(q['videoSeconds'])+' seconds '+('with audio.' if q['videoSound']=='generated' else 'without audio.'))
         self.flags['promptMode']=q['promptMode']

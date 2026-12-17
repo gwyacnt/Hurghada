@@ -262,7 +262,8 @@ def investigate(question,mode,job,previous=''):
     hint=''
     if previous and len(previous)<=140 and not web.sensitive(previous) and re.search(r'(?i)\b(?:it|this|that|they|those|these|which one|same|sources?|citations?|links?|references?)\b',q):
         hint='\nPrior public search if relevant: '+previous
-    plan=_object(_PLAN+' Today is '+str(datetime.now().date())+'. Do not add a past year unless the user asks for historical results.', 'Question: '+q+hint,job,720)
+    approved=job.get('_approvedTopics')
+    plan={'action':'search','queries':approved,'complex':True} if approved else _object(_PLAN+' Today is '+str(datetime.now().date())+'. Do not add a past year unless the user asks for historical results.', 'Question: '+q+hint,job,720)
     action=plan.get('action')
     ask=plan.get('ask','')
     if (action=='clarify' and isinstance(ask,str) and 8<=len(ask)<=360 and
@@ -274,7 +275,7 @@ def investigate(question,mode,job,previous=''):
     job['_missing']=list(job['_needs'])
     angles=_angles(plan.get('angles')) if action=='search' else []
     todo=_qs(plan.get('queries'),q+hint+' '+' '.join(angles)) if action=='search' else []
-    if not todo:
+    if not todo and not approved:
         if action=='local' and not re.search(r'(?i)\b(?:research|look up|search online|fact.check|verify|cite|sources?|browse|current|latest)\b',q) and mode!='research':
             job['web']={'status':'local'}
             return
@@ -283,13 +284,19 @@ def investigate(question,mode,job,previous=''):
             job['web']={'status':'skipped'}
             return
         todo=list(dict.fromkeys([base,job.get('topic',base)]))
-    todo=_preserve(q,todo)
+    todo=list(approved) if approved else _preserve(q,todo)
     job['web']=state={'query':todo[0],'queries':[],'status':'unavailable','at':datetime.now(timezone.utc).isoformat(timespec='seconds')}
     job['_research_question']=q
     leads=_candidates(plan.get('pages'),q) if action=='search' else []
     complex_task=mode=='research' or plan.get('complex') is True or plan.get('images') is True
     minimum=2 if complex_task else 1
+    # Spend more passes only when they are buying new evidence.
     rounds=5 if complex_task else 3
+    if mode=='research' and job.get('_tracked'):rounds=9
+    # Mixed file requests approve an exact batch. Neither private details nor
+    # expansion terms generated later can escape that batch.
+    if approved:rounds=minimum=1
+    stale=0
     selected=[];seen=set();opened=set();done=False
     direct_retry=False
     for step in range(rounds):
@@ -309,7 +316,9 @@ def investigate(question,mode,job,previous=''):
             state['incomplete']=True
             fresh=[]
         if job.get('cancel'):raise InterruptedError()
+        prior_count=len(opened)
         opened.update(r['url'] for r in fresh if r.get('kind')=='page')
+        stale=0 if len(opened)>prior_count else stale+1
         state.update(pagesRead=len(opened),attempted=len(seen))
         pool=_merge(selected,fresh)
         exhausted=not fresh and selected and not angles and (done or (step>=2 and not job.get('_missing')))
@@ -334,6 +343,9 @@ def investigate(question,mode,job,previous=''):
             state['edited']=True
             continue
         if enough or exhausted:break
+        if step>=4 and (stale>=2 or (not job.get('_missing') and not follow)):
+            state['stopReason']='No further independent evidence'
+            break
         if step+1>=rounds or (done and step+1>=minimum and step>=1 and not follow):break
         job['stage']='Planning another search for gaps in the evidence'
         leads=[]

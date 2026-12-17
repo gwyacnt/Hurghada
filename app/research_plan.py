@@ -1,19 +1,46 @@
 """One editable public-query plan per job. It never has access to local sources."""
 import threading
 import time
+import re
+import json
 
 import online_research
 
 _lock=threading.Lock()
 
 
+def suggest(text,job,explicit=False):
+    """No file contents, paths, history or project notes reach the web planner."""
+    job['stage']='Checking whether public sources would help'
+    obvious=bool(re.search(r'(?i)\b(?:online|search the web|current|latest|browse|fact.check|public (?:sources|prices|specifications)|look up)\b',text))
+    try:
+        raw=online_research._local(
+            'Does this request explicitly require current or public information in addition to the local file? '
+            'Return JSON {"public":true,"queries":["short neutral topic"]} or {"public":false}. '
+            'Never include names of private people, IDs, personal data, paths, quotes or links. '
+            'If no public topic is specified use an empty queries list.', text[:3000],job,190,timeout=60)
+        value=json.loads(raw)
+        if not isinstance(value,dict):value={}
+    except InterruptedError:raise
+    except Exception:value={}
+    if not explicit and not obvious and value.get('public') is not True:return None
+    queries=value.get('queries')
+    if not isinstance(queries,list):return []
+    return [s for s in queries if isinstance(s,str) and 2<=len(s)<=150
+            and not online_research.sensitive(s) and not re.search(r'[/@:\n]',s)][:4]
+
+
 def api(job,d):
     with _lock:
         plan=job and job.get('searchPlan')
         if (not plan or plan.get('closed') or job.get('done') or job.get('cancel') or
-            bool(job.get('_desktop'))!=(d.get('_desktop') is True) or
+            bool(job.get('_taskDesktop',job.get('_desktop')))!=(d.get('_desktop') is True) or
             plan['version']!=d.get('version') or job.get('_revisedQueries')):
             raise ValueError('The research plan has changed. Check the current pass.')
+        if d.get('local') is True and job.get('_mixed') and plan['wait']:
+            job.update(_stayLocal=True,_revisedQueries=['local'])
+            plan['closed']=True
+            return {'accepted':True}
         values=d.get('queries')
         if not isinstance(values,list) or not all(isinstance(s,str) for s in values):
             raise ValueError('Enter public search terms.')
@@ -28,7 +55,7 @@ def api(job,d):
 def start(job,queries,round_number,limit):
     wait=round_number==1 and job.get('_reviewQueries')
     with _lock:
-        job['searchPlan']=dict(queries=queries[:4],version=round_number*2,round=round_number,
+        job['searchPlan']=dict(queries=queries[:4],version=round_number*2+(100 if job.get('_mixed') and wait else 0),round=round_number,mixed=bool(job.get('_mixed')),
                                wait=bool(wait),closed=bool(round_number>=limit and not wait))
     if wait:
         import tasks

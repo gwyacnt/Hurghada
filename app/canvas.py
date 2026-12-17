@@ -16,9 +16,11 @@ import time
 import xml.etree.ElementTree as ET
 
 import control
+import canvas_formats
+import canvas_code
 from flowchart import render_flowchart
 
-_FORMATS = {'markdown': 'md', 'code': 'txt', 'html': 'html', 'diagram': 'txt', 'svg': 'svg', 'csv': 'csv'}
+_FORMATS = {'markdown': 'md', 'code': 'txt', 'html': 'html', 'diagram': 'txt', 'svg': 'svg', 'csv': 'csv', 'slides': 'pptx', 'photo': 'png'}
 _LIMIT = 128 * 1024
 
 
@@ -164,10 +166,18 @@ def _read(c, cid, doc, rev):
     return dict(zip(('doc', 'rev', 'title', 'format', 'content', 'created'), row))
 
 
-def download(c, cid, doc, rev):
+def download(c, cid, doc, rev, export=''):
     _init(c)
     item = _read(c, cid, doc, rev)
     name = re.sub(r'[^A-Za-z0-9._ -]+', '_', item['title']).strip(' .') or 'Canvas'
+    if item['format']=='slides':
+        export='pptx'
+    if item['format']=='photo':
+        return Path(name).stem+'.png', canvas_formats.image(c,cid,item['content'])
+    if export:
+        if export not in {'markdown':('docx','pdf'),'csv':('xlsx',),'slides':('pptx',)}.get(item['format'],()):
+            raise ValueError('Unsupported export format.')
+        return Path(name).stem+'.'+export, canvas_formats.office(item,export)
     if not re.search(r'\.[A-Za-z0-9]{1,12}$', name):
         name += '.' + _FORMATS[item['format']]
     return name, item['content'].encode()
@@ -206,9 +216,14 @@ def api(c, data, review, render):
     cid, op = data.get('id'), data.get('action')
     if not isinstance(cid, str) or not c.execute('SELECT 1 FROM chats WHERE id=?', (cid,)).fetchone():
         raise ValueError('Choose an existing chat first.')
-    if op in ('changes', 'stage', 'unstage', 'discard', 'worktree', 'run', 'apply'):
+    if op in ('changes', 'stage', 'unstage', 'discard', 'worktree', 'run', 'apply', 'branch', 'switch', 'rename', 'deleteBranch', 'terminal', 'tree', 'file', 'fileDiff'):
         return _workspace(c, cid, op, data, review)
     _init(c)
+    if op == 'live':
+        import canvas_preview
+        return canvas_preview.api(cid,data)
+    if op == 'images':
+        return {'images':canvas_formats.images(c,cid)}
     if op == 'list':
         rows = c.execute('''SELECT doc,rev,title,format,created FROM canvas_versions v WHERE chat_id=?
             AND rev=(SELECT max(rev) FROM canvas_versions WHERE chat_id=v.chat_id AND doc=v.doc)
@@ -220,10 +235,19 @@ def api(c, data, review, render):
     if (not isinstance(fmt, str) or fmt not in _FORMATS or not isinstance(text, str) or '\0' in text or len(text.encode()) > _LIMIT):
         raise ValueError('Use a supported text format up to 128 KiB.')
     if op == 'preview':
+        if fmt == 'csv':
+            rows,values=canvas_formats.sheet(text)
+            return {'html':preview(fmt,text,render),'rows':rows,'values':values}
+        if fmt == 'slides':
+            return {'slides':canvas_formats.slides(text)}
+        if fmt == 'photo':
+            return {'photo':canvas_formats.image(c,cid,text,True)}
         return {'html': preview(fmt, text, render)}
     if op == 'diff':
         return {'diff': _diff(_read(c, cid, data['doc'], data['rev'])['content'], text)}
     if op == 'save':
+        if fmt == 'photo':
+            canvas_formats.image_recipe(c,cid,text)
         return _save(c, cid, data)
     raise ValueError('Unknown canvas action.')
 
@@ -304,13 +328,17 @@ def _workspace(c, cid, op, data, review):
     mode = control.state(c, cid)['mode']
     if mode not in ('ask', 'full'):
         raise ValueError('Enable desktop access in chat settings first.')
+    if data.get('watch') and mode!='full':
+        raise ValueError('Live refresh stopped. Review desktop permissions.')
     path = data.get('path')
     if not isinstance(path, str) or not path.startswith('/') or not path.isprintable():
         raise ValueError('Enter an absolute path to the repository root.')
     root = Path(path)
     labels = {'changes': 'Inspect Git changes', 'stage': 'Stage change', 'unstage': 'Unstage change',
               'discard': 'Discard unstaged change', 'run': 'Run command', 'worktree': 'Create worktree',
-              'apply': 'Apply patch'}
+              'apply': 'Apply patch', 'branch':'Create and switch branch', 'switch':'Switch branch',
+              'rename':'Rename current branch', 'deleteBranch':'Delete merged branch',
+              'tree':'Browse directory', 'file':'Read file', 'fileDiff':'Compare file', 'terminal':'Open terminal'}
     command = str(root)
     if op == 'run':
         script = data.get('command')
@@ -324,13 +352,31 @@ def _workspace(c, cid, op, data, review):
             raise ValueError('Use a new branch name with letters, digits, hyphens or underscores.')
         dest = Path.home() / '.codex' / 'worktrees' / name / root.name
         command = shlex.join(['git', '-C', str(root), 'worktree', 'add', '-b', name, str(dest), 'HEAD'])
+    elif op in ('branch','switch','rename','deleteBranch'):
+        name=data.get('name')
+        if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,100}',name):
+            raise ValueError('Use a valid local branch name.')
+        args={'switch':['switch','--no-guess',name],'branch':['switch','-c',name],
+              'rename':['branch','-m',name],'deleteBranch':['branch','-d',name]}[op]
+        command=shlex.join(['git','-C',str(root),*args])
+    elif op in ('tree','file','fileDiff'):
+        relative=canvas_code.relative(data.get('relative'))
+        command=str(root/relative)
+    elif op=='terminal':
+        if mode!='full':
+            raise ValueError('A continuous terminal needs full desktop access. Use Run command for individual reviews.')
+        if data.get('session'):
+            return canvas_code.terminal(root,cid,epoch,data)
+        command='cd -- '+shlex.quote(str(root))+' && bash --noprofile --norc -i'
     elif op != 'changes':
         patch = data.get('patch')
         if not isinstance(patch, str) or not patch or len(patch.encode()) > _LIMIT or '\0' in patch:
             raise ValueError('Provide a unified diff up to 128 KiB.')
         command += '\n\n' + patch
-    if mode == 'ask' or op in ('discard', 'apply'):
+    if mode == 'ask' or op in ('discard', 'apply', 'deleteBranch', 'terminal'):
         info = 'This permanently discards the selected change.' if op == 'discard' else 'Run this action in the local repository?'
+        if op=='terminal':
+            info='Open an interactive shell with your desktop permissions? Commands you type run immediately until you close the shell.'
         if not review(labels[op], info, labels[op], command=command):
             raise ValueError('Action declined.')
 
@@ -344,8 +390,26 @@ def _workspace(c, cid, op, data, review):
     if Path(_git(root, 'rev-parse', '--show-toplevel').rstrip('\n')) != root:
         raise ValueError('Choose the top-level repository directory.')
     check()
-    if op == 'changes':
-        result = {'status': _git(root, 'status', '--short', '--branch'),
+    if op in ('tree','file','fileDiff'):
+        result=canvas_code.explore(root,relative,op=='tree')
+        if op=='fileDiff':
+            text=data.get('content')
+            if not isinstance(text,str) or len(text.encode())>_LIMIT or '\0' in text or not re.fullmatch(r'[A-Za-z0-9._ /-]+',str(relative)):
+                raise ValueError('Choose a text file with a simple path and up to 128 KiB of content.')
+            patch=_diff(result['content'],text)
+            if patch:
+                patch=('diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n'.format(relative)+patch.split('\n',2)[-1])
+            result={'patch':patch}
+    elif op=='terminal':
+        result=canvas_code.terminal(root,cid,epoch,data)
+    elif op in ('branch','switch','rename','deleteBranch'):
+        _git(root,'check-ref-format','--branch',name)
+        check()
+        _git(root,*args)
+        result={'ok':True}
+    elif op == 'changes':
+        result = {'mode':mode, 'branches':_git(root,'branch','--format=%(refname:short)').splitlines(),
+                  'tests':canvas_code.tests(root), 'status': _git(root, 'status', '--short', '--branch'),
                   'trees': _git(root, 'worktree', 'list'),
                   'staged': _patches(root, True), 'unstaged': _patches(root, False)}
     elif op == 'run':

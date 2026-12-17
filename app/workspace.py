@@ -7,6 +7,7 @@ import uuid
 
 import features as f
 import localtools
+import project_index
 
 
 def init(c):
@@ -26,6 +27,7 @@ def init(c):
             DELETE FROM knowledge WHERE message IN (SELECT id FROM messages WHERE chat_id=NEW.id);
         END;
     """)
+    project_index.init(c)
 
 
 def _clean(c,data):
@@ -44,6 +46,17 @@ def _clean(c,data):
         row=c.execute('SELECT id,name,mime,path,size FROM '+table+' WHERE id=?',(item.get('id'),)).fetchone()
         if row and row['path'] and Path(row['path']).is_file():
             out['files'].append(dict(kind=kind,**{k:row[k] for k in ('id','name','size','mime')}))
+    area=data.get('editSelection')
+    if isinstance(area,dict) and len(out['files'])==1 and all(area.get(k)==out['files'][0][k] for k in ('kind','id')):
+        rect=area.get('rect')
+        if (isinstance(rect,list) and len(rect)==4 and all(type(x) in (int,float) and 0<=x<=1 for x in rect)
+                and rect[0]<rect[2] and rect[1]<rect[3]):
+            out['editSelection']={k:area[k] for k in ('kind','id','rect')}
+    settings=data.get('renderDraft')
+    if isinstance(settings,dict):
+        out['renderDraft']={k:v for k,v in settings.items() if k in
+            ('reference','image','video','seconds','sound','promptMode','duration') and
+            type(v) in (bool,int,str) and len(str(v))<100}
     return out
 
 
@@ -74,10 +87,12 @@ def _scope(c,pid):
     return pid or None
 
 
-def api(c,d):
+def api(c,d,review=None):
     action=d.get('action')
     if action in ('restore','save'):return _draft(c,d)
     pid=_scope(c,d.get('project'))
+    if action in ('profile','link','unlink','sync','automatic'):return project_index.api(c,pid,d,review)
+    if action=='revisions':return revisions(c,d['chat'])
     if action=='list':
         q=d.get('q','').casefold()[:180]
         c.create_function('memory_match',2,lambda a,b:q in (a+'\n'+b).casefold())
@@ -94,6 +109,7 @@ def api(c,d):
             # from automatic cross-chat recall. It stays in the source chat.
             c.execute('''INSERT OR IGNORE INTO omitted_memory SELECT message FROM knowledge
                          WHERE project IS ? AND id=? AND message IS NOT NULL''',(pid,d['id']))
+            c.execute('UPDATE linked_sources SET omitted=1 WHERE source IN (SELECT id FROM knowledge WHERE project IS ? AND id=?)',(pid,d['id']))
             c.execute('DELETE FROM knowledge WHERE project IS ? AND id=?',(pid,d['id']))
         return {}
     mid=upload=None
@@ -133,10 +149,18 @@ def api(c,d):
 _WORD=re.compile(r'[^\W_]{3,}',re.UNICODE)
 
 
-def recall(c,pid,question,cid,budget,related=True):
+def recall(c,pid,question,cid,budget,related=True,job=None):
     """Select bounded passages, without materializing another chat's full history."""
     if budget<300:return '',[]
     words=set(_WORD.findall(question.casefold()))
+    synonyms=set()
+    if job and job.get('_tracked') and words and (
+            c.execute('SELECT 1 FROM knowledge WHERE project IS ? LIMIT 1',(pid,)).fetchone() or
+            (pid and related and c.execute('SELECT 1 FROM chats WHERE project_id=? AND id<>? LIMIT 1',(pid,cid)).fetchone())):
+        job['stage']='Finding related project context'
+        try:synonyms=set(_WORD.findall(project_index.related_terms(question,job).casefold()))-words
+        except InterruptedError:raise
+        except Exception:pass
     candidates=[]
     def rank(title,body,ref,sticky=False):
         if not body:return
@@ -145,6 +169,8 @@ def recall(c,pid,question,cid,budget,related=True):
             chunk=body[start:start+1040]
             common=words.intersection(_WORD.findall((title+' '+chunk).casefold()))
             score=sum(1+min(len(w),12)**2 for w in common)
+            if synonyms:
+                score+=sum(12+min(len(w),10)**2//2 for w in synonyms.intersection(_WORD.findall(chunk.casefold())))
             if not best or score>best[0]:best=(score,start,chunk)
         if best and (sticky or best[0]>=25):
             score,start,chunk=best
@@ -162,13 +188,15 @@ def recall(c,pid,question,cid,budget,related=True):
         # can explicitly include assistant material. Never infer permissions from memory.
         import importer
         excluded=pinned.union(x[0] for x in c.execute('SELECT message FROM omitted_memory'))
-        for other,title in c.execute('SELECT id,title FROM chats WHERE project_id=? AND id<>? ORDER BY updated DESC LIMIT 12',(pid,cid)):
-            for msg in reversed(importer.history(c,other)[-24:]):
+        for other,title in c.execute('SELECT id,title FROM chats WHERE project_id=? AND id<>? ORDER BY updated DESC LIMIT 64',(pid,cid)):
+            for msg in reversed(importer.history(c,other)[-200:]):
                 if msg['role']=='user' and msg['id'] not in excluded:
                     rank(title,msg['content'][:3000],dict(chat=other,message=msg['id']))
-    out=[];refs=[]
+    out=[];refs=[];seen=set()
     for _,text,ref in sorted(candidates,key=lambda x:-x[0]):
-        if budget<200 or len(refs)>=4:break
+        if budget<200 or len(refs)>=8:break
+        if text in seen:continue
+        seen.add(text)
         prefix='[Local '+str(len(refs)+1)+'] '+ref['name'][:180]+', line '+str(ref['line'])+'\n'
         part=(prefix+text)[:budget]
         out.append(part);refs.append(ref);budget-=len(part)+2
@@ -176,9 +204,14 @@ def recall(c,pid,question,cid,budget,related=True):
 
 
 def match(c,row,q):
-    msg=c.execute("""SELECT id,content FROM messages WHERE chat_id=? AND instr(fold(content),?)
-                     ORDER BY created DESC,rowid DESC LIMIT 1""",(row['id'],q)).fetchone()
-    if not msg:return
+    hits=c.execute("""SELECT id,content FROM messages WHERE chat_id=? AND instr(fold(content),?)
+                     ORDER BY created DESC,rowid DESC LIMIT 10""",(row['id'],q)).fetchall()
+    if not hits:return
+    matches=[_hit(c,row,q,msg) for msg in hits]
+    row.update(matches[0],matches=matches)
+
+
+def _hit(c,row,q,msg):
     # Prefer the currently selected branch if the match is a shared ancestor.
     leaf=c.execute("""WITH RECURSIVE tree(id) AS (
         SELECT ? UNION SELECT m.id FROM messages m JOIN tree t ON t.id=m.parent_id WHERE m.chat_id=?
@@ -186,4 +219,27 @@ def match(c,row,q):
         WHERE NOT EXISTS(SELECT 1 FROM messages x WHERE x.parent_id=m.id AND x.chat_id=m.chat_id)
         ORDER BY m.id=h.current_id DESC,m.created DESC LIMIT 1""",(msg[0],row['id'])).fetchone()
     start=max(0,msg[1].casefold().find(q)-28)
-    row.update(matchId=msg[0],matchLeaf=leaf[0] if leaf else msg[0],snippet=msg[1][start:start+115])
+    return dict(matchId=msg[0],matchLeaf=leaf[0] if leaf else msg[0],snippet=msg[1][start:start+115])
+
+
+def revisions(c,cid):
+    """Project the message DAG onto generated images, skipping intermediate text."""
+    rows=c.execute("""SELECT m.id,m.parent_id,a.id AS file,a.name,a.mime,a.size,m.created
+                      FROM messages m LEFT JOIN attachments a ON m.id=a.message_id
+                      AND a.chat_id=m.chat_id AND m.role='assistant' AND a.mime LIKE 'image/%'
+                      AND a.path IS NOT NULL AND a.path<>''
+                      WHERE m.chat_id=? ORDER BY m.created,m.rowid,a.rowid""",(cid,)).fetchall()
+    parents={r['id']:r['parent_id'] for r in rows}
+    images={r['id']:r['file'] for r in rows if r['file']}
+    tree=[]
+    for r in rows:
+        if not r['file']:continue
+        parent=r['parent_id']
+        seen={r['id']}
+        while parent in parents and parent not in images and parent not in seen:
+            seen.add(parent)
+            parent=parents[parent]
+        previous=images.get(parent) if parent not in seen else None
+        tree.append(dict(id=r['file'],message=r['id'],name=r['name'],mime=r['mime'],size=r['size'],
+                         parent=previous,available=True,created=r['created']))
+    return tree

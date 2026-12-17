@@ -157,6 +157,15 @@ class MicrophoneTests(unittest.TestCase):
         self.assertEqual(preview,mic.finish(token))
         with self.assertRaises(ValueError):mic.preview(token)
 
+    def test_spoken_interruption_transcribes_only_recent_audio(self):
+        token = mic.start()['token']
+        playback = struct.pack('<h', 1024) * 1600
+        user = struct.pack('<h', 256) * 3200
+        self.recorders[-1].send(playback + user)
+        self.wait_for(lambda: len(mic._active.audio) == len(playback + user))
+        with wave.open(io.BytesIO(mic.finish(token, start=.1)), 'rb') as wav:
+            self.assertEqual(wav.readframes(4800), user)
+
     def test_limit_validation(self):
         for limit in (None, '10', False, 0, -1, 180.1, float('nan'), float('inf')):
             with self.subTest(limit=limit), self.assertRaises(ValueError):

@@ -37,3 +37,4 @@ app/engine/logs/
 pairing.json
 relay.json
 app/engine/llama-vulkan/
+!packaging/publisher.pem

@@ -6,3 +6,6 @@
 .voice-session{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
 .voice-session span{flex:1}
 .voice-session[data-recording=true] span:before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#fe705e;margin-right:8px}
+.revision-entry{border-inline-start:1px solid #8886;padding:6px 12px;gap:14px}
+.revision-image{padding:0;overflow:hidden;border-radius:10px;width:86px;height:76px;background:#1112}
+.revision-image img{width:100%;height:100%;object-fit:contain}

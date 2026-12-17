@@ -25,7 +25,7 @@ issue commands, invent observations, or claim to have repeated an action."""
 
 
 def context(c,pid,cid,question,budget,preferences,job,actions):
-    notes,refs=workspace.recall(c,pid,question,cid,budget,preferences.get('related',True))
+    notes,refs=workspace.recall(c,pid,question,cid,budget,preferences.get('related',True),job)
     if not notes:return ''
     job['localSources']=refs
     if actions:

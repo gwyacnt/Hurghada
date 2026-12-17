@@ -1,5 +1,6 @@
 """Isolated task dispatch, restart, and editor checks. No systemd or model calls."""
 import contextlib
+import datetime as dt
 import os
 from pathlib import Path
 import tempfile
@@ -146,7 +147,7 @@ class Tasks(unittest.TestCase):
             args = bus.return_value.call_sync.call_args.args
             self.assertEqual(args[3], 'Notify')
             payload = args[4].unpack()
-            self.assertEqual(payload[3:5], ('Local AI', 'Reply ready.'))
+            self.assertEqual(payload[3:5], ('Hurghada', 'Reply ready.'))
             self.assertEqual(payload[-2], {'transient':True})
 
     def test_scheduled_work_occupies_same_inference_slot(self):
@@ -182,13 +183,116 @@ class Tasks(unittest.TestCase):
             self.db.execute("DELETE FROM chats WHERE id=?", (first['chat'],))
         self.assertEqual([r['id'] for r in self.api()], [queued['job']])
 
+    def test_window_close_only_revokes_host_capability(self):
+        for mode, tools in (('off', False), ('off', True), ('full', False)):
+            with self.subTest(mode=mode, tools=tools), self.db:
+                self.db.execute("INSERT OR REPLACE INTO desktop_default VALUES(1,?)", (mode,))
+                first = self.submit()
+                queued = self.api('send', _orchestrate=True, text='Safe', tools=tools, textOnly=True, web='off')
+                control.invalidate()
+                self.complete(first['job'])
+                self.assertTrue(tasks.dispatch(self.db))
+                _, data = self.work[queued['job']]
+                self.assertFalse(data['_desktop'])
+                self.complete(queued['job'])
+
+    def test_no_remote_steering_for_tool_calls(self):
+        first = self.submit()
+        job, data = self.work[first['job']]
+        for body in ({'tools': ['python']}, {'messages': ['draft']}):
+            if 'tools' not in body:
+                job['_access'] = ('full', 7)
+            tasks.allow_steering(job, body)
+            self.assertFalse(self.api('job', id=job['id'], desktop=False)['canSteer'])
+            with self.assertRaises(ValueError):
+                self.api(action='steer', id=job['id'], desktop=False, text='From phone')
+
+    def test_recover_after_tool_never_reissues_a_command_or_duplicates_input(self):
+        first = self.submit()
+        job, data = self.work[first['job']]
+        tasks.allow_steering(job)
+        self.api(action='steer', id=job['id'], text='Use metric units')
+        job.update(objectives=['Read volume'], assessments=['observed'])
+        chat.orchestrator.record(job, 'desktop_command', 'Exit 0\nVolume is 3 l')
+        tasks.checkpoint(self.db, job, data, [])
+        tasks.checkpoint(self.db, job, data, [], pending=True)
+        chat.lock.release()
+        chat.jobs.clear()
+        tasks.recover(self.db)
+        self.assertIn('unknown', self.api()[0]['checkpoint'])
+        with self.assertRaises(ValueError):
+            self.api(action='resume', id=job['id'], desktop=False)
+        self.api(action='resume', id=job['id'])
+        self.assertTrue(tasks.dispatch(self.db))
+        recovered, data = self.work[first['job']]
+        self.assertFalse(data['_desktop'] or data['tools'] or data['_dispatch'])
+        self.assertEqual(data['web'], 'off')
+        self.assertEqual(job['user'], recovered['user'])
+        body = {'messages':[], 'tools':['desktop_command']}
+        tasks.restore(recovered, data, body)
+        self.assertNotIn('tools', body)
+        self.assertIn('Volume is 3 l', body['messages'][-1]['content'])
+        self.assertEqual(recovered['objectives'], job['objectives'])
+        self.assertEqual(recovered['assessments'], job['assessments'])
+        self.assertEqual(recovered['_applied'], ['Use metric units'])
+        self.complete(first['job'])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM task_checkpoints").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM messages WHERE role='user'").fetchone()[0], 1)
+        self.assertFalse(tasks.dispatch(self.db))
+
+    def test_recovered_reply_is_saved_once_without_running_saved_action(self):
+        first = self.submit()
+        job, data = self.work[first['job']]
+        chat.orchestrator.record(job, 'desktop_command', 'Exit 0\nA recorded result')
+        tasks.checkpoint(self.db, job, data, [])
+        chat.lock.release()
+        chat.jobs.clear()
+        tasks.recover(self.db)
+        self.api(action='resume', id=job['id'])
+        self.assertTrue(tasks.dispatch(self.db))
+        recovered, data = self.work[first['job']]
+        with self.db:
+            self.db.execute("INSERT INTO preferences VALUES('predictions','false')")
+        self.enterContext(patch.object(chat, 'build_context', return_value=(
+            {'messages':[{'role':'user','content':'Start'}], 'tools':['desktop_command']}, [], None)))
+        self.enterContext(patch.object(chat.context_fit, 'fit'))
+        self.enterContext(patch.object(chat.number_review, 'review', side_effect=lambda d,answer,j:answer))
+        self.enterContext(patch.object(chat, 'reference_checks', return_value=[]))
+        execute = self.enterContext(patch.object(chat, 'native_tool'))
+        draft = self.enterContext(patch.object(chat, '_draft', return_value=('A recorded result', [])))
+        chat.run(recovered, data)
+        self.assertFalse(recovered.get('error'), recovered.get('error'))
+        execute.assert_not_called()
+        self.assertNotIn('tools', draft.call_args.args[0])
+        self.assertIn('A recorded result', draft.call_args.args[0]['messages'][-1]['content'])
+        self.assertEqual([r[0] for r in self.db.execute('SELECT content FROM messages ORDER BY rowid')],
+                         ['Start', 'A recorded result'])
+        self.assertTrue(recovered['trace']['recovered'])
+        self.assertFalse(tasks.dispatch(self.db))
+
+    def test_voice_review_only_enables_isolated_tools(self):
+        for allowed in (False, True):
+            first = self.api('send', _orchestrate=True, text='Compute this', voiceTurn=True, voiceTools=allowed, tools=True, web='on')
+            job, data = self.work[first['job']]
+            self.assertFalse(data['_desktop'] or data['_dispatch'])
+            self.assertEqual(data['tools'], allowed)
+            self.assertEqual(data['web'], 'off')
+            self.complete(first['job'])
+
     def test_changed_access_and_device_boundaries(self):
         first = self.submit()
         with self.assertRaises(ValueError):
             self.submit('Invalid', retry=first['user'])
-        second = self.submit('Desktop draft')
+        with self.db:
+            self.db.execute("INSERT INTO desktop_default VALUES(1,'ask')")
+        second = self.api('send', _orchestrate=True, text='Desktop draft', tools=True, web='off')
         mobile = self.submit('Mobile draft', desktop=False, _accessRevision=999, _approvedDraft='forged')
-        self.assertEqual([r['id'] for r in self.api(desktop=False)], [mobile['job']])
+        rows = {r['id']:r for r in self.api(desktop=False)}
+        self.assertEqual(list(rows), [first['job'], second['job'], mobile['job']])
+        self.assertEqual(rows[second['job']]['text'], '')
+        self.assertFalse(rows[second['job']]['owner'])
+        self.assertTrue(rows[mobile['job']]['owner'])
+        self.assertEqual(self.api('sidebar', desktop=False)['tasks']['queued'], 2)
         with self.assertRaises(ValueError):
             self.api(desktop=False, action='discard', id=second['job'])
         control.invalidate()
@@ -202,7 +306,7 @@ class Tasks(unittest.TestCase):
         self.assertNotIn('_accessRevision', data)
         self.complete(mobile['job'])
         with self.db:
-            self.db.execute("INSERT INTO desktop_default VALUES(1,'full')")
+            self.db.execute("UPDATE desktop_default SET mode='full'")
         with self.assertRaisesRegex(ValueError, 'access level'):
             self.api(action='resume', id=second['job'])
         self.api(action='discard', id=second['job'])
@@ -228,10 +332,8 @@ class Tasks(unittest.TestCase):
             seen.append(body['messages'][-1]['content'])
             if len(seen) == 1:
                 self.assertTrue(self.api('job', id=key)['canSteer'])
-                self.assertFalse(self.api('job', id=key, desktop=False)['canSteer'])
-                with self.assertRaises(ValueError):
-                    self.api(action='steer', id=key, desktop=False, text='From phone')
-                self.api(action='steer', id=key, text='Make them short')
+                self.assertTrue(self.api('job', id=key, desktop=False)['canSteer'])
+                self.api(action='steer', id=key, desktop=False, text='Make them short')
                 return '', [{'function':{'name':'should_never_run'}}]
             return 'Short reply', []
         self.enterContext(patch.object(chat, '_draft', side_effect=draft))
@@ -282,8 +384,38 @@ class Editor(unittest.TestCase):
         workflows.edit(dict(revised, delete=True))
         self.assertEqual(workflows.list_workflows(), [])
 
+    def test_zone_and_permissions_authorized_together(self):
+        now = dt.datetime(2026, 12, 14, 11, 0, 3, tzinfo=dt.timezone.utc)
+        self.enterContext(patch.object(workflows, '_now', return_value=now))
+        callback = self.enterContext(patch.object(workflows, '_callback'))
+        first = workflows.edit(self.sample)
+        revised = workflows.edit(dict(first, zone='Europe/Amsterdam', tools=True, web=True))
+        self.assertIn('Europe/Amsterdam', revised['schedule'])
+        self.assertNotEqual(first['digest'], revised['digest'])
+        key = revised['id']
+        with self.assertRaises(ValueError):
+            workflows.enable(key, first['digest'])
+        workflows.enable(key, revised['digest'])
+        self.assertTrue(workflows._run(key))
+        self.assertFalse(workflows._run(key))
+        callback.assert_called_once_with(first['title'], first['prompt'], web=True, tools=True)
+
+    def test_nonexistent_wall_time_skipped_and_repeated_hour_runs_once(self):
+        current = self.enterContext(patch.object(workflows, '_now'))
+        self.enterContext(patch.object(workflows, '_callback'))
+        current.return_value = dt.datetime(2026, 3, 29, 1, 30, tzinfo=dt.timezone.utc)
+        row = workflows.edit(dict(self.sample, time='02:30', zone='Europe/Amsterdam', days=[6]))
+        key = row['id']
+        workflows.enable(key, row['digest'])
+        self.assertFalse(workflows._run(key))
+        current.return_value = dt.datetime(2026, 10, 25, 0, 30, tzinfo=dt.timezone.utc)
+        self.assertTrue(workflows._run(key))
+        current.return_value += dt.timedelta(hours=1)
+        self.assertFalse(workflows._run(key))
+
     def test_bad_schedule_values_and_phone_changes_blocked(self):
-        for value in (dict(days=[False]), dict(days=[]), dict(days=[8]),
+        for value in (dict(zone='UTC\nExecStart=foo'), dict(zone='No/Such'), dict(tools='true'),
+                      dict(web=1), dict(days=[False]), dict(days=[]), dict(days=[8]),
                       dict(time='00:00\nExecStart=foo'), dict(time='24:00'),
                       dict(title=' '), dict(prompt=''), dict(id='../test')):
             with self.assertRaises(ValueError):

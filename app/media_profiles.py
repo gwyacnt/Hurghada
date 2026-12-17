@@ -181,7 +181,7 @@ def guidance(c,mode):
     if animator and installed(animator):
         limits='5 seconds without sound' if animator in SILENT_ONLY else '5–20 seconds with optional generated audio'
         source_notes.append('The selected image-to-video model is '+VIDEO_NAMES[animator]+' ('+limits+').')
-    return ('\nLocal AI supports '+', '.join(actions)+
+    return ('\nHurghada supports '+', '.join(actions)+
             '. Use one image for image-to-video. You may refer to the latest image in this chat '
             'and describe the desired change or motion in a message. For new media without a reference, '
             'the + menu also offers the available creation tools. No media was rendered on this text turn. '

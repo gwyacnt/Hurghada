@@ -169,7 +169,7 @@ def run_admin(command,full=False):
         script.write_bytes(payload)
         script.chmod(0o600)
         try:
-            r=subprocess.run(['/usr/bin/gnome-terminal','--wait','--title=Local AI · Administrator command','--',
+            r=subprocess.run(['/usr/bin/gnome-terminal','--wait','--title=Hurghada · Administrator command','--',
                             '/usr/bin/python3','-I',str(Path(__file__).resolve()),'admin-full' if full else 'admin-review',str(script),digest],
                             timeout=300,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             out=Path(temp)/'result'
@@ -181,7 +181,7 @@ def terminal_review(path,full=False,digest=None):
         print('The approved command changed. No action was taken.')
         return
     script=payload.decode()
-    print('Local AI requests administrator access for this exact command.\n')
+    print('Hurghada requests administrator access for this exact command.\n')
     print(''.join(c if c.isprintable() or c in '\n\t' else repr(c)[1:-1] for c in script))
     print('\nThe output will be returned to your local chat. Never type a password into chat.')
     # A reviewed request already had explicit consent for these exact bytes.
@@ -277,7 +277,7 @@ def run(c,cid,name,args,*,ticket,files=None,cancelled=lambda:False,job=None,revi
         raise ValueError('This desktop request is no longer available.')
 
     def allowed(title,message,label,command=None):
-        if mode=='full':return True
+        if mode=='full' and not (job and job.get('_correction')):return True
         if job is not None:
             return approvals.ask(job,epoch,title,message,label,command=command)
         if review:

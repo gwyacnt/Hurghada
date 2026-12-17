@@ -124,7 +124,7 @@ class Review(Exception):
 def manual(key, data):
     """Bind the settings/panel decision to the exact original action and desktop revision."""
     import control
-    if key not in ('desktop', 'python', 'extensions', 'canvas') or data.get('_desktop') is not True or data.get('inlineReview') is not True:
+    if key not in ('desktop', 'python', 'extensions', 'canvas', 'workspace') or data.get('_desktop') is not True or data.get('inlineReview') is not True:
         raise ValueError(_EXPIRED)
     original = {k:v for k,v in data.items() if k not in ('permissionToken', 'allow')}
     digest = hashlib.sha256(json.dumps([key, original], sort_keys=True, allow_nan=False).encode()).digest()
@@ -144,7 +144,7 @@ def manual(key, data):
         if epoch != control.revision():
             raise ValueError(_EXPIRED)
         # Connector review covers the resolved directory and server file digest too.
-        command_digest = hashlib.sha256((command or '').encode()).digest() if key == 'extensions' else None
+        command_digest = hashlib.sha256((command or '').encode()).digest() if key in ('extensions','workspace') else None
         if approved:
             if command_digest != saved[3]:
                 raise ValueError(_EXPIRED)

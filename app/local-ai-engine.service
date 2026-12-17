@@ -1,5 +1,5 @@
 [Unit]
-Description=Local AI – model inference
+Description=Hurghada – model inference
 PartOf=graphical-session.target
 
 [Service]

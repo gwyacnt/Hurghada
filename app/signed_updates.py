@@ -11,6 +11,8 @@ import hashlib
 import io
 import json
 import os
+import threading
+import time
 from pathlib import Path
 import re
 import stat
@@ -139,7 +141,7 @@ def _verify(store, ticket):
     raw = _read(store / 'source.zip', updates._MAX)
     _require(digest(raw) == ticket['digest'])
     updates._check_archive(io.BytesIO(raw), tag, sha)
-    prefix = 'qwen-desk-kit-' + sha + '/'
+    prefix = 'Hurghada-' + sha + '/'
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         info = archive.getinfo(prefix + SIGNATURE)
         _require(info.file_size <= 1024**2)
@@ -195,6 +197,62 @@ def _finish(store, archive_name):
     _sync(store)
 
 
+_CHALLENGE = 'HURGHADA_BOOT_TRIAL'
+_trial = None
+
+
+def _check_boot(store, success):
+    proof = _proof(_read(store / 'rollback.pending/proof.json'), _publisher(store)[0])
+    if not success:
+        _put(store / 'install-error', _ERROR.encode())
+        return
+    for name in proof['before']:
+        _require(digest(_read(_ROOT / name)) == proof['files']['app/' + name])
+    _finish(store, 'backup-' + proof['base'])
+
+
+def _probe(httpd):
+    import http.client
+    host, port = httpd.server_address[:2]
+    _require(host == '127.0.0.1')
+    conn = http.client.HTTPConnection(host, port, timeout=4)
+    try:
+        conn.request('GET', '/ready')
+        r = conn.getresponse()
+        return r.status == 200 and json.loads(r.read(1024)).get('localAI') is True
+    finally:
+        conn.close()
+
+
+def _deadline():
+    timer = threading.Timer(120, os._exit, args=(1,))
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def ready(httpd):
+    # No journal is committed until the actual backend is serving. A crash
+    # before this point leaves a rollback for systemd's next normal restart.
+    if _trial is None:
+        return
+    def monitor():
+        try:
+            for _ in range(3):
+                time.sleep(2)
+                if not _probe(httpd):
+                    break
+            else:
+                with _lock() as store:
+                    _check_boot(store, True)
+                _trial.cancel()
+                return
+        except Exception:
+            pass
+        os._exit(1)  # systemd restarts, bootstrap verifies and restores the journal
+    threading.Thread(target=monitor, daemon=True, name='post-update-check').start()
+
+
 def _install(store, ticket):
     signed, proof, new = _verify(store, ticket)
     backup = 'backup-' + proof['base']
@@ -214,17 +272,30 @@ def _install(store, ticket):
         _sync(store)
     for name, data in new.items():
         _put(_ROOT / name, data, modes[name])
-    _finish(store, backup)
+    # A one-use token passes only to the same process via execv. The next
+    # normal start has no token and treats any pending journal as a failure.
+    token = os.urandom(32).hex()
+    _put(store / 'rollback.pending/trial', digest(token.encode()).encode())
+    os.environ[_CHALLENGE] = token
 
 
 def startup():
-    """True only on commit. Caller must re-exec once before importing the app."""
+    """True requests one re-exec to trial the new files, before app imports."""
+    global _trial
+    _trial = None
+    token = os.environ.pop(_CHALLENGE, None)
     store = _store()
     armed, pending = store / 'armed.json', store / 'rollback.pending'
     if not (os.path.lexists(armed) or os.path.lexists(pending)):
         return False
     with _lock():
         if os.path.lexists(pending):
+            if (token and (pending/'trial').is_file() and
+                    _read(pending/'trial',64) == digest(token.encode()).encode()):
+                (pending/'trial').unlink()
+                _sync(pending)
+                _trial = _deadline()
+                return False
             _rollback(store)  # Recovery failures must stop the backend.
             armed.unlink(missing_ok=True)
             _put(store / 'install-error', _ERROR.encode())
@@ -243,6 +314,13 @@ def startup():
         return True
 
 
+def trust():
+    if not os.path.lexists(_store() / 'publisher.pem'):
+        return ''
+    with _lock() as store:
+        return _publisher(store)[1]
+
+
 def api(c, d):
     if d.get('_desktop') is not True:
         raise ValueError('Manage signed updates on the desktop.')
@@ -250,13 +328,16 @@ def api(c, d):
     if action not in ('status', 'arm', 'cancel'):
         raise ValueError('Unknown signed update action.')
     status = dict(trusted=False, fingerprint='', armed=False, tag='', error='')
-    if action == 'status' and not os.path.lexists(_store()):
+    if action in ('status', 'cancel') and not os.path.lexists(_store()):
         return status
     try:
         with _lock() as store:
             armed = store / 'armed.json'
             error = store / 'install-error'
             if action == 'cancel':
+                if d.get('_autoOnly') and (not armed.is_file() or
+                                            not json.loads(_read(armed, 2048)).get('automatic')):
+                    return status
                 armed.unlink(missing_ok=True)
                 _sync(store)
             if os.path.lexists(store / 'publisher.pem'):
@@ -265,10 +346,17 @@ def api(c, d):
             if action == 'arm':
                 import updates
                 row = updates._read(c)
+                automatic = bool(d.get('_automatic'))
+                if automatic:
+                    _require(row['publisher'] == status['fingerprint'] and row['downloads'] and row['enabled'])
+                    # Require manual intervention following a failed update.
+                    _require(not error.exists())
+                    if armed.exists():
+                        return status
                 _require(status['trusted'] and d.get('tag') == row['latest'] == row['staged']
                          and d.get('digest') == row['digest'])
                 ticket = dict(tag=row['staged'], revision=row['revision'], digest=row['digest'],
-                              fingerprint=status['fingerprint'])
+                              fingerprint=status['fingerprint'], automatic=automatic)
                 _verify(store, ticket)
                 error.unlink(missing_ok=True)
                 _put(armed, canonical(ticket))

@@ -4,7 +4,11 @@ Normal installation and upgrades use `./setup`. The desktop can also install a c
 
 ## Trust a publisher
 
-Only trust a publisher whose code you would run as your Linux user. Obtain their Ed25519 **public** key in PEM format through a channel you trust. Confirm the fingerprint separately with the publisher. A source ZIP cannot supply its own trusted key.
+Only trust a publisher whose code you would run as your Linux user. The full `./setup` installer copies `packaging/publisher.pem` to a new installation when no key is present. It never replaces an existing publisher key. A downloaded update ZIP cannot choose its own key.
+
+The SHA-256 fingerprint of this release's raw Ed25519 public key is
+`b41640a5f90222c075689a308be9f0dc1217aac7639aa6cc64f3011ea9c9524a`.
+Check it independently with the publisher before enabling updates. To provision a different key, obtain the publisher's **public** PEM through a trusted channel and complete any pending recovery before changing the file.
 
 Set `APP` to your installed app directory, the one containing `.qwen-desk-kit`. Run these commands as the desktop user, replacing the example paths.
 
@@ -16,7 +20,9 @@ install -m 600 /path/to/verified-public-key.pem "$APP/data/updates/publisher.pem
 
 Open **Settings → Privacy → App updates**, check for a release and download its source ZIP. Compare the displayed fingerprint with the publisher's. It is the SHA-256 digest of the 32 raw Ed25519 public key bytes, in hexadecimal.
 
-Choose **Verify and install on next service start**. This approves one specific release, archive digest and publisher key. You can cancel before the next start. After saving work and finishing any active tasks, restart the backend to apply the update.
+For unattended compatible updates, select all three checkboxes and save preferences. This pins the displayed key fingerprint. The desktop checks public GitHub release information daily while open, downloads the new release and schedules it only after verification. Installation waits for the next backend start and never interrupts a running chat. A changed key or failed installation blocks automatic approval. Turning off automatic installation cancels pending automatic approval. Manual approvals are separate.
+
+For one release, choose **Verify and install on next service start**. This approves one specific release, archive digest and publisher key. You can cancel before the next start. After saving work and finishing any active tasks, restart the backend to apply the update.
 
 ```bash
 systemctl --user restart local-ai.service
@@ -30,7 +36,9 @@ The updater verifies the whole ZIP against the staged digest, checks archive str
 
 The installer records old file contents in `data/updates/rollback.pending` before replacing any code. An interrupted write restores the previous set on startup. A successful update leaves a backup in `data/updates/backup-vX.Y.Z`, named for the previous release. Recovery checks the signed hashes again. If recovery cannot verify the backup or trusted key, the backend stops before importing application code. Preserve the journal and restore the verified publisher key before retrying. Review the user service log with `journalctl --user -u local-ai.service`.
 
-Rollback covers interrupted installation and write failures. A release that installs successfully but later fails at runtime needs a manual recovery from a known-good checkout.
+The first boot of changed code runs as a trial. The journal stays open through app imports, database initialization and three consecutive loopback readiness probes over six seconds. A crash, failed probe or 120-second startup deadline leaves recovery to the next service launch. The shipped systemd user unit restarts on failure. A manually stopped service recovers at its next start. An installation error requires manual review before further automatic approvals. If an incompatible update cannot be authorized, upgrade with a reviewed `./setup` checkout.
+
+Recovery covers installed code only. It cannot undo database migrations, changes by external tools, or regressions first seen after the readiness checks. Back up data before upgrades. See [installation and recovery](INSTALLATION.md).
 
 ## Publish a compatible release
 

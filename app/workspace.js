@@ -10,7 +10,7 @@ window.Workspace=(()=>{
  }
  function save(key,value,now=false){
   if(!ready||!key)return;
-  const data={key,value:value?{...value,files:value.files.map(({id,kind})=>({id,kind})),editSelection:null,renderDraft:null}:null};
+  const data={key,value:value?{...value,files:value.files.map(({id,kind})=>({id,kind}))}:null};
   const json=JSON.stringify(data);
   if(pending&&pending.key!==key)flush();
   if(json!==last){last=json;pending=data;clearTimeout(timer);timer=setTimeout(flush,250)}
@@ -78,9 +78,27 @@ window.Workspace=(()=>{
    picker.click()
   }
   search.oninput=load;
-  const actions=box('line',button('Add note',note,'primary'));
+  const actions=box('line',button('Add note',note,'primary')),links=box('stack');
+  if(S.desktop)request('profile',{project:pid}).then(state=>{
+   const automatic=input();automatic.type='checkbox';automatic.checked=state.automatic;
+   automatic.onchange=async()=>{await request('automatic',{project:pid,enabled:automatic.checked});await load()};
+   links.append(box('line',automatic,'Remember preferences and decisions from my messages automatically'));
+   for(const root of state.roots){
+    links.append(box('line',small(root.folder+' · '+root.total+' indexed'),button('Sync now',async()=>{
+     await request('sync',{project:pid});library(pid)
+    }),button('Disconnect',async()=>{await request('unlink',{project:pid,id:root.id});library(pid)})))
+   }
+  }).catch(()=>{status.textContent='Folder settings unavailable.'});
+  if(pid&&S.desktop)actions.append(button('Link folder',()=>{
+   const folder=input('','Absolute folder path');
+   const add=button('Review',async()=>{
+    await reviewedAction('workspace',{action:'link',project:pid,folder:folder.value.trim()},add);
+    library(pid)
+   },'primary');
+   dialog('Link a project folder',small('Refreshes when you use this project on the desktop. Reads up to 250 visible text and code files, 12 MB total, under 500 KB per file. Hidden files and symbolic links are skipped.'),folder,add);folder.focus()
+  }));
   if(pid)actions.append(button('Add files',()=>choose(false)),button('Add folder',()=>choose(true)));
-  dialog(projectName||'Personal memory',small(pid?'Only this project can use these notes and document excerpts. Folder import skips hidden files. Each snapshot keeps up to 200,000 characters per file.':'For chats outside projects. Select a project to index files and folders.'),actions,status,search,list);
+  dialog(projectName||'Personal memory',small(pid?'Only this project can use these notes and document excerpts. Folder import skips hidden files. Each snapshot keeps up to 200,000 characters per file.':'For chats outside projects. Select a project to index files and folders.'),actions,links,status,search,list);
   load()
  }
  function memory(nodes){
@@ -96,6 +114,17 @@ window.Workspace=(()=>{
   }))
  }
  function sources(n,m){
+  const goals=m.trace?.objectives;
+  if(goals?.length){
+   const report=el('details','ref-details'), done=goals.filter(g=>g.status==='reviewed').length;
+   report.append(el('summary','',done+' of '+goals.length+' outcomes supported by review'));
+   goals.forEach((g,i)=>{
+    const history=(m.trace.assessments||[]).map(pass=>pass[i]).filter(Boolean);
+    report.append(p(g.label),small((history.length?history.join(' → '):g.status)+(g.detail?' · '+g.detail:'')))
+   });
+   report.open=done!==goals.length;
+   n.append(report)
+  }
   const outcome=m.trace?.verification;
   if(outcome){
    const report=el('details','ref-details');
@@ -116,7 +145,33 @@ window.Workspace=(()=>{
    group.append(button('['+(i+1)+'] '+r.name+' · line '+r.line,()=>r.chat?openChat(r.chat,r.message,false,r.message):source(projectId(),r.source),'row'))
   });n.append(group)
  }
+ async function revisions(){
+  const cid=chat.id,rows=await request('revisions',{chat:cid});
+  if(chat?.id!==cid)return;
+  const list=box('stack'),numbers=new Map(rows.map((a,i)=>[a.id,i+1]));
+  const children=new Map(),seen=new Set(),items=rows.map(chatFile);
+  for(const a of rows){
+   if(!children.has(a.parent))children.set(a.parent,[]);
+   children.get(a.parent).push(a)
+  }
+  function show(a,depth){
+   if(seen.has(a.id))return;
+   seen.add(a.id);
+   const img=el('img');img.src=fileURL(a,'attachment',true);img.alt=a.name;img.loading='lazy';
+   const thumb=button('',()=>previewImage(chatFile(a),{items}),'revision-image');
+   thumb.append(img);
+   const version='Version '+numbers.get(a.id)+(a.parent?' · from '+numbers.get(a.parent):'');
+   const open=button('Open branch',()=>{close();openChat(cid,a.message,false,a.message)},'click');
+   const entry=box('line revision-entry',thumb,box('stack',el('strong','',version),small(date(a.created,true)),open));
+   entry.style.marginInlineStart=Math.min(depth,6)*16+'px';list.append(entry);
+   for(const child of children.get(a.id)||[])show(child,depth+1)
+  }
+  for(const a of children.get(null)||[])show(a,0);
+  for(const a of rows)show(a,0);
+  dialog('Image history',small(rows.length?'Versions follow conversation branches. Select a thumbnail to view all versions.':'No image results in this conversation yet.'),list)
+ }
  function options(list){
+  if(chat)list.push(button('Image history',revisions,'row','gallery'));
   list.push(button(projectId()?'Project sources':'Personal memory',()=>library(),'row','files'));
   if(!picture&&!videoShape){
    list.push(button('Deep research',()=>{
@@ -148,6 +203,10 @@ window.Workspace=(()=>{
   },'primary');
   text.oninput=()=>{plan.dirty=true};
   node.append(el('summary','',title),small('Only enter public information. Up to four searches. Changes apply at the next pass.'),text,box('line',apply,button('Stop',stopJob)));
+  if(state.mixed&&state.wait){
+   node.append(small('Files stay on this PC. Review these public terms before searching. Only the approved search phrases are sent.'),
+    button('Use files only',async()=>{await post('research_plan',{id,version:state.version,local:true});clearPlan()},'click'))
+  }
   plan={id,version:state.version,node,text,dirty};$('approvals').append(node)
  }
  return {restore,save,changed,options,memory,actions,sources,library,research,clearPlan}

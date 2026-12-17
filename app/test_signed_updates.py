@@ -3,6 +3,7 @@ from contextlib import closing
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -27,6 +28,9 @@ class SignedRelease(unittest.TestCase):
         self.root = self.home/'runtime'
         self.root.mkdir(mode=0o700)
         self.enterContext(patch.object(s, '_ROOT', self.root))
+        self.enterContext(patch.dict(os.environ, {}))
+        self.enterContext(patch.object(s, '_trial', None))
+        self.timer = self.enterContext(patch.object(s, '_deadline'))
         self.enterContext(patch.object(updates.f, 'DATA', self.root/'data'))
         self.enterContext(patch.object(updates, 'VERSION', 'v1.0.0'))
         self.enterContext(patch.object(updates, '_get', side_effect=AssertionError('unexpected network')))
@@ -68,7 +72,7 @@ class SignedRelease(unittest.TestCase):
 
     def stage(self, proof=None, extra=None):
         data = io.BytesIO()
-        prefix = 'qwen-desk-kit-' + self.sha + '/'
+        prefix = 'Hurghada-' + self.sha + '/'
         with zipfile.ZipFile(data, 'w') as archive:
             archive.comment = self.sha.encode()
             for n, blob in self.files.items():
@@ -107,6 +111,14 @@ class SignedRelease(unittest.TestCase):
         self.assertFalse(self.api()['armed'])
         self.assertFalse(s.startup())
         self.assertEqual((self.root/'ui.js').read_bytes(), b'new\n')
+        self.assertTrue((self.store/'rollback.pending').is_dir())
+        with (patch.object(s, '_probe', return_value=True) as probe, patch.object(s.time, 'sleep'),
+              patch.object(s.threading, 'Thread', side_effect=lambda target, **kw: type('Sync', (), {'start': staticmethod(target)})()),
+              patch.object(os, '_exit') as stop):
+            s.ready(None)
+            stop.assert_not_called()
+            self.assertEqual(probe.call_count, 3)
+            self.timer.return_value.cancel.assert_called_once()
         self.assertEqual((self.store/'backup-v1.0.0'/'ui.js').read_bytes(), b'old\n')
         self.assertFalse((self.root/'setup').exists())
 
@@ -184,8 +196,8 @@ class SignedRelease(unittest.TestCase):
 
     def test_corrupted_journal_blocks_import_and_never_restores_untrusted_bytes(self):
         self.api('arm')
-        with patch.object(s, '_finish', side_effect=PowerLoss), self.assertRaises(PowerLoss):
-            s.startup()
+        self.assertTrue(s.startup())
+        self.assertFalse(s.startup())
         pending = self.store/'rollback.pending'
         self.assertTrue(pending.is_dir())
         (pending/'logic.py').write_bytes(b'untrusted')
@@ -195,6 +207,50 @@ class SignedRelease(unittest.TestCase):
         self.assertEqual((self.root/'logic.py').read_bytes(), self.files['app/logic.py'])
         (pending/'logic.py').write_bytes(self.old['logic.py'])
         self.assertFalse(s.startup())
+        self.assert_original()
+
+    def test_unstable_health_check_does_not_commit_new_release(self):
+        self.api('arm')
+        self.assertTrue(s.startup())
+        self.assertFalse(s.startup())
+        with (patch.object(s, '_probe', side_effect=(True, False)) as probe,
+              patch.object(s.time, 'sleep'),
+              patch.object(s.threading, 'Thread', side_effect=lambda target, **kw: type('Sync', (), {'start': staticmethod(target)})()),
+              patch.object(os, '_exit') as stop):
+            s.ready(None)
+            stop.assert_called_once_with(1)
+            self.assertEqual(probe.call_count, 2)
+        self.assertFalse(s.startup())
+        self.assert_original()
+        self.assertTrue(self.api()['error'])
+
+    def test_failed_runtime_trial_restores_on_restart(self):
+        self.api('arm')
+        self.assertTrue(s.startup())
+        self.assertFalse(s.startup())
+        self.assertTrue((self.store/'rollback.pending').is_dir())
+        self.assertFalse(s.startup())  # failed backend restarts without token
+        self.assert_original()
+        self.assertTrue(self.api()['error'])
+
+    def test_automatic_install_requires_a_pinned_key_and_joint_opt_in(self):
+        configure = dict(action='configure', _desktop=True, enabled=True, downloads=True)
+        for key in ('0'*64, True):
+            with self.assertRaises(ValueError):
+                updates.api(self.db, dict(configure, publisher=key))
+        with self.assertRaises(ValueError):
+            self.api('arm', _automatic=True)
+        opt = dict(configure, publisher=self.api()['fingerprint'])
+        self.assertTrue(updates.api(self.db, opt)['automatic'])
+        with patch.object(updates,'_latest'), patch.object(updates, '_stage'):
+            updates.api(self.db, dict(_desktop=True, action='auto'))
+        self.assertTrue(self.api()['armed'])
+        self.assertFalse(updates.api(self.db, configure)['automatic'])
+        self.assertFalse(self.api()['armed'])
+        updates.api(self.db, opt)
+        self.stage(False)
+        with self.assertRaises(ValueError):
+            self.api('arm', _automatic=True)
         self.assert_original()
 
     def test_write_failure_rolls_back_immediately(self):

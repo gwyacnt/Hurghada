@@ -113,18 +113,46 @@ def _local_row(key, data):
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 16000:
         raise ValueError("Enter a prompt of up to 16,000 characters.")
     if not isinstance(when, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", when):
-        raise ValueError("Enter a valid time in UTC.")
+        raise ValueError("Enter a valid time.")
     if (not isinstance(days, list) or not 1 <= len(days) <= 7
             or any(type(day) is not int or day not in range(7) for day in days)):
         raise ValueError("Select one or more days.")
     days = sorted(set(days))
-    recurrence = "DAILY" if len(days) == 7 else "WEEKLY;BYDAY=" + ",".join(_DAYS[i] for i in days)
-    event = ("BEGIN:VEVENT\nDTSTART:19700101T" + when.replace(":", "")
-             + "00Z\nRRULE:FREQ=" + recurrence + "\nEND:VEVENT")
-    cal, label, days, clock = _parse(event, "UTC")
+    zone = data.get("zone", "UTC")
+    if (not isinstance(zone, str) or len(zone) > 80 or not re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*", zone)
+            or zone.startswith(("right/", "posix/"))):
+        raise ValueError("Choose an IANA time zone such as Europe/Amsterdam.")
+    try:
+        tz = ZoneInfo(zone)
+    except ZoneInfoNotFoundError:
+        raise ValueError("That time zone is unavailable on this computer.") from None
+    clock = dt.time.fromisoformat(when).replace(tzinfo=tz)
+    daily = len(days) == 7
+    names = ",".join(_NAMES[i] for i in days)
+    cal = ("" if daily else names + " ") + "*-*-* " + when + ":00 " + zone
+    now = _now()
+    day = now.astimezone(tz).date()
+    # Ignore the nonexistent wall-clock hour at the spring transition.
+    while True:
+        upcoming = dt.datetime.combine(day, clock)
+        instant = upcoming.astimezone(_UTC)
+        if day.weekday() in days and instant > now and instant.astimezone(tz) == upcoming:
+            break
+        day += dt.timedelta(days=1)
+    label = ("Daily" if daily else names) + " at " + when + " " + zone + " · Next " + upcoming.strftime("%a %d %b %Y, %H:%M %Z")
     payload = dict(title=title.strip(), prompt=prompt.strip(), time=when, days=days)
+    # Preserve the digest of already approved UTC-only, tool-free schedules.
+    if zone != "UTC":
+        payload["zone"] = zone
+    for option in ("web", "tools"):
+        if type(data.get(option, False)) is not bool:
+            raise ValueError("Choose whether the schedule may use web search and local tools.")
+        if data.get(option):
+            payload[option] = True
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-    return dict(**payload, id=key, calendar=cal, clock=clock, digest=digest,
+    return dict(payload, id=key, calendar=cal, clock=clock, digest=digest,
+                zone=zone, web=data.get("web", False), tools=data.get("tools", False),
                 editable=True, schedule=label, supported=True)
 
 
@@ -148,7 +176,7 @@ def edit(data):
             target.with_suffix(".last").unlink(missing_ok=True)
             return {"ok": True}
         row = _local_row(key, data)
-        payload = json.dumps({k: row[k] for k in ("title", "prompt", "time", "days")})
+        payload = json.dumps({k: row[k] for k in ("title", "prompt", "time", "days", "zone", "web", "tools")})
         if data.get("id") is None:
             _create(target, payload)
         else:
@@ -181,7 +209,7 @@ def _unit_data(row):
     if not re.fullmatch(r"/[\w/ .-]+", root):
         raise ValueError("Unsupported application path")
     service = f"""[Unit]
-Description=Local AI scheduled conversation
+Description=Hurghada scheduled conversation
 After=local-ai-engine.service local-ai-fallback.service
 ConditionPathExists={_marker(row)}
 
@@ -196,7 +224,7 @@ StandardOutput=null
 StandardError=null
 """
     timer = f"""[Unit]
-Description=Local AI conversation timer
+Description=Hurghada conversation timer
 
 [Timer]
 OnCalendar={row['calendar']}
@@ -237,7 +265,9 @@ def _lock():
 
 def _matches(path, expected):
     try:
-        return not path.is_symlink() and path.is_file() and path.read_text() == expected
+        # Upgrades may have an enabled timer with its previous display title.
+        legacy = expected.replace("Description=Hurghada ", "Description=Local AI ")
+        return not path.is_symlink() and path.is_file() and path.read_text() in (expected, legacy)
     except (OSError, UnicodeError):
         return False
 
@@ -265,7 +295,7 @@ def _active(row):
 def _public(row):
     fields = ("id", "title", "prompt", "schedule", "supported")
     if row.get("editable"):
-        fields += ("editable", "digest", "time", "days")
+        fields += ("editable", "digest", "time", "days", "zone", "web", "tools")
     return {**{k: row[k] for k in fields}, "active": _active(row)}
 
 
@@ -345,10 +375,9 @@ def disable(id):
         return _public(row)
 
 
-def _callback(title, prompt):
-    # The chat backend saves an ordinary local conversation. No model tools are enabled.
+def _callback(title, prompt, **permissions):
     import chat
-    chat.run_workflow(title, prompt)
+    chat.run_workflow(title, prompt, **permissions)
 
 
 def _run(key):
@@ -360,10 +389,14 @@ def _run(key):
         if not _active(row):
             return False
         now = _now()
-        due = dt.datetime.combine(now.date(), row["clock"])
-        if due > now:
+        tz = row["clock"].tzinfo
+        local = now.astimezone(tz)
+        due = dt.datetime.combine(local.date(), row["clock"])
+        if due > local:
             due -= dt.timedelta(days=1)
-        if due.weekday() not in row["days"] or now - due > dt.timedelta(minutes=10):
+        instant = due.astimezone(_UTC)
+        if (instant.astimezone(tz) != due or due.weekday() not in row["days"]
+                or not dt.timedelta(0) <= now - instant <= dt.timedelta(minutes=10)):
             return False
         # A local duplicate invocation cannot create another chat for the same occurrence.
         stamp = _STATE / (key + ".last")
@@ -378,7 +411,8 @@ def _run(key):
         os.replace(pending, stamp)
     if not _matches(_marker(row), row["digest"]):
         return False
-    _callback(row["title"], row["prompt"])
+    permissions = {key: True for key in ("tools", "web") if row.get(key)}
+    _callback(row["title"], row["prompt"], **permissions)
     return True
 
 

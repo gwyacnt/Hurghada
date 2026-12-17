@@ -15,6 +15,9 @@ _LABELS = {label: label for label in (
     'Review the image', 'Check the video preview', 'Review context', 'Check sources and tools', 'Prepare results', 'Prepare render instructions',
     'Retry response without tools', 'Thinking', 'Writing', 'Naming chat', 'Saving reply', 'Suggesting a follow-up', 'Saved',
     'Checking arithmetic', 'Aligning the portraits', 'Matching portrait colors', 'Matching the expression', 'Transferring the face',
+    'Finding related project context', 'Planning checks for each requested outcome',
+    'Checking whether public sources would help',
+    'Reviewing evidence for each requested outcome','Revising the incomplete steps',
     'Planning independent checks', 'Combining independent checks',
     'Checking the result against the request', 'Checking for conflicting sources',
     'Waiting for you to review the public search plan', 'Planning the research', 'Searching the web', 'Reading linked pages',
@@ -64,7 +67,7 @@ _LABELS.update({
     'Restoring your chat model…': 'Restoring the chat model',
     'Restarting the language model…': 'Restoring the chat model',
 })
-for _number in range(1, 6):
+for _number in range(1, 10):
     _prefix = f'Research pass {_number}'
     for _suffix in ('looking for sources', 'looking for independent evidence'):
         _LABELS[_prefix + ' · ' + _suffix] = _prefix

@@ -97,7 +97,7 @@ def choice(c,d):
 def api(c,key,d):
     try:
         review=None
-        if key in ('desktop','python','canvas','extensions') and (d.get('inlineReview') is True or 'permissionToken' in d):
+        if key in ('desktop','python','canvas','extensions','workspace') and (d.get('inlineReview') is True or 'permissionToken' in d):
             review=approvals.manual(key,d)
         return _api(c,key,d,review)
     except approvals.Review as challenge:
@@ -112,7 +112,7 @@ def _api(c,key,d,review):
         return extensions.api(c,d,review)
     if key=='workspace':
         import workspace
-        return workspace.api(c,d)
+        return workspace.api(c,d,review)
     if key=='research_plan':
         import research_plan
         return research_plan.api(chat.jobs.get(d.get('id')),d)
@@ -263,7 +263,7 @@ def _api(c,key,d,review):
         if d.get('desktopDraft'):
             with control.sending_draft(d):return chat.begin(c,d)
         return chat.begin(c,d)
-    if key=='approve-media':
+    if key in ('approve-media','approve_media'):
         import media_prompt
         j=chat.jobs.get(d['id'])
         if not j:raise ValueError('This review is no longer active.')
@@ -274,7 +274,9 @@ def _api(c,key,d,review):
         if key=='stop': j['cancel']=True
         result={name:value for name,value in j.copy().items()
                 if not name.startswith('_') and name not in ('command','permission')}
-        if result.get('canSteer') and j.get('_taskDesktop')!=(d.get('_desktop') is True):
+        if bool(j.get('_taskDesktop',j.get('_desktop')))!=(d.get('_desktop') is True):
+            result.pop('searchPlan',None)
+        if result.get('canSteer') and not tasks.can_direct(j,d.get('_desktop') is True):
             result['canSteer']=False
         if d.get('_desktop') is True:
             result.update(approvals.snapshot(j))
@@ -365,7 +367,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers['Content-Range']=f'bytes {start}-{end-1}/{size}'
             return self.send(path,'video/mp4',206,headers,span=(start,end))
         return self.send(path,'video/mp4',headers=headers)
-    def denied(self):return self.send({'error':'Open Local AI from the application menu to sign in.'},code=403)
+    def denied(self):return self.send({'error':'Open Hurghada from the application menu to sign in.'},code=403)
     def authenticated(self):
         try:
             v=http.cookies.SimpleCookie(self.headers.get('Cookie','')).get('localai_session')
@@ -414,7 +416,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with contextlib.closing(chat.connect()) as c:
                 if d.get('kind')==['canvas']:
                     import canvas
-                    name,data=canvas.download(c,d['id'][0],d['doc'][0],d['rev'][0])
+                    name,data=canvas.download(c,d['id'][0],d['doc'][0],d['rev'][0],d.get('as',[''])[0])
                     return self.send(data,'application/octet-stream',headers={'Content-Disposition':'attachment; filename="'+name+'"'})
                 table='files' if d.get('kind')==['file'] else 'attachments'
                 if d.get('kind')==['upload']:
@@ -521,4 +523,5 @@ if __name__=='__main__':
     httpd=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
     tasks.start()
     threading.Thread(target=phone.run,args=(Handler,),daemon=True).start()
+    signed_updates.ready(httpd)
     httpd.serve_forever()
