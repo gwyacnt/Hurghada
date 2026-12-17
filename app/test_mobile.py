@@ -104,10 +104,14 @@ class TestMobile(unittest.TestCase):
      # Exercise the assets available to the original Android loopback proxy.
      page=session.get(host+'/').text
      self.assertNotIn('/stats.js',page)
+     self.assertNotIn('/viewer.js',page)
+     self.assertNotIn('/composer.js',page)
      self.assertNotIn('/stats.css',page)
      self.assertIn('profileMode',page)
      code=session.get(host+'/ui.js').text
      self.assertIn('window.ChatStats = {install}',code)
+     self.assertLess(code.index('window.ImageViewer='),code.index('window.ImageViewer.open('))
+     self.assertLess(code.index('window.DraftControls='),code.index('DraftControls.install()'))
      self.assertLess(code.index('window.ChatStats = {install}'),code.index('ChatStats?.install'))
      self.assertIn('#statsPanel',session.get(host+'/ui.css').text)
      with patch.object(m.IDLE,'touch') as touch, patch.object(server.stats,'snapshot',return_value={'context':16384}):

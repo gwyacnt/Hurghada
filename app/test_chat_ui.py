@@ -160,7 +160,8 @@ async function exerciseApprovals(){
    return {...base,permission:{...prompt,token:'next'}}
   }
   const deny=$('approvals').querySelector('.permission-actions button');
-  await deny.onclick();check(decisions.length===2&&!decisions[1].allow&&decisions[1].token==='next','deny exact review');
+  deny.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  await wait(10);check(decisions.length===2&&!decisions[1].allow&&decisions[1].token==='next','Escape denies exact review');
   return {...base,done:true,reply:'complete'}
  };
  await follow('test');
@@ -220,8 +221,90 @@ async function exerciseApprovals(){
  post=api
 }
 
+async function exerciseComposer(){
+ const press=(key,opts={},node=draft)=>!node.dispatchEvent(new KeyboardEvent('keydown',{key,...opts,bubbles:true,cancelable:true}));
+ const ctrl={ctrlKey:true},redo={ctrlKey:true,shiftKey:true};
+ function edit(text,type='insertText'){
+  draft.dispatchEvent(new InputEvent('beforeinput',{inputType:type,bubbles:true}));
+  draft.setRangeText(text,draft.selectionStart,draft.selectionEnd,'end');
+  draft.dispatchEvent(new InputEvent('input',{inputType:type,bubbles:true}))
+ }
+ const output=chat.messages.at(-1),suggest='Show an example using a short search query.';
+ output.trace.suggestion=suggest;updateSend();
+ check($('draftSuggestion').offsetHeight&&draft.value===''&&$('send').disabled,'prediction is separate from draft');
+ check($('composer').offsetHeight<=56&&$('composer').scrollWidth<=$('composer').clientWidth+1,'prediction fits');
+ check(!press('Enter',{isComposing:true})&&!press('Tab',{isComposing:true})&&!draft.value,'IME untouched');
+ check(!press('Tab',{shiftKey:true}), 'back tab untouched');
+ await settings('Composer');
+ $('showPredictions').click();await wait(10);
+ check(!sampleState.preferences.predictions&&!$('draftSuggestion').offsetHeight,'disable predictions');
+ $('showPredictions').click();await wait(10);close();draft.focus();
+ check(press('Tab')&&draft.value===suggest&&!job&&!$('draftSuggestion').offsetHeight,'accept prediction without sending');
+ check(press('z',ctrl)&&!draft.value&&!$('draftSuggestion').offsetHeight,'undo leaves a clear composer');
+ check(press('Z',redo)&&draft.value===suggest,'redo prediction');
+ press('z',ctrl);
+ edit('Keep this\ndraft.');
+ draft.setSelectionRange(2,2);
+ check(!press('ArrowUp')&&draft.value.includes('Keep'),'preserve multiline movement');
+ draft.setSelectionRange(0,4);check(!press('ArrowUp'),'preserve selection');
+ draft.setSelectionRange(0,0);check(!press('ArrowUp',{shiftKey:true}),'preserve extend-selection');
+ check(press('ArrowUp')&&draft.value===demoTurns[2].content,'recall previous prompt from start');
+ draft.setSelectionRange(0,0);
+ check(press('ArrowUp')&&draft.value===demoTurns[0].content,'recall older prompt');
+ check(press('ArrowDown')&&draft.value===demoTurns[2].content,'newer prompt');
+ check(press('ArrowDown')&&draft.value==='Keep this\ndraft.'&&draft.selectionStart===0,'restore unsubmitted text and cursor');
+ draft.setSelectionRange(5,9);
+ let pasted=false;
+ draft.onpaste({clipboardData:{files:[],getData:()=> 'that'},preventDefault(){pasted=true}});
+ check(pasted,'replace selection once on paste');
+ check(draft.value==='Keep that\ndraft.','paste at selection');
+ check(press('z',ctrl)&&draft.value==='Keep this\ndraft.'&&draft.selectionStart===5&&draft.selectionEnd===9,'undo paste and restore selection');
+ check(press('y',ctrl)&&draft.value==='Keep that\ndraft.','redo paste');
+ const evt=new Event('paste',{bubbles:true,cancelable:true});
+ Object.defineProperty(evt,'clipboardData',{value:{files:[],getData:()=>'\ntext'}});
+ document.body.dispatchEvent(evt);
+ check(evt.defaultPrevented&&draft.value==='Keep that\ntext\ndraft.','paste to composer when no input focused');
+ press('z',ctrl);
+ DraftControls.replace('Dictated text');press('z',ctrl);
+ check(draft.value==='Keep that\ndraft.','undo application edits');
+ const originalKey=composerKey;
+ switchDraft('test:empty');
+ check(press('z',ctrl)&&draft.value==='','undo cannot leak another chat’s prompt');
+ switchDraft(originalKey);
+ check(draft.value==='Keep that\ndraft.','branch restores saved draft');
+ DraftControls.replace('');edit('/home/photos/test.png');
+ check($('draftCommands').hidden,'absolute path left literal');
+ DraftControls.replace('');edit('/com');
+ check($('draftCommands').offsetHeight&&press('Tab')&&draft.value==='/composer','complete slash command');
+ check(press('Enter')&&modal.open&&$('showPredictions')&&!draft.value,'run local command without sending to model');
+ close();draft.focus();
+ check(press('/',ctrl)&&modal.open&&content.textContent.includes('Shift+Enter'),'keyboard reference');
+ close();draft.focus();
+ check(press('k',ctrl)&&modal.open,'command palette');
+ const query=content.querySelector('input');query.value='focus composer';query.dispatchEvent(new Event('input'));
+ check(press('Enter',{},query)&&!modal.open&&document.activeElement===draft,'palette keyboard action');
+ check(press('f',ctrl)&&modal.open&&content.textContent.includes('What is stored'),'find within chat');
+ close();draft.focus();
+ const originalSend=send,events=[];send=(...args)=>events.push(args);
+ try{
+  DraftControls.replace('A question');
+  check(!press('Enter',{shiftKey:true})&&!events.length,'newline remains native');
+  press('Enter',{isComposing:true});press('Enter',{repeat:true});
+  press('Enter');press('Enter',ctrl);
+  check(events.length===2&&!events[0][2]&&events[1][2],'send once, Ctrl+Enter text override')
+ }finally{send=originalSend}
+ const previousId=output.id;
+ output.id='phone-message';S.desktop=false;restoreDraft();fit();
+ const softSpace=new InputEvent('beforeinput',{data:' ',inputType:'insertText',cancelable:true,bubbles:true});
+ draft.dispatchEvent(softSpace);
+ check(softSpace.defaultPrevented&&draft.value===suggest&&!job,'soft keyboard accepts with Space only');
+ S.desktop=true;output.id='another-message';restoreDraft();fit();
+ check(press('Escape')&&!draft.value&&!$('draftSuggestion').offsetHeight,'dismiss prediction');
+ output.id=previousId;delete output.trace.suggestion;restoreDraft();fit();draft.focus();await wait(30)
+}
+
 async function exercise(){
- await setupSample();
+ await setupSample();await exerciseComposer();
  check($('modelName').textContent==='Auto'&&$('composer').contains($('model')),'automatic model in composer');
  check($('composer').offsetHeight<=56&&$('draft').offsetWidth>110,'single-line pill composer');
  check(!$('composerOptions').offsetHeight&&!$('messages').querySelector('.meta'),'quiet default view');
@@ -341,7 +424,7 @@ def page(script):
     policy="<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:\">"
     css=(ROOT/'ui.css').read_text()+(ROOT/'stats.css').read_text()
     html=html.replace('<head>','<head>'+policy+'<style>'+css+'</style>')
-    code=(ROOT/'stats.js').read_text()+'\n'+(ROOT/'ui.js').read_text().split('\nboot().catch')[0]
+    code='\n'.join((ROOT/name).read_text() for name in ('stats.js','viewer.js','composer.js','ui.js')).split('\nboot().catch')[0]
     return html.replace('</body>','<script>'+code+'\n'+FIXTURE+script+'</script></body>')
 
 

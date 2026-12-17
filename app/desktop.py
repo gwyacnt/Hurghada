@@ -172,11 +172,26 @@ class Workspace(Gtk.Application):
             with opener.open(req,timeout=1):pass
         except Exception:pass
     def key(self,w,e):
+        if e.state & Gdk.ModifierType.MOD1_MASK:return False
+        if e.keyval==Gdk.KEY_F11:
+            if w.get_window().get_state() & Gdk.WindowState.FULLSCREEN:w.unfullscreen()
+            else:w.fullscreen()
+            return True
         if e.state & Gdk.ModifierType.CONTROL_MASK:
             if e.keyval in (Gdk.KEY_q,Gdk.KEY_w):w.close();return True
             if e.keyval==Gdk.KEY_r:self.load();return True
-            if e.keyval in (Gdk.KEY_equal,Gdk.KEY_plus,Gdk.KEY_minus,Gdk.KEY_0):
-                self.web.set_zoom_level(1 if e.keyval==Gdk.KEY_0 else min(2,max(.65,self.web.get_zoom_level()+( -.1 if e.keyval==Gdk.KEY_minus else .1))))
+            key={Gdk.KEY_equal:'=',Gdk.KEY_plus:'+',Gdk.KEY_minus:'-',Gdk.KEY_0:'0',
+                 Gdk.KEY_KP_Add:'+',Gdk.KEY_KP_Subtract:'-',Gdk.KEY_KP_0:'0'}.get(e.keyval)
+            if key:
+                def after_zoom(view,result,*_):
+                    if not self.window or self.web is not view:return
+                    try:
+                        if view.evaluate_javascript_finish(result).to_boolean():return
+                    except GLib.Error:pass
+                    delta=-.1 if key=='-' else .1
+                    view.set_zoom_level(1 if key=='0' else min(2,max(.65,view.get_zoom_level()+delta)))
+                view_script='Boolean(window.ImageViewer?.zoom('+json.dumps(key)+'))'
+                self.web.evaluate_javascript(view_script,-1,None,None,None,after_zoom,None)
                 return True
         return False
     def ensure(self,initial):

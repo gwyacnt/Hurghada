@@ -46,9 +46,13 @@ async function exercise(){
   const thumb=document.querySelector('#attachments .draft-thumbnail');
   for(let n=0;n<40&&!thumb.src;n++)await wait(10);
   await thumb.decode();check(thumb.naturalWidth===360,'screenshot thumbnail in the draft');
+  const urlBefore=fileURL;
+  fileURL=(a,k,img)=>a.id==='shot'&&img?thumb.src:urlBefore(a,k,img);
   thumb.click();const editor=content.querySelector('.edit-surface');
   const photo=editor.querySelector('img');for(let n=0;n<40&&!photo.src;n++)await wait(10);
   await photo.decode();check(photo.naturalHeight===200,'screenshot full preview');
+  fileURL=urlBefore;
+  find(content,'Image').click();find(content,'Select area').click();
   editor.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true}));
   find(content,'Use selection').click();
   check(activeArea()&&files[0].id==='shot'&&!sent.length,'screenshot selection before sending');
@@ -106,7 +110,9 @@ async function exercise(){
  content.querySelectorAll('.creation-thumb')[1].click();check(content.querySelector('video'),'clip preview');
  find(content,'Gallery').click();content.querySelector('.creation-thumb').click();
  noImageModes(content,'preview');
+ find(content,'Image').click();
  check(find(content,'Done')&&find(content,'Use point').hidden,'preview without a selection');
+ find(content,'Select area').click();
  const map=content.querySelector('.edit-surface');map.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
  find(content,'Use point').click();
  check(draft.value.includes('55% from the left')&&draft.value.includes('Untouched unsent edit')&&picture,'editable point');
@@ -115,10 +121,62 @@ async function exercise(){
  check(sent.at(-1).picture&&!sent.at(-1).video&&sent.at(-1).pictureShape==='landscape'&&sent.at(-1).files[0].id==='src','edit request');
  const reference=chatFile(source);
  draft.value='Change the hat to red.';fit();
- previewImage(reference);
+ // Exercise the same full-window viewer with a wide image and a portrait.
+ const one={...reference,name:'Blue',id:'horizontal'};
+ const two={...reference,name:'Red',id:'vertical'};
+ const oldURL=fileURL;
+ fileURL=(a,k,img)=>img?'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+(a===one?800:400)+'" height="'+(a===one?400:800)+'"><rect fill="gray" width="100%" height="100%"/></svg>'):oldURL(a,k,img);
+ const keydown=key=>modal.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+ const waitPreview=async()=>{
+  const img=content.querySelector('.edit-surface img');await img.decode();
+  for(let n=0;n<40&&!img.clientWidth;n++)await wait(10);
+  return img
+ };
+ previewImage(one,{items:[one,two]});
+ const landscape=await waitPreview(),stage=content.querySelector('.image-stage');
+ const previewSize=landscape.getBoundingClientRect();
+ const contained=(a,b)=>a.left>=b.left-1&&a.top>=b.top-1&&a.right<=b.right+1&&a.bottom<=b.bottom+1;
+ check(modal.open&&modal.classList.contains('viewer')&&modal.clientWidth===innerWidth,'viewer spans the app window');
+ check(landscape.clientWidth>innerWidth*.8&&contained(previewSize,stage.getBoundingClientRect()),'fit respects landscape aspect');
+ check(content.querySelector('.viewer-save').getAttribute('href')===oldURL(one,one.kind),'viewer download points at original file');
+ const level=content.querySelector('[aria-controls="viewerZoom"]'),surfaceEl=landscape.parentElement;
+ level.click();check(!$('viewerZoom').hidden&&contained($('viewerZoom').getBoundingClientRect(),modal.getBoundingClientRect()),'zoom menu fits');
+ find($('viewerZoom'),'Actual size').click();
+ check(landscape.clientWidth===800&&level.textContent==='100%'&&$('viewerZoom').hidden,'view actual pixels');
+ check(window.ImageViewer.zoom('+')&&landscape.clientWidth===1000,'desktop zoom shortcut');
+ keydown('0');check(level.textContent==='Fit','reset to fit');
+ const gesture=(id,kind,x,y,type='mouse')=>surfaceEl.dispatchEvent(new PointerEvent('pointer'+kind,{
+  bubbles:true,pointerType:type,button:0,pointerId:id,isPrimary:id===1,clientX:x,clientY:y
+ }));
+ const cx=previewSize.left+previewSize.width/2,cy=previewSize.top+previewSize.height/2;
+ gesture(1,'down',cx,cy);gesture(1,'up',cx,cy);
+ check(landscape.clientWidth>previewSize.width*1.98,'click to inspect');
+ const initial=landscape.getBoundingClientRect();
+ gesture(1,'down',cx,cy);gesture(1,'move',cx+51,cy);gesture(1,'up',cx+51,cy);
+ check(Math.abs(landscape.getBoundingClientRect().left-initial.left-51)<1&&surfaceEl.querySelector('.edit-region').hidden,'mouse drag pans without selecting');
+ keydown('0');
+ const anchor=previewSize.left+previewSize.width*.7;
+ stage.dispatchEvent(new WheelEvent('wheel',{deltaY:-124,clientX:anchor,clientY:cy,bubbles:true,cancelable:true}));
+ const after=landscape.getBoundingClientRect();
+ check(after.width>previewSize.width&&Math.abs((anchor-after.left)/after.width-.7)<.015,'wheel zoom preserves pointer anchor');
+ keydown('0');
+ gesture(1,'down',cx-50,cy,'touch');gesture(2,'down',cx+50,cy,'touch');
+ gesture(2,'move',cx+115,cy,'touch');gesture(2,'up',cx+115,cy,'touch');gesture(1,'up',cx-50,cy,'touch');
+ check(landscape.clientWidth>previewSize.width*1.6&&!activeArea(),'two-finger pinch');
+ keydown('0');keydown('ArrowRight');
+ const portrait=await waitPreview();
+ check(portrait.alt==='Red'&&portrait.clientHeight>portrait.clientWidth&&contained(portrait.getBoundingClientRect(),content.querySelector('.image-stage').getBoundingClientRect()),'gallery follows the visible images and resets fit');
+ find(content,'Image').click();check(!$('viewerActions').hidden,'image menu');
+ keydown('Escape');check(modal.open&&$('viewerActions').hidden,'escape dismisses the menu first');
+ keydown('e');check(!content.querySelector('.viewer-editor').hidden,'keyboard area mode');
+ keydown('Escape');check(modal.open&&content.querySelector('.viewer-editor').hidden,'return to inspection');
+ keydown('Escape');check(!modal.open&&!window.ImageViewer.zoom('+'),'escape returns zoom to the app');
+ fileURL=oldURL;
+ previewImage(reference,{select:true});
  const surface=content.querySelector('.edit-surface'),img=surface.querySelector('img');
  img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect fill="gray" width="640" height="360"/></svg>');
  await img.decode();
+ for(let n=0;n<40&&!img.clientWidth;n++)await wait(10);
  const pointer=(type,x,y)=>{
   const r=img.getBoundingClientRect();
   check(r.width>100&&r.height>50&&Math.abs(surface.getBoundingClientRect().width-r.width)<2,'selection fits the displayed image');
@@ -131,7 +189,7 @@ async function exercise(){
  check(!surface.querySelector('.edit-marker').hidden&&outline.hidden,'tap still gives point guidance');
  pointer('down',.5,.4);pointer('move',1.1,.9);pointer('up',1.1,.9);
  check(!outline.hidden&&find(content,'Use selection'),'drag action');
- find(content,'Clear area').click();check(outline.hidden&&find(content,'Use point').hidden&&!find(content,'Add to draft').hidden,'clear before accepting');
+ find(content,'Clear area').click();check(outline.hidden&&find(content,'Use point').hidden&&find(content,'Cancel'),'clear before accepting');
  pointer('down',.85,.75);pointer('move',.25,.1);pointer('up',.25,.1);
  surface.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));
  find(content,'Use selection').click();
@@ -143,6 +201,10 @@ async function exercise(){
  switchDraft(key);check(near(activeArea()),'area restored with draft');
  $('attachments').querySelector('.area-preview').click();
  check(!content.querySelector('.edit-region').hidden,'review selected area');
+ keydown('Escape');
+ check(modal.open&&content.querySelector('.edit-region').hidden&&near(activeArea()),'cancel hides selection but preserves draft');
+ keydown('e');
+ check(!content.querySelector('.edit-region').hidden&&near(activeArea()),'reopening edits restores the same outline');
  close();$('attachments').querySelector('.area-clear').click();
  check(!activeArea()&&picture&&hasImage()&&!$('pictureShape').disabled,'clear area keeps ordinary edit');
  find($('attachments'),'Select area').click();
@@ -193,7 +255,7 @@ async function exercise(){
  neutral('gallery tile');check(!modal.open&&files.length===1&&files[0].id==='src'&&draft.value==='Keep this draft','reuse with existing text');
  $('attachments').querySelector('[aria-label="Remove"]').click();
  previewImage(chatFile(source));
- find(content,'Add to draft').click();
+ find(content,'Image').click();find(content,'Add to draft').click();
  neutral('preview');check(!modal.open&&files[0]?.id==='src'&&files.length===1,'neutral preview reuse');
  $('attachments').querySelector('[aria-label="Remove"]').click();
  $('messages').querySelector('.image-actions [aria-label="Add to draft"]').click();neutral('inline reuse');
@@ -627,7 +689,8 @@ class TestMediaUI(unittest.TestCase):
         page=re.sub(r'<link [^>]+>|<script [^>]+></script>','',page)
         policy="<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:\">"
         page=page.replace('<head>','<head>'+policy+'<style>'+(ROOT/'ui.css').read_text()+'</style>')
-        script=(ROOT/'ui.js').read_text().split('\nboot().catch')[0]
+        script='\n'.join((ROOT/name).read_text() for name in ('viewer.js','composer.js'))+'\n'
+        script+=(ROOT/'ui.js').read_text().split('\nboot().catch')[0]
         page=page.replace('</body>','<script>'+script+'\n'+SCENARIO+'</script></body>')
         for width in (340,1120):
             with self.subTest(width=width):

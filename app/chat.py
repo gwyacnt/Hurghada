@@ -3,8 +3,8 @@ import contextlib, datetime, json, mimetypes, os, re, secrets, sqlite3, threadin
 from pathlib import Path
 import importer, localtools, control, media_profiles, media_prompt
 import features as f
-import activity, auto_route, chat_files, reply_language
-import answering, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
+import activity, auto_route, chat_files, reply_language, predictions
+import answering, number_review, evidence, online_research, inquiry, context_fit, chat_titles, agent_team
 
 DB=importer.DB
 lock=threading.Lock()
@@ -50,7 +50,7 @@ def init():
 def uid(): return str(uuid.uuid4())
 
 def preferences(c):
-    return {'memory':'','voice':'en','web':'on','agents':'auto','tools':True,'mode':'general','effort':'high',**{r[0]:json.loads(r[1]) for r in c.execute('SELECT * FROM preferences')}}
+    return {'memory':'','voice':'en','web':'on','agents':'auto','tools':True,'mode':'general','effort':'high','predictions':True,**{r[0]:json.loads(r[1]) for r in c.execute('SELECT * FROM preferences')}}
 
 def add_file(c,cid,mid,p,name=None,mime=None):
     aid=uid()
@@ -901,6 +901,7 @@ def run(job,d):
                         if flow:flow.begin('review',f.config()['name'])
                         answer=agent_team.review(job,body,checks,answer)
                     agent_team.finish(job)
+                    answer=number_review.review(d,answer,job)
                     if job.get('web',{}).get('query'):
                         if flow:flow.begin('review',f.config()['name'])
                         checked=online_research.review(job.get('_research_question',d['text']),answer,job)
@@ -971,7 +972,17 @@ def run(job,d):
                     ON CONFLICT(chat_id) DO UPDATE SET reply_id=excluded.reply_id""",(cid,reply))
             saved=True
             pending_media=()
-            job.update(text=answer,reply=reply,stage='Saved',trace=trace)
+            # Keep the answer durable, with its own timing and token counts. A
+            # cancelled or failed prediction must never turn it into a failed reply.
+            job['text']=answer
+            with contextlib.suppress(Exception):
+                if not d.get('_workflow') and preferences(c)['predictions']:
+                    suggestion=predictions.suggest(d.get('text'),answer,d.get('_language'),job)
+                    if suggestion and not job.get('cancel') and preferences(c)['predictions']:
+                        updated={**trace,'suggestion':suggestion}
+                        with c:c.execute("UPDATE traces SET data=? WHERE mid=?",(json.dumps(updated),reply))
+                        trace=updated
+            job.update(reply=reply,stage='Saved',trace=trace)
     except InterruptedError:job['error']='Generation stopped. Your message is saved.'
     except ValueError as e:job['error']=str(e)[:280]
     except Exception as e:

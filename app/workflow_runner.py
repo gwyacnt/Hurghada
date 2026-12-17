@@ -17,6 +17,7 @@ import media_prompt
 import media_render
 import media_review
 import online_research
+import portrait
 
 LABELS = {'plan':'Plan request', 'files':'Prepare reference images', 'photo':'Find and verify a photo',
           'research':'Research public sources', 'draw':'Create image', 'edit':'Edit image',
@@ -322,11 +323,20 @@ class Visual:
             if 'sound' in self.plan:q['videoSound']=self.plan['sound']
         previous=self.settings.get(kind,{})
         # Reuse an already verified output even if its original renderer is offline.
-        if kind in self.cache and pic and previous.get('imageEngine') in media_profiles.IMAGE_NAMES:
+        if kind in self.cache and pic and (previous.get('imageEngine') in media_profiles.IMAGE_NAMES or previous.get('imageEngine')==portrait.KEY):
             return {**q,**previous}
-        if previous:q['retry']=True
-        elif self.auto:auto_route.choose(self.c,q,self.plan)
-        media_profiles.resolve(self.c,q,previous)
+        specialist=False
+        if kind=='edit' and self.edit and self.edit.directional and self.plan.get('portraitTransfer'):
+            choice=media_profiles.read(self.c)[self.profile]['promptMode']
+            mode=q.get('promptMode',choice)
+            if previous and choice=='review':mode='review'
+            specialist=portrait.eligible(self.plan,q,previous,self.auto,len(self.images),mode)
+        if specialist:
+            q.update(imageEngine=portrait.KEY,promptMode='original')
+        else:
+            if previous:q['retry']=True
+            elif self.auto:auto_route.choose(self.c,q,self.plan)
+            media_profiles.resolve(self.c,q,previous)
         self.settings[kind]={k:q[k] for k in ('imageEngine','videoEngine','videoSeconds','videoSound','promptMode') if k in q}
         q['text']=self.plan.get('still' if pic else 'motion') or self.text
         if kind=='edit' and self.edit:q['text']=self.edit.prompt
@@ -335,6 +345,7 @@ class Visual:
 
     @staticmethod
     def renderer(kind,q):
+        if kind=='edit' and q.get('imageEngine')==portrait.KEY:return portrait.NAME
         if q['picture']:return media_profiles.image_name(q['imageEngine'],kind=='edit')
         return media_profiles.VIDEO_NAMES[q['videoEngine']]
 
@@ -372,6 +383,33 @@ class Visual:
         self.flow.begin(kind,self.renderer(kind,q))
         return prompt
 
+    def portrait_edit(self,refs):
+        # The worker compares the actual face with both inputs before writing.
+        # Report that check separately from free-form VLM observations.
+        def verify():
+            self.flow.end(detail='Applied a local face mask')
+            self.flow.begin('review','ArcFace')
+        path=portrait.render(refs,self.plan['portraitTransfer'],self.job,verify)
+        self.new.append(path)
+        self.check()
+        image=media_render.read_source(path)
+        if image.size!=media_render.read_source(refs[0]).size:
+            raise ValueError('The portrait did not preserve the original framing.')
+        self.job['tools'].append('Image editing')
+        self.flags['previewReview']=True
+        self.flags.setdefault('reviews',[]).append({'kind':'edit','status':'pass'})
+        self.flow.end(detail='Compared the face with both inputs and checked the framing')
+        base,donor=self.edit.order
+        if self.language in ('','en'):
+            summary=(f'I transferred the face from Image {donor} onto Image {base}, '
+                     'keeping the original framing and background. Both originals are unchanged.')
+        else:
+            summary=media_review._localize(dict(status='pass',correction='',
+                summary='I transferred the face and kept the destination framing and background. Both originals are unchanged.'),
+                'en',self.language,self.job)['summary']
+        self.receipts.append(summary)
+        return path
+
     def picture(self,kind,q,prompt):
         import chat
         refs=tuple(self.images)
@@ -381,6 +419,8 @@ class Visual:
             if self.review or kind=='edit':
                 self.flow.begin('review')
                 self.flow.end('skipped','Previously checked')
+        elif kind=='edit' and q['imageEngine']==portrait.KEY:
+            path=self.portrait_edit(refs)
         else:
             for attempt in range(2):
                 self.check()
@@ -467,7 +507,7 @@ class Visual:
                     raise ValueError('Which image should I edit and which details should I transfer?')
                 if not self.language and fresh.get('language'):
                     self.language=self.plan['language']=fresh['language']
-                for k in ('still','base'):
+                for k in ('still','base','portraitTransfer'):
                     if k in fresh:self.plan[k]=fresh[k]
             else:self.plan['base']=0
         self.edit=edit_spec.bind(self.images,self.plan,self.text)

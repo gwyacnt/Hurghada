@@ -21,6 +21,7 @@ import local_references
 import media_profiles
 import media_review
 import photo_lookup
+import portrait
 import video
 
 
@@ -153,6 +154,61 @@ class WorkflowTurns(unittest.TestCase):
         self.confirm.assert_not_called()
         self.web.assert_not_called()
         self.stream.assert_not_called()
+
+    def test_portrait_auto_binds_ids_and_reuses_uploaded_copies_on_retry(self):
+        self.plan.return_value[0].update(portraitTransfer='source',still='Use the face from Image 1 on Image 2.')
+        def render(paths, mode, job, check):
+            self.assertEqual(mode,'source')
+            check()
+            output=f.GENERATED/('Image-'+chat.uid()+'.png')
+            Image.new('RGB',(10,20),'pink').save(output)
+            return output
+        with patch.object(portrait,'ready',return_value=True), patch.object(portrait,'render',side_effect=render) as run:
+            view,user,reply=self.send()
+            self.assertEqual(run.call_args.args[0],tuple(reversed(self.paths(user))))
+            self.assertEqual(reply['trace']['imageEngine'],portrait.KEY)
+            self.assertIn('from Image 1 onto Image 2',reply['content'])
+            self.assertEqual(self.states(reply['trace']['workflow'])['review'],'done')
+            self.assertEqual(len(self.paths(reply)),1)
+            _,_,retry=self.send(id=view['id'],retry=user['id'])
+            self.assertEqual(retry['trace']['model'],portrait.NAME)
+            self.assertEqual(run.call_count,2)
+            self.review.assert_not_called()
+            self.edit.assert_not_called()
+
+    def test_general_edits_and_manual_profiles_keep_their_own_renderer(self):
+        plan=self.plan.return_value[0]
+        with patch.object(portrait,'ready',return_value=True), patch.object(portrait,'render') as run:
+            self.send()
+            plan.update(portraitTransfer='destination')
+            self.send(autoModel=False)
+            self.send(imageEngine='klein4')
+            plan['shape']='landscape'
+            self.send()
+            plan.pop('shape')
+            self.settings('unrestricted')
+            self.send()
+            run.assert_not_called()
+            self.assertEqual(self.edit.call_count,5)
+
+    def test_failed_portrait_never_claims_success_or_starts_a_video(self):
+        self.plan.return_value[0].update(steps=['edit','animate'],portraitTransfer='source',
+                                         still='Transfer the face from Image 1 to Image 2.')
+        with patch.object(portrait,'ready',return_value=True), patch.object(
+                portrait,'render',side_effect=ValueError('Please crop each photo to the person you want.')):
+            _,_,reply=self.send()
+        self.assertIn('Please crop',reply['content'])
+        self.assertEqual(self.paths(reply),[])
+        self.movie.assert_not_called()
+        self.edit.assert_not_called()
+
+    def test_portrait_indicator_is_typed_and_requires_a_destination(self):
+        for value in (True, '1', 'arbitrary', None, ['source']):
+            self.assertNotIn('portraitTransfer',intake.validate(dict(steps=['edit'],base=2,portraitTransfer=value),''))
+        for base in (0,-1,3):
+            self.assertNotIn('portraitTransfer',intake.validate(dict(steps=['edit'],base=base,portraitTransfer='source'),''))
+        self.assertNotIn('portraitTransfer',intake.validate(dict(steps=['answer'],base=1,portraitTransfer='source'),''))
+        self.assertEqual(intake.validate(dict(steps=['edit'],base=1,portraitTransfer='source'),'')['portraitTransfer'],'source')
 
     def test_retry_keeps_reference_numbers_after_a_mixed_upload_and_path_turn(self):
         token = chat.uid()

@@ -557,6 +557,23 @@ class MediaAPI(unittest.TestCase):
         item=self.detail(self.send(video=True))[-1]['attachments'][0]
         return '/file?id='+item['id']
 
+    def test_pending_preview_is_limited_to_valid_desktop_draft_images(self):
+        item,path=self.upload()
+        route='/file?kind=upload&id='+item['id']
+        self.assertEqual(request(route)[0],403)
+        code,headers,data=request(route+'&image=1',cookie=self.cookie)
+        self.assertEqual((code,data,headers['Content-Type']),(200,path.read_bytes(),'image/png'))
+        self.assertIn('attachment',request(route,cookie=self.cookie)[1]['Content-Disposition'])
+        with patch.object(server.Handler,'mobile',True):
+            self.assertNotEqual(request(route,cookie=self.cookie)[0],200)
+        other=path.with_name(chat.uid())
+        path.rename(other)
+        path.symlink_to(other)
+        self.assertEqual(request(route,cookie=self.cookie)[0],404)
+        path.unlink()
+        path.write_bytes(b'Not an image')
+        self.assertEqual(request(route,cookie=self.cookie)[0],404)
+
     def test_strict_host_session_and_full_media_download(self):
         route=self.file_url()
         for suffix in ('','&video=1','&poster=1'):

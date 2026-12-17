@@ -109,8 +109,8 @@ class InstallerTests(unittest.TestCase):
         for name in entries:
             path=(install.SRC/name).resolve()
             self.assertTrue(path.is_relative_to(install.SRC) and path.is_file())
-            self.assertFalse(set(Path(name).parts)&{"data","logs","cache","__pycache__","tools-venv","private","work"})
-            self.assertNotIn(path.suffix,{".key",".pem",".apk",".sqlite",".db",".bin",".gguf",".p12"})
+            self.assertFalse(set(Path(name).parts)&{"data","logs","cache","__pycache__","tools-venv","portrait-venv","studio-models","private","work"})
+            self.assertNotIn(path.suffix,{".key",".pem",".apk",".sqlite",".db",".bin",".gguf",".onnx",".whl",".p12"})
 
     def invoke(self, *args):
         self.run.reset_mock()
@@ -126,7 +126,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_bare_setup_installs_every_desktop_feature(self):
         calls=self.invoke()
-        self.assertIn("212 GB",self.messages.getvalue())
+        self.assertIn("214 GB",self.messages.getvalue())
         root=self.home/".local/share/qwen-desk-kit"
         calls["check_system"].assert_called_once_with(True,video=True)
         calls["gemma"].assert_called_once_with(root,install.run,install.fetch)
@@ -152,7 +152,7 @@ class InstallerTests(unittest.TestCase):
                 if not images:args.append("--skip-images")
                 if not video:args.append("--skip-video")
                 calls=self.invoke(*args)
-                estimate=125+(21+13*omni)*images+(66+20*wan)*video
+                estimate=125+(23+13*omni)*images+(66+20*wan)*video
                 self.assertIn(f"about {estimate} GB",self.messages.getvalue())
                 self.assertEqual('Wan 2.2 A14B' in self.messages.getvalue(),wan and video)
                 self.assertEqual('Omni Turbo' in self.messages.getvalue(),omni and images)
@@ -168,9 +168,10 @@ class InstallerTests(unittest.TestCase):
                 if not images:args.append("--skip-images")
                 if not video:args.append("--skip-video")
                 calls=self.invoke(*args)
-                estimate=70+21*images+66*video
+                estimate=70+23*images+66*video
                 self.assertIn(f"about {estimate} GB",self.messages.getvalue())
                 self.assertEqual('Klein 4B and 9B' in self.messages.getvalue(),images)
+                self.assertEqual('portrait models for noncommercial research' in self.messages.getvalue(),images)
                 self.assertEqual('both LTX 2.3' in self.messages.getvalue(),video)
                 self.assertEqual(calls["images"].called,images)
                 self.assertEqual(calls["image_runtime"].called,video and not images)
@@ -191,7 +192,7 @@ class InstallerTests(unittest.TestCase):
                 if flag!="--stage-only":
                     for name in ("tools","images","voice","setup_video"):calls[name].assert_not_called()
                 if flag=="--plan":
-                    self.assertIn("about 245 GB",self.messages.getvalue())
+                    self.assertIn("about 247 GB",self.messages.getvalue())
                 if flag=="--check":
                     calls["check_system"].assert_called_once_with(False,video=True)
                     calls["stage"].assert_not_called()
@@ -370,13 +371,68 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(install.prefix_for(None),base)
         with self.assertRaises(SystemExit):install.check_prefix(root)
 
+    def test_portrait_runtime_wheels_and_model_pins(self):
+        lock=install.PKG/"portrait-requirements.lock"
+        lines=[s for s in lock.read_text().splitlines() if s and not s.startswith("#")]
+        for line in lines:self.assertRegex(line,r"^[a-z0-9-]+==[0-9.]+ --hash=sha256:[a-f0-9]{64}$")
+        self.assertCountEqual([s.split("==")[0] for s in lines],
+                              ["flatbuffers","numpy","onnxruntime","opencv-python-headless","packaging","pillow","protobuf"])
+        self.place.mkdir()
+        env=self.place/"portrait-venv"
+        studio=self.place/"studio-models"
+        python=env/"bin/python"
+        pip=(python,"-I","-m","pip","--disable-pip-version-check")
+        with patch.object(install,"fetch") as fetch, contextlib.redirect_stdout(io.StringIO()):
+            install.portraits(self.place)
+            for path in (env,studio):
+                self.assertTrue(path.is_dir())
+                self.assertEqual(path.stat().st_mode & 0o077,0)
+            self.run.assert_any_call("/usr/bin/python3","-m","venv",env)
+            self.run.assert_any_call(*pip,"install","--no-cache-dir","--only-binary=:all:","--require-hashes","-r",lock)
+            self.run.assert_any_call(*pip,"check")
+            self.run.assert_any_call(python,"-BI","-c","import cv2, numpy, onnxruntime, PIL")
+            self.assertEqual(fetch.call_count,7)
+            for record in fetch.call_args_list:
+                dest,sha,url=record.args
+                self.assertEqual(dest.parent,studio)
+                self.assertEqual(dest.suffix,".onnx")
+                self.assertRegex(sha,r"^[a-f0-9]{64}$")
+                self.assertTrue(url.startswith("https://") and url.endswith("/"+dest.name))
+            python.parent.mkdir()
+            python.symlink_to("/usr/bin/python3")
+            self.run.reset_mock()
+            install.portraits(self.place)
+            self.assertEqual(self.run.call_args_list[0].args[0],python)
+
+    def test_portrait_directories_checked_before_setup_or_download(self):
+        install.stage(self.place)
+        external=self.home/"external"
+        external.mkdir()
+        with patch.object(install,"fetch") as fetch:
+            for name in ("studio-models","portrait-venv","portrait-venv/bin","portrait-venv/lib","portrait-venv/pyvenv.cfg"):
+                with self.subTest(name=name):
+                    dest=self.place/name
+                    dest.parent.mkdir(exist_ok=True)
+                    dest.symlink_to(external)
+                    self.run.reset_mock()
+                    with self.assertRaises(SystemExit):install.check_prefix(self.place)
+                    with self.assertRaises(SystemExit):install.portraits(self.place)
+                    self.run.assert_not_called()
+                    dest.unlink()
+            with patch.object(install.runpy,"run_path",return_value={
+                    "ASSETS":{"../escaped.onnx":("0"*64,"https://example.invalid/escaped.onnx")}}):
+                with self.assertRaisesRegex(SystemExit,"Invalid portrait"):install.portraits(self.place)
+            fetch.assert_not_called()
+            self.assertFalse(any(external.iterdir()))
+
     def test_shared_runtime_and_media_installer(self):
         (self.place/"pictures").mkdir(parents=True)
         (self.place/"cache").mkdir()
         with zipfile.ZipFile(self.place/"cache/sd-cli.zip","w") as archive:
             for name in ("sd-cli","libtest.so.1","LICENSE","ignored"):archive.writestr("folder/"+name,b"fixture")
-        with patch.object(install,"fetch") as fetch:
+        with patch.object(install,"fetch") as fetch, patch.object(install,"portraits") as portraits:
             install.images(self.place)
+            portraits.assert_called_once_with(self.place)
             self.assertEqual(fetch.call_count,2)
             fetch.assert_any_call(self.place/"pictures/sd_turbo.safetensors",*install.SD_MODEL)
             self.assertTrue(os.access(self.place/"pictures/sd-cli",os.X_OK))

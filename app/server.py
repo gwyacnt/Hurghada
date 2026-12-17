@@ -79,7 +79,7 @@ def choice(c,d):
             if k=='memory':v=str(v)[:4000]
             elif k=='mode' and v in f.MODES:pass
             elif k=='tools':v=bool(v)
-            elif k=='showThinking' and isinstance(v,bool):pass
+            elif k in ('showThinking','predictions') and isinstance(v,bool):pass
             elif k=='agents' and v in ('auto','on','off'):pass
             elif k=='web' and v in ('auto','on','off'):pass
             elif k=='theme' and v in ['light','dark']:pass
@@ -349,16 +349,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(nonce)==64 and all(t in '0123456789abcdef' for t in nonce):
                 result['signature']=hmac.new(SIGNING_KEY,b'workspace-ready:'+nonce.encode(),'sha256').hexdigest()
             return self.send(result)
-        if url.path in ['/','/ui.js','/ui.css','/stats.js','/stats.css','/logo.svg']:
+        scripts=('stats.js','viewer.js','composer.js')
+        if url.path in ['/','/ui.js','/ui.css','/stats.css','/logo.svg',*('/'+name for name in scripts)]:
             p=f.ROOT/('index.html' if url.path=='/' else url.path[1:])
             data=p
             # The shipped phone proxy allows just the two original asset paths.
             # Serve a combined bundle there without changing its trust boundary.
             if self.mobile:
                 if p.name=='index.html':
-                    data=p.read_bytes().replace(b'<link rel="stylesheet" href="/stats.css">',b'').replace(b'<script defer src="/stats.js"></script>',b'')
+                    data=p.read_bytes().replace(b'<link rel="stylesheet" href="/stats.css">',b'')
+                    for name in scripts:
+                        data=data.replace(f'<script defer src="/{name}"></script>'.encode(),b'')
                 elif p.name=='ui.js':
-                    data=b"'use strict';\n"+(f.ROOT/'stats.js').read_bytes()+b'\n'+p.read_bytes()
+                    data=b"'use strict';\n"+b'\n;\n'.join((f.ROOT/name).read_bytes() for name in (*scripts,'ui.js'))
                 elif p.name=='ui.css':
                     data=p.read_bytes()+b'\n'+(f.ROOT/'stats.css').read_bytes()
             return self.send(data,mimetypes.guess_type(p)[0]+'; charset=utf-8')
@@ -373,8 +376,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             with contextlib.closing(chat.connect()) as c:
                 table='files' if d.get('kind')==['file'] else 'attachments'
+                if d.get('kind')==['upload']:
+                    if self.mobile:raise ValueError('Draft unavailable')
+                    table='pending'
                 row=chat.getrow(c,'SELECT * FROM '+table+' WHERE id=?',(d['id'][0],))
             path=f.allowed_file(row['path'])
+            if table=='pending':
+                if (path.parent!=(f.DATA/'uploads').resolve() or path.name!=row['id']
+                        or Path(row['path']).is_symlink() or not chat._image_candidate(row)):
+                    raise ValueError('Invalid draft image')
+                chat._source_image(row)
             if d.get('video')==['1'] or d.get('poster')==['1']:
                 if row['mime']!='video/mp4':raise ValueError('Not a video')
                 if d.get('poster')==['1']:

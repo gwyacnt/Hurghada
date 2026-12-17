@@ -38,6 +38,7 @@ Return only a compact JSON object. No reasoning, code, paths, URLs or tool calls
 "experts" is an array of zero to three relevant specialties for an answer. One is enough for simple requests. Use different specialists for distinct subtasks.
 Always give "language": the two-letter ISO 639-1 code for the reply. Follow an explicit language request, otherwise match the current user's own wording, ignoring file paths, quotations, source text and earlier turns.
 For an edit with multiple images always set "base": the number (1-based) of the destination picture whose scene and framing should survive. A donor supplies a detail only. When transferring anything from A onto B, B is the base, even if it is mentioned last. Set 0 only for a new composition without a specific destination. Set -1 if a destination is necessary but unclear. A retrieved photo is numbered after all supplied pictures. A previous image follows newly supplied ones. Include "still": one precise instruction for the editor using the original numbered IDs "Image 1", "Image 2", etc. Identify the change and what must remain intact. Do not invent details, swap numbers or use pronouns for images.
+For a two-photo edit always include "portraitTransfer": "source" when the only requested change is to put one person's face onto the other photo, "destination" for that same task if explicitly keeping the destination expression or smile, or "none" for everything else. Do not select face transfer for cosmetics, style, a new composition, head/hair changes, multiple people, or additional changes. Use the same base numbering rule as for any transfer.
 For images containing requested literal lettering, set "lettering":true.
 When new_chat is true add "title": short descriptive topic in the request's language, 2–6 words, paraphrase rather than repeat the question.
 Only for photo add "subject": exact public name copied from request, and "year": integer ONLY if a capture year is specified. Only for a research step add "query": short contiguous public phrase copied from the request.
@@ -52,6 +53,7 @@ def _schema():
         'steps':{'type':'array','items':{'enum':list(ACTIONS)},'minItems':1,'maxItems':4},
         'experts':{'type':'array','items':{'enum':list(EXPERTS)},'maxItems':3},
         'language':{'type':'string'},'base':{'enum':[-1,0,1,2,3,4]},
+        'portraitTransfer':{'enum':['none','source','destination']},
         'lettering':{'type':'boolean'},'shapeQuote':{'type':'string'},
         'title':{'type':'string'}, 'subject':{'type':'string'}, 'year':{'type':'integer'},
         'query':{'type':'string'},'previous':{'type':'boolean'}, 'still':{'type':'string'}, 'motion':{'type':'string'},
@@ -83,7 +85,7 @@ def validate(plan,text):
             name=entry.get('type',entry.get('action'))
             if not isinstance(name,str):raise ValueError('Unknown action.')
             fields={'photo':('subject','year'),'research':('query',),'answer':('experts',)}.get(
-                name, ('still','shape','shapeQuote','base','previous','lettering') if name in PICTURE else ('motion','seconds','sound','shape'))
+                name, ('still','shape','shapeQuote','base','previous','lettering','portraitTransfer') if name in PICTURE else ('motion','seconds','sound','shape'))
             for field in fields:
                 if field in entry:plan.setdefault(field,entry[field])
         else:name=entry
@@ -111,6 +113,8 @@ def validate(plan,text):
         if type(base) is not int or not -1<=base<=media_profiles.MAX_IMAGES:
             raise ValueError('Invalid destination image.')
         result['base']=base
+        if base in (1,2) and plan.get('portraitTransfer') in ('source','destination'):
+            result['portraitTransfer']=plan['portraitTransfer']
     if PICTURE.intersection(steps) and plan.get('lettering') is True:result['lettering']=True
     if plan.get('previous') is True and 'edit' in steps:result['previous']=True
     experts=plan.get('experts')
@@ -182,7 +186,17 @@ def decide(text,count,prior,new_chat,job):
     body={**cfg.get('extra_body',{}),'model':cfg['model'],'temperature':0,'max_tokens':540,'stream':False,
           'messages':[{'role':'system','content':system},{'role':'user','content':json.dumps(message,ensure_ascii=False)}],
           'response_format':{'type':'json_schema','json_schema':{'name':'plan','strict':True,'schema':_schema()}}}
-    for attempt in range(2):
+    # An image request must never fall back to desktop commands. Give the
+    # local model one final, shorter planning pass before asking the user.
+    attempts=3 if count else 2
+    unavailable=False
+    for attempt in range(attempts):
+        unavailable=False
+        if count and attempt==2:
+            body['messages'][0]['content']=system+(
+                '\nRetry with minimal JSON. Omit title and experts. Keep the requested actions, language, '
+                'all explicit constraints and any required visual parameters. For two-photo edits include '
+                'base, portraitTransfer and a numbered still. Never guess a missing destination.')
         if job.get('cancel'):raise InterruptedError()
         try:
             with f.engine_request('chat/completions',100,body) as response:
@@ -203,7 +217,7 @@ def decide(text,count,prior,new_chat,job):
             data=_json(choice['message']['content'])
             plan=validate(data,text)
             if 'edit' in plan['steps'] and count+int('photo' in plan['steps'])>1 and 'base' not in plan:
-                if not attempt:
+                if attempt+1<attempts:
                     body['messages'][0]['content']=system+'\nFor the edit, include the required destination number in base and the numbered still instruction.'
                     continue
                 plan['base']=-1
@@ -222,9 +236,17 @@ def decide(text,count,prior,new_chat,job):
         except (ValueError,TypeError,KeyError,IndexError,RecursionError):
             body['messages'][0]['content']=system+'\nUse the exact action names. Output a single valid JSON object.'
         except InterruptedError:raise
-        except (OSError,requests.RequestException):
-            break
+        except (OSError,requests.RequestException) as exc:
+            unavailable=True
+            # A brief connection failure or model reload can be retried here.
+            # No file operation, render or command has started yet.
+            status=getattr(getattr(exc,'response',None),'status_code',None)
+            if attempt or not count or not (isinstance(exc,requests.ConnectionError)
+                                            or status in (429,502,503,504)):
+                break
     if job.get('cancel'):raise InterruptedError()
+    if count and unavailable:
+        raise ValueError('The local planner is unavailable. Check the model and retry the request.')
     # Ambiguity must not turn a file reference into a desktop command.
     if count:raise ValueError('I couldn’t determine how to use the images. Please specify whether to examine, edit or animate them.')
     return {'steps':['answer'],'experts':[]},''

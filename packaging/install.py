@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -191,6 +192,18 @@ def prefix_for(prefix):
     if not (base/".qwen-desk-kit").exists() and legacy_install(child):return child
     return base
 
+def check_portrait_dirs(root):
+    for name in ("studio-models", "portrait-venv", "portrait-venv/bin", "portrait-venv/lib",
+                 "portrait-venv/lib/python3.13", "portrait-venv/lib/python3.13/site-packages"):
+        path=root/name
+        mask=0o077 if "/" not in name else 0o022
+        if path.is_symlink() or path.exists() and (not path.is_dir() or path.stat().st_uid!=os.getuid() or path.stat().st_mode & mask):
+            raise SystemExit("Unsafe installation directory: "+name)
+    env=root/"portrait-venv"
+    python=env/"bin/python"
+    if (env/"pyvenv.cfg").is_symlink() or python.is_symlink() and python.resolve()!=Path("/usr/bin/python3").resolve():
+        raise SystemExit("Unexpected portrait environment link.")
+
 def check_prefix(root):
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+",str(root)):raise SystemExit("Choose an installation path without whitespace or shell characters.")
     if root.is_relative_to(PKG.parent) or PKG.parent.is_relative_to(root):raise SystemExit("Use a separate, private installation directory outside the source checkout.")
@@ -201,6 +214,7 @@ def check_prefix(root):
         raise SystemExit("This directory contains other files. Select an empty --prefix.")
     if root.exists() and (root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077):
         raise SystemExit("Choose a private directory you own with mode 0700.")
+    check_portrait_dirs(root)
     for name in ("data","data/generated","data/uploads","data/imported","cache","engine","engine/config",
                  "engine/runtime","engine/logs","engine/cache","engine/models","engine/share","voice","pictures","tools-venv"):
         path=root/name
@@ -290,9 +304,29 @@ def image_runtime(root):
         for p in Path(td).iterdir():p.replace(dst/p.name)
     run(dst/"sd-cli","--help",env=dict(os.environ,LD_LIBRARY_PATH=str(dst)),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
+def portraits(root):
+    check_portrait_dirs(root)
+    assets=runpy.run_path(str(SRC/"portrait_assets.py"))["ASSETS"]
+    for name,(sha,url) in assets.items():
+        if (not re.fullmatch(r"[a-z0-9_]+[.]onnx",name) or not re.fullmatch(r"[a-f0-9]{64}",sha)
+                or not url.startswith("https://")):
+            raise SystemExit("Invalid portrait model record.")
+    env=root/"portrait-venv"
+    models=root/"studio-models"
+    for path in (env,models):path.mkdir(mode=0o700,exist_ok=True)
+    python=env/"bin/python"
+    if not python.is_file():run("/usr/bin/python3","-m","venv",env)
+    pip=(python,"-I","-m","pip","--disable-pip-version-check")
+    run(*pip,"install","--no-cache-dir","--only-binary=:all:","--require-hashes","-r",PKG/"portrait-requirements.lock")
+    run(*pip,"check")
+    run(python,"-BI","-c","import cv2, numpy, onnxruntime, PIL")
+    for name,pair in assets.items():fetch(models/name,*pair)
+    print("Portrait runtime and model files verified.",flush=True)
+
 def images(root):
     image_runtime(root)
     fetch(root/"pictures/sd_turbo.safetensors",*SD_MODEL)
+    portraits(root)
 
 
 def setup_gemma(root):
@@ -399,7 +433,7 @@ def main():
     gemma.add_argument("--skip-gemma",action="store_true",help="omit Gemma and the CPU conversion (55 GB of temporary space)")
     parser.add_argument("--with-source-models",action="store_true",help="also install Wan 2.2 A14B for image-to-video (20 GB, ignored with --skip-video)")
     parser.add_argument("--with-omni-turbo",action="store_true",help="add Qwen Image 2.1 Omni Turbo for noncommercial research and evaluation (13 GB, ignored with --skip-images)")
-    parser.add_argument("--skip-images",action="store_true",help="omit SD Turbo and both FLUX.2 Klein image models (4B and 9B)")
+    parser.add_argument("--skip-images",action="store_true",help="omit the portrait renderer, SD Turbo and both FLUX.2 Klein image models (4B and 9B)")
     parser.add_argument("--skip-video",action="store_true",help="omit FastWan, both LTX 2.3 video profiles and playback plugins, keeping FFmpeg for media input")
     parser.add_argument("--skip-voice",action="store_true",help="omit local Whisper transcription, keeping the microphone test and read-aloud")
     parser.add_argument("--phone",action="store_true",help="open Tailscale pairing and optional wake setup in this terminal")
@@ -431,8 +465,9 @@ def main():
         recommended+=55
         print("Including TrevorJS Gemma 4 12B BF16 with its vision projector and Vulkan backend (16,384 tokens).")
     if not a.skip_images:
-        recommended+=9+12  # Klein 4B and 9B
+        recommended+=9+12+2  # Klein 4B, 9B and the CPU portrait renderer
         print("Including SD Turbo and FLUX.2 Klein 4B and 9B image models.")
+        print("Including portrait models for noncommercial research only. See CREDITS.md for terms. Use --skip-images to omit image models.")
     with_omni=a.with_omni_turbo and not a.skip_images
     if with_omni:
         recommended+=13

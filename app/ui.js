@@ -1,6 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={
+ gallery:'M4.6 8.6 13 7.2a2.7 2.7 0 0 1 3.1 2.2l1.2 8a2.7 2.7 0 0 1-2.2 3.1l-8.5 1.4a2.7 2.7 0 0 1-3.1-2.2l-1.2-8a2.7 2.7 0 0 1 2.3-3.1zM3.3 18l3.5-4.6 3.8 2.8 2-2.6 4.5 3.2M12.5 11h0.02M7.5 5.4 8 4a2.6 2.6 0 0 1 2.9-1.8l8.8 1.5a2.6 2.6 0 0 1 2.1 3l-1.2 7.8a2.5 2.5 0 0 1-1 1.6',
+ saveImage:'M12 3v12m-5-5 5 5 5-5M4 20h16',
  more:'M5 12h.01M12 12h.01M19 12h.01',
  panelRight:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM15 4v16',
  outline:'M4 6h.01M8 6h12M4 12h.01M8 12h12M4 18h.01M8 18h9',
@@ -59,6 +61,7 @@ function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector
 window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
 async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Error(msg||'Local AI could not finish this action.')}return k==='speech'?r.blob():r.json()}
 function putOptionsBack(){
+ window.ImageViewer?.dispose();
  if($('moreOptions').parentNode!==$('optionDock'))$('optionDock').append($('moreOptions'));
  modal.classList.remove('popover');
  modal.style.removeProperty('top');modal.style.removeProperty('left');
@@ -466,6 +469,8 @@ function resourcesPanel(root){
    if(a.available){
     item.href=fileURL(a,'attachment');item.title='Save '+a.name;
     if(image){
+     item.title='View '+a.name;
+     item.onclick=e=>{if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();previewImage(chatFile(a))}};
      const preview=el('img');preview.alt='';preview.loading='lazy';preview.src=fileURL(a,'',true);
      item.append(preview)
     }
@@ -679,6 +684,7 @@ function restoreDraft(old){
  editSelection=old?.editSelection||null;
  renderDraft=old?.renderDraft||null;
  draft.value=old?.text||'';files=old?.files||[];sources=old?.sources||'';videoShape=old?.videoShape||'';picture=!videoShape&&!!old?.picture;pictureShape=old?.pictureShape||'';mode=old?.mode||S.preferences.mode;tools=old?.tools??S.preferences.tools;
+ DraftControls.reset()
 }
 function acknowledgeDraft(key,submitted){
  // Routing may finish after a branch change. Only clear the actual submitted draft.
@@ -707,7 +713,8 @@ function switchDraft(key,carry=false){
   else drafts.delete(composerKey)
  }
  composerKey=key;composerVersion++;
- if(!carry){
+ if(carry)DraftControls.reset();
+ else{
   restoreDraft(drafts.get(key));
   drafts.delete(key)
  }
@@ -793,7 +800,12 @@ function showFiles(node,assets,m){
  if(h.childNodes.length)node.append(h)
 }
 async function copyText(s){
- try{await navigator.clipboard.writeText(s)}catch{let t=el('textarea');t.value=s;document.body.append(t);t.select();document.execCommand('copy');t.remove()}
+ try{await navigator.clipboard.writeText(s)}catch{
+  const previous=document.activeElement,t=el('textarea');
+  t.value=s;t.style.position='fixed';t.style.opacity='0';(modal.open?modal:document.body).append(t);
+  try{t.select();if(!document.execCommand('copy')){notify('Clipboard unavailable');return}}
+  finally{t.remove();previous?.focus({preventScroll:true})}
+ }
  notify('Copied')
 }
 async function speech(m,b){
@@ -909,7 +921,7 @@ function addTurn(m){
    if(job||recorder||uploadsInFlight||voicePending||draft.value.trim()||files.length||sources||picture||videoShape){
     notify('Finish or clear your current draft before restoring this request.');return
    }
-   draft.value=original.content;fit();draft.focus();
+   DraftControls.replace(original.content);draft.focus();
    if(original.attachments?.length)notify('Check the text and attach the source files again before sending.')
   },'','write'))
  }
@@ -976,6 +988,7 @@ function updateSend(){
   if(!busy)$('send').title='Edit selected area';
   $('send').setAttribute('aria-label',$('send').title)
  }
+ DraftControls.update()
 }
 function chatFile(a){return {kind:'attachment',id:a.id,name:a.name,mime:a.mime}}
 function isImage(a){return /^image\/(png|jpeg|webp|gif)$/i.test(a.mime||a.type||'')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'')}
@@ -1035,15 +1048,15 @@ function chips(){
  for(let a of files){
   chip(a.name,isImage(a)?'image':'file',()=>files=files.filter(f=>f!==a));
   const current=area.lastChild;
-  if(isImage(a)&&(a.kind!=='upload'||localPreviews.has(a))){
-   const preview=action('image','Preview image or select an edit area',()=>previewImage(a));
+  if(isImage(a)&&(a.kind!=='upload'||S.desktop||localPreviews.has(a))){
+   const preview=action('image','Preview image or select an edit area',()=>previewImage(a,{items:files}));
    const blob=localPreviews.get(a);
    if(blob&&(!(blob instanceof File)||blob.size<2*1024*1024)){
     const thumb=el('img','draft-thumbnail');thumb.alt='';loadPreview(a,thumb);
     preview.replaceChildren(thumb)
    }
    current.firstChild.replaceWith(preview)
-   if(picture&&files.length===1&&!activeArea())area.append(button('Select area',()=>previewImage(a),'select-area','region'))
+   if(picture&&files.length===1&&!activeArea())area.append(button('Select area',()=>previewImage(a,{select:true}),'select-area','region'))
   }
   if(numbered&&isImage(a)){
    const index=++photo;
@@ -1060,7 +1073,7 @@ function chips(){
   const remove=action('x','Remove '+label,()=>{videoShape='';pictureShape='';picture=false;renderDraft=null;chips();draft.focus()});
   if(activeArea()){
    shape.hidden=true;shape.disabled=true;
-   const inspect=button('Selected area',()=>previewImage(files[0]),'area-preview','region');
+   const inspect=button('Selected area',()=>previewImage(files[0],{select:true}),'area-preview','region');
    inspect.title='View or adjust the selected area';
    const clear=button('Clear',()=>{editSelection=null;chips();draft.focus()},'area-clear');
    clear.setAttribute('aria-label','Clear selected area and edit the whole image');
@@ -1146,9 +1159,7 @@ $('add').onclick=()=>{
  popover($('add'),'Add to chat',items,$('moreOptions'))
 };
 for(let ev of ['dragover','drop'])document.body.addEventListener(ev,e=>{if(e.dataTransfer?.types.includes('Files')){e.preventDefault();if(ev==='drop'&&!modal.open)upload(Array.from(e.dataTransfer.files))}});
-draft.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();upload(Array.from(e.clipboardData.files))}};
-draft.oninput=fit;
-draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!job)send(null,null,e.ctrlKey||e.metaKey)}};
+DraftControls.install();
 async function stopJob(){
  if(!job||job==='starting'||stoppingJob)return;
  const id=job;stoppingJob=true;updateSend();
@@ -1668,14 +1679,14 @@ async function selectMedia(kind,{original,source,guidance,region}={}){
  const replacing=files.some(a=>!items.some(b=>a.kind===b.kind&&a.id===b.id));
  function apply(){
   if(key!==composerKey||!canCreate(kind,items))return;
-  if(original)draft.value=original.trace?.reuseText||original.content;
+  if(original)DraftControls.replace(original.trace?.reuseText||original.content);
   if(original?.trace?.workflowPlan){
    // A previous automatic edit must go back through role assignment. Keep
    // the original user numbering and reference copies, never import twice.
    renderDraft=null;files=items;picture=false;videoShape='';pictureShape='';editSelection=null;
    close();hideNav();chips();fit();draft.focus();return
   }
-  if(guidance)draft.value=guidance+' '+draft.value;
+  if(guidance)DraftControls.replace(guidance+' '+draft.value);
   if(original){
    renderDraft=restoredRender(original.trace);
    if(renderDraft)renderDraft.reference=items.length>0
@@ -1692,102 +1703,10 @@ async function selectMedia(kind,{original,source,guidance,region}={}){
   dialog(original?'Replace your draft?':'Replace attached files?',p(original?'Load the saved prompt and its original inputs for editing.':'Use this image as the only attachment. Your text will stay in the draft.'),box('line',button('Keep draft',close),button('Replace',apply,'primary')))
  }else apply()
 }
-function previewImage(source,back,extra=[]){
- const img=el('img'),marker=el('span','edit-marker'),surface=button('',null,'edit-surface');
- img.alt=source.name;img.draggable=false;marker.hidden=true;
- loadPreview(source,img);
- const regionBox=el('span','edit-region');
- surface.append(img,marker,regionBox);
- surface.setAttribute('aria-label','Tap to mark a point or drag to select an area. Move with arrow keys. Use Shift and arrows to select or resize.');
- let x=50,y=50,guidance='',region=activeArea(source),drag=null;
- const hint=small('');hint.setAttribute('role','status');
- const useSelection=button('Use selection',()=>selectMedia('picture',{source,guidance,region}),'primary','region');
- const attached=files.some(f=>f.id===source.id&&f.kind===source.kind);
- const attach=attached?button('Done',()=>{close();draft.focus()}):button('Add to draft',()=>attachFromPreview(source),'','plus');
- const clear=button('Clear point',()=>{region=null;guidance='';paint();surface.focus()});
- function outline(rect){
-  regionBox.hidden=!rect;
-  if(!rect)return;
-  const [l,t,r,b]=rect;
-  Object.assign(regionBox.style,{left:l*100+'%',top:t*100+'%',width:(r-l)*100+'%',height:(b-t)*100+'%'})
- }
- function paint(){
-  outline(region);
-  marker.hidden=!guidance;clear.hidden=!region&&!guidance;
-  clear.textContent=region?'Clear area':'Clear point';
-  attach.hidden=!!(region||guidance);
-  useSelection.hidden=!attach.hidden;
-  useSelection.lastChild.textContent=region?'Use selection':'Use point';
-  hint.textContent=region?'Only the outlined area will change. Drag again to redraw it.':guidance?guidance+' This point guides the edit. Drag to limit changes to an area.':'Drag a rectangle to edit only that area. Tap a point to guide a whole-image edit.'
- }
- function mark(left,top){
-  const percent=n=>Math.max(0,Math.min(100,Math.round(n)));
-  x=percent(left);y=percent(top);region=null;
-  marker.style.left=x+'%';marker.style.top=y+'%';
-  const area=(y<34?'upper ':y>66?'lower ':'')+(x<34?'left':x>66?'right':'center');
-  guidance='Focus the edit on the '+area+' ('+x+'% from the left, '+y+'% from the top).';
-  paint()
- }
- const clamp=n=>Math.max(0,Math.min(1,n));
- function dragRect(e){
-  const {startX,startY,bounds}=drag;
-  const left=clamp((e.clientX-bounds.left)/bounds.width),top=clamp((e.clientY-bounds.top)/bounds.height);
-  return [Math.min(startX,left),Math.min(startY,top),Math.max(startX,left),Math.max(startY,top)]
- }
- surface.onpointerdown=e=>{
-  if(drag||e.button!==0||!e.isPrimary)return;
-  const bounds=img.getBoundingClientRect();
-  if(!bounds.width||!bounds.height)return;
-  drag={id:e.pointerId,bounds,startX:clamp((e.clientX-bounds.left)/bounds.width),startY:clamp((e.clientY-bounds.top)/bounds.height)};
-  try{surface.setPointerCapture(e.pointerId)}catch{}
- };
- surface.onpointermove=e=>{
-  if(e.pointerId!==drag?.id)return;
-  const rect=dragRect(e);
-  if(validArea(rect)){marker.hidden=true;outline(rect)}
- };
- surface.onpointerup=e=>{
-  if(e.pointerId!==drag?.id)return;
-  const rect=dragRect(e),{bounds,startX,startY}=drag;drag=null;
-  const width=(rect[2]-rect[0])*bounds.width,height=(rect[3]-rect[1])*bounds.height;
-  if(Math.max(width,height)<5)mark(100*startX,100*startY);
-  else if(validArea(rect)){
-   guidance='';region=rect;paint()
-  }else{
-   paint();hint.textContent='Drag diagonally to select an area.'
-  }
- };
- surface.onpointercancel=surface.onlostpointercapture=e=>{
-  if(e.pointerId===drag?.id){drag=null;paint()}
- };
- surface.onclick=e=>{
-  // The pointer handler already processed real clicks, including touch taps.
-  if(!e.detail&&!e.pointerType&&!region)mark(x,y)
- };
- surface.onkeydown=e=>{
-  const step={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,-5],ArrowDown:[0,5]}[e.key];
-  if(!step||drag)return;
-  e.preventDefault();
-  if(!region&&!e.shiftKey){mark(x+step[0],y+step[1]);return}
-  const dx=step[0]/100,dy=step[1]/100;
-  const [l,t,r,b]=region||[clamp(x/100-.15),clamp(y/100-.15),clamp(x/100+.15),clamp(y/100+.15)];
-  if(e.shiftKey)region=[l,t,Math.min(1,Math.max(l+.02,r+dx)),Math.min(1,Math.max(t+.02,b+dy))];
-  else{
-   const moveX=Math.max(-l,Math.min(dx,1-r)),moveY=Math.max(-t,Math.min(dy,1-b));
-   region=[l+moveX,t+moveY,r+moveX,b+moveY]
-  }
-  guidance='';paint()
- };
- paint();
- const bar=box('line preview-actions',attach,useSelection,clear);
- if(source.kind!=='upload'){
-  const save=dl(source,source.kind);save.querySelector('span').textContent='Save image';bar.append(save)
- }
- if(back)bar.prepend(button('Gallery',back,'','files'));
- dialog('Image preview',box('image-stage',surface),hint,bar,...extra)
-}
+function previewImage(source,options={}){window.ImageViewer.open(source,options)}
 function creations(){
  hideNav();
+ const photos=[];
  const grid=box('creation-grid'),more=button('Show more',load,'');
  const busy=small('Loading…');busy.setAttribute('role','status');
  const panel=box('creation-browser',grid,busy,more);
@@ -1795,8 +1714,8 @@ function creations(){
  function show(scroll=0){
   dialog('Creations',panel);content.scrollTop=scroll
  }
- function preview(a){
-  const scroll=content.scrollTop,back=()=>show(scroll);
+ function preview(a,scroll=content.scrollTop){
+  const back=()=>show(scroll);
   const context=box('line',small(date(a.created,true)),button('Open chat',async()=>{close();await openChat(a.chat,a.message_id||null)},'','branch'));
   if(a.prompt)context.append(button('Copy prompt',()=>copyText(a.prompt),'','copy'));
   const extra=[context];if(a.prompt)extra.push(el('p','creation-prompt',a.prompt));
@@ -1804,9 +1723,11 @@ function creations(){
    const card=videoCard(a,{trace:{video:true,videoShape:a.videoShape}});
    card.querySelector('.video-actions').prepend(button('Gallery',back,'','files'));
    dialog('Video preview',card,...extra)
-  }else previewImage(chatFile(a),back,extra)
+  }else previewImage(chatFile(a),{back,extra,items:photos.map(chatFile),
+   navigate:next=>preview(photos.find(item=>item.id===next.id),scroll)})
  }
  function tile(a){
+  if(a.mime!=='video/mp4')photos.push(a);
   const video=a.mime==='video/mp4',name=video?'Video':'Image';
   const thumb=button('',()=>preview(a),'creation-thumb');
   const img=el('img');img.loading=grid.childElementCount<6?'eager':'lazy';img.alt='';
@@ -1870,7 +1791,7 @@ function webPanel(){
    let r=await post('search',{q:q.value.trim()});out.replaceChildren();
    let attach=button('Add results to draft',()=>{
     sources=r;
-    if(!draft.value.trim())draft.value='Summarize these search results about '+q.value.trim()+' and cite the sources.';
+    if(!draft.value.trim())DraftControls.replace('Summarize these search results about '+q.value.trim()+' and cite the sources.');
     mode='research';close();chips();fit();draft.focus()
    },'primary','plus');
    out.append(attach);
@@ -2043,9 +1964,10 @@ let settingsVersion=0;
 async function settings(tab='Model'){
  let ver=++settingsVersion;
  dialog('Settings and tools',small('Loading…'));
- for(let k of ['Model','Media','Dictation','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
+ for(let k of ['Model','Media','Composer','Dictation','Memory','Tools',...(S.desktop?['Desktop','Phone']:[]),'Workflows','Privacy'])$('tabs').append(button(k,()=>settings(k),tab===k?'selected':''));
  $('tabs').querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
  let nodes=[];
+ if(tab==='Composer')nodes=DraftControls.options();
  if(tab==='Media')nodes=mediaSettings(await refresh());
  if(tab==='Dictation')nodes=await dictationSettings();
  if(tab==='Model'){
@@ -2099,7 +2021,7 @@ async function settings(tab='Model'){
   let wf=await post('workflows');nodes=[p('Each enabled schedule creates a local chat when you are signed in. Scheduled runs use no tools or web access. Missed runs are skipped.')];
   for(let w of wf){
    let details=el('details');details.append(el('summary','','Review prompt'),el('div','plain',w.prompt));
-   let run=button('Use as draft',async()=>{close();await fresh();draft.value=w.prompt;fit();draft.focus()});
+   let run=button('Use as draft',async()=>{close();await fresh();DraftControls.replace(w.prompt);draft.focus()});
    let toggle=button(w.active?'Disable schedule':'Enable schedule',async()=>{
     if(!w.active&&!confirm('Enable this recurring local task? It will load the model at the scheduled time.'))return;
     await post('schedule',{id:w.id,enabled:!w.active});await settings('Workflows')
@@ -2352,7 +2274,7 @@ async function startDictation(){
    const text=result.text?.trim();
    if(!text)throw Error('No speech detected. Check your microphone and try again.');
    const prior=draft.value;
-   draft.value=prior+(prior&&!/\s$/.test(prior)?' ':'')+text;
+   DraftControls.replace(prior+(prior&&!/\s$/.test(prior)?' ':'')+text);
    draft.focus();draft.setSelectionRange(draft.value.length,draft.value.length);
    reset();draft.scrollTop=draft.scrollHeight
   }catch(e){fail(e)}
@@ -2411,18 +2333,19 @@ $('micSettings').onclick=$('voiceConfigure').onclick=()=>settings('Dictation');
 $('clearVoiceError').onclick=()=>voiceMessage();
 window.addEventListener('pagehide',()=>{manualReview?.finish?.(null);stopInputTest();if(recorder)recorder(true)});
 document.addEventListener('keydown',e=>{
- if(modal.open||e.isComposing)return;
- if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'&&!e.repeat){e.preventDefault();startDictation();return}
+ if(modal.open||e.defaultPrevented||e.isComposing||e.keyCode===229)return;
+ DraftControls.shortcut(e);if(e.defaultPrevented)return;
  if(e.key==='Escape'){
+  if(permissionReview?.node.isConnected&&!permissionReview.accepted&&!e.repeat){
+   e.preventDefault();permissionReview.node.querySelector('.permission-actions button').click();return
+  }
   if(manualReview?.finish){e.preventDefault();manualReview.finish(false);return}
   if(chatMenuAnchor){e.preventDefault();closeChatMenu(true);return}
   if(!$('chatInfo').hidden&&!document.fullscreenElement){e.preventDefault();closeInfo();return}
   if(recorder)recorder(true);
-  else if((mediaJob||mediaReview||permissionReview)&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')||mediaReview?.node.contains(e.target)||permissionReview?.node.contains(e.target)))stopJob();
+  else if((job||mediaReview||permissionReview)&&!e.repeat&&!document.fullscreenElement&&!document.body.classList.contains('open')&&(e.target===draft||e.target===$('send')||mediaReview?.node.contains(e.target)||permissionReview?.node.contains(e.target)))stopJob();
   hideNav()
  }
- if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();if(panelCoversChat())closeInfo(false);fresh()}
- if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();$('expand').click();$('query').focus()}
 });
 async function loadDesktopFonts(){
  if(!S.desktop||!window.FontFace||!document.fonts)return;

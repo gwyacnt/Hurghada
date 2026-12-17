@@ -601,3 +601,106 @@ main>header{height:50px;min-height:50px;gap:4px;padding-inline:16px}
  /* On touch screens the image preview offers Add to draft and Save image. */
  .user-thumbnails .image-actions{display:none}
 }
+
+/* Full-window photo viewer. Only the image moves when zooming. */
+#modal.viewer[open]{
+ --ink:#f7f7f7;--sub:#e1e1e1;--dim:#bababa;--primary:#fff;--on:#181818;--hover:#ffffff18;
+ --viewer-pad:clamp(8px,1vw,12px);--circle:44px;--top:calc(var(--viewer-pad) + env(safe-area-inset-top));
+ --tools:calc(var(--top) + var(--circle));--bottom:env(safe-area-inset-bottom);
+ position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;
+ background:transparent;border:0;border-radius:0;color:var(--ink);box-shadow:none;padding:0;overflow:hidden;
+}
+#modal.viewer::backdrop{background:rgba(0,0,0,.91);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+#modal.viewer :is(.modalHead,#tabs){display:none}
+#modal.viewer #content{height:100%;width:100%;padding:0;overflow:hidden;font-size:16px}
+#modal.viewer #content>.err{position:absolute;z-index:4;bottom:10%;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:15px;background:#232323;color:#ffbbb1}
+.viewer-root{height:100%;width:100%;outline:none;display:flex;flex-direction:column;position:relative;padding:calc(var(--tools) + 22px) max(env(safe-area-inset-right),24px) calc(var(--bottom) + 38px) max(env(safe-area-inset-left),24px)}
+.viewer-controls{position:absolute;top:var(--top);left:max(var(--viewer-pad),env(safe-area-inset-left));right:max(var(--viewer-pad),env(safe-area-inset-right));display:flex;align-items:center;gap:7px;pointer-events:none}
+.viewer-root .viewer-controls>*,.viewer-root .viewer-sides>button{
+ display:inline-flex;align-items:center;justify-content:center;flex:none;pointer-events:auto;
+ background:#2c2c2c;color:#f8f8f8;border-radius:50px;border:1px solid #ffffff05;width:var(--circle);height:var(--circle);min-height:0;
+ padding:0;gap:8px;box-shadow:0 2px 6px #0001
+}
+.viewer-controls .viewer-pill{width:auto;padding:0 16px}
+.viewer-controls .viewer-pill:first-child{margin-inline-end:auto}
+.viewer-controls svg,.viewer-controls i{width:21px;height:21px;stroke-width:1.75}
+.viewer-pill i:last-child,.viewer-pill i:last-child svg{width:14px;height:14px;stroke-width:2.4}
+.viewer-root .viewer-controls>*:is(:hover,:focus-visible,[aria-expanded=true]),.viewer-root .viewer-sides>button:hover{background:#414141}
+.viewer-menu{
+ position:absolute;z-index:2;inset:calc(var(--tools) + 7px) auto auto max(var(--viewer-pad),env(safe-area-inset-left));
+ padding:7px;background:#282828;color:var(--ink);border:1px solid #ffffff18;
+ border-radius:17px;box-shadow:0 6px 25px #0006;max-height:calc(100% - var(--tools) - 16px - var(--bottom));
+ width:min(268px,calc(100vw - 20px));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;font-size:14px
+}
+.viewer-menu button{display:flex;justify-content:flex-start;gap:10px;text-align:left;width:100%;min-height:38px;border-radius:10px}
+.viewer-menu button:is(:hover,:focus-visible){background:var(--hover);outline-offset:-1px}
+.viewer-menu .line{display:block}
+.viewer-info{padding:7px 10px 0;overflow-wrap:anywhere;line-height:1.3}
+.viewer-menu small{display:block;padding:3px 10px 8px}
+.viewer-menu>small,.viewer-index{border-bottom:1px solid #ffffff14;margin-bottom:5px}
+.viewer-menu .creation-prompt{margin:5px 10px;font-size:13px}
+.viewer-menu.zoom-menu{width:min(212px,calc(100vw - 20px));inset-inline-start:auto;inset-inline-end:max(var(--viewer-pad),env(safe-area-inset-right),min(calc(var(--circle)*2 + 19px),100vw - 224px))}
+.viewer-menu.zoom-menu button:nth-child(2){margin-bottom:7px}
+.viewer-menu.zoom-menu button:nth-child(3){position:relative}
+.viewer-menu.zoom-menu button:nth-child(3)::before{position:absolute;top:-4px;inset-inline:6px;content:"";height:1px;background:#ffffff14}
+.viewer-menu.zoom-menu button[aria-pressed=true]{background:#ffffff18}
+.zoom-menu kbd{font:inherit;margin-left:auto;color:var(--dim)}
+.viewer-index{display:flex;justify-content:space-between;align-items:center;padding-bottom:4px}
+.viewer-index button{width:42px}
+.viewer-root .viewer-sides{display:contents}
+.viewer-root .viewer-sides button{position:absolute;inset-block-start:50%;transform:translateY(-50%);opacity:0;transition:opacity .15s}
+.viewer-root .viewer-sides button:is(:hover,:focus-visible){opacity:1}
+.viewer-root .viewer-sides button:disabled,.viewer-root.selecting .viewer-sides{display:none}
+.viewer-prev{left:12px}
+.viewer-next{right:12px}
+.viewer-prev i,.viewer-index button:first-child i{transform:rotate(180deg)}
+.viewer-root .image-stage{position:relative;display:block;flex:1;overflow:hidden;touch-action:none;overscroll-behavior:contain;min-height:0;user-select:none;-webkit-user-select:none}
+.viewer-root .edit-surface{position:absolute;top:0;left:0;max-width:none;width:0;height:0;cursor:zoom-in;border-radius:18px}
+.viewer-root .edit-surface:focus-visible{outline-offset:-2px}
+.viewer-root .edit-surface img{width:100%;height:100%;max-height:none;max-width:none}
+.viewer-root.magnified .edit-surface{cursor:zoom-out}
+.viewer-root .image-stage.pan .edit-surface{cursor:grab}
+.viewer-root .image-stage.pan.dragging .edit-surface{cursor:grabbing}
+.viewer-root.selecting .image-stage .edit-surface{cursor:crosshair}
+.viewer-root .viewer-status{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.viewer-root.image-error .viewer-status{clip-path:none;inset:50% 0 auto;width:100%;height:auto;color:var(--dim);text-align:center;pointer-events:none}
+.viewer-root.selecting{padding-bottom:calc(var(--bottom) + 10px)}
+.viewer-editor{text-align:center;padding:10px 0 0;max-height:36%;overflow:auto}
+.viewer-editor .preview-actions{margin-top:7px;gap:5px}
+.viewer-editor button{padding-inline:13px;border-radius:24px}
+.viewer-editor button:not(.primary){background:#2c2c2c}
+.viewer-editor button:not(.primary):hover{background:#444}
+@media(max-width:600px),(max-height:520px){
+ #modal.viewer[open]{--circle:40px}
+ #modal.viewer #content{font-size:14px}
+ .viewer-root{padding:calc(var(--tools) + 10px) max(8px,env(safe-area-inset-right)) calc(var(--bottom) + 24px) max(8px,env(safe-area-inset-left))}
+ .viewer-controls{gap:5px}
+ .viewer-controls .viewer-pill{gap:5px;padding-inline:11px}
+ .viewer-root .edit-surface{border-radius:11px}
+ .viewer-editor .preview-actions{gap:3px}
+ .viewer-editor button{padding-inline:8px}
+}
+@media(max-width:340px){.viewer-controls .viewer-pill:first-child i:first-child{display:none}}
+@media(hover:none),(pointer:coarse){.viewer-sides button{display:none!important}.viewer-menu button{min-height:42px}}
+/* Hide WebKit’s transient scroll indicator above the native dialog plane. */
+body:has(#modal.viewer[open]) :is(#viewport,#list,#infoBody){scrollbar-width:none}
+
+/* Predictions share the input cell without becoming editable or sendable text. */
+#draftSuggestion{grid-area:3/2;align-self:center;display:flex;align-items:center;min-width:0;gap:7px;color:var(--dim);pointer-events:none}
+#draftSuggestion>span{min-width:0;line-height:24px;padding-inline-start:2px}
+#draftSuggestion button{pointer-events:auto;color:var(--sub);background:transparent;border:1px solid var(--border);border-radius:6px;min-height:22px;padding:1px 5px;flex-shrink:0;font:12px system-ui}
+#draftSuggestion button:hover{background:var(--active);color:var(--ink)}
+#draftSuggestion[hidden],#draftCommands[hidden],#composer.dictating #draftSuggestion{display:none}
+#draftCommands{max-height:min(28vh,245px);overflow:auto;background:var(--panel);border-radius:17px;border:1px solid var(--border);margin-bottom:8px;padding:6px;box-shadow:0 6px 16px #0001}
+#content .command-list{max-height:min(56vh,490px);overflow:auto}
+.command-list .row{padding:9px 10px;width:100%;text-align:left;gap:10px;justify-content:flex-start;border-radius:11px;font-size:14px;min-width:0}
+.command-list .row>.ellipsis{min-width:0}
+.command-list .row small{color:var(--dim);flex-shrink:0}
+.command-list .row.selected,.command-list .row:hover{background:var(--active)}
+.command-list .row kbd,.shortcut-item kbd{text-align:right;font-size:12px;line-height:1.55;flex-shrink:0;max-width:45%;white-space:normal;overflow-wrap:anywhere}
+.shortcut-list{display:grid;gap:0}
+.shortcut-item{display:flex;align-items:center;gap:14px;padding-block:10px;border-bottom:1px solid var(--line);font-size:14px}
+@media(max-width:600px){
+ #draftSuggestion{font-size:15px;gap:4px}
+ .command-list .row kbd{display:none}
+}

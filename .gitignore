@@ -17,10 +17,14 @@ __pycache__/
 *.gguf
 *.bin
 *.safetensors
+*.onnx
+*.whl
 **/data/
 **/work/
 **/private/
 **/tools-venv/
+**/portrait-venv/
+app/studio-models/
 app/pictures/
 app/voice/
 app/engine/config*

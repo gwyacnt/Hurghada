@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/ui.css">
   <link rel="stylesheet" href="/stats.css">
   <script defer src="/stats.js"></script>
+  <script defer src="/viewer.js"></script>
+  <script defer src="/composer.js"></script>
   <script defer src="/ui.js"></script>
 </head>
 <body>
@@ -20,7 +22,7 @@
       <button id="collapse" class="icon push" title="Collapse sidebar" aria-label="Collapse sidebar" data-icon="panel"></button>
     </div>
     <nav>
-      <button id="new" class="row"><i data-icon="write"></i>New chat<kbd>Ctrl K</kbd></button>
+      <button id="new" class="row"><i data-icon="write"></i>New chat<kbd>Ctrl N</kbd></button>
       <button id="library" class="row"><i data-icon="files"></i>Files</button>
       <button id="creations" class="row" aria-haspopup="dialog"><i data-icon="image"></i>Creations</button>
       <label class="search"><i data-icon="search"></i><input id="query" type="search" placeholder="Search chats" aria-label="Search chats"></label>
@@ -46,7 +48,7 @@
     <header>
       <button id="expand" class="icon" title="Open sidebar" aria-label="Open sidebar" data-icon="panel"></button>
       <div id="title"></div>
-      <button id="quickNew" aria-label="New chat" title="New chat" class="icon" data-icon="write"></button>
+      <button id="quickNew" aria-label="New chat" title="New chat (Ctrl+N)" class="icon" data-icon="write"></button>
       <button id="openInfo" type="button" class="icon" title="Open chat sidebar" aria-label="Open chat sidebar" aria-controls="chatInfo" aria-expanded="false" data-icon="panelRight"></button>
     </header>
     <section id="progress" hidden><span class="dot"></span><span id="progressText"></span><button id="details">Details</button></section>

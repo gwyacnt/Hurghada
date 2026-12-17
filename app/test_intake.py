@@ -82,3 +82,22 @@ class Intake(unittest.TestCase):
                 intake.f,'engine_request',side_effect=[self.response({},400),self.response({'steps':['answer']})]) as request:
             self.assertEqual(intake.decide('Question',0,False,False,{})[0]['steps'],['answer'])
             self.assertEqual(request.call_args.args[-1]['response_format'],{'type':'json_object'})
+
+    def test_image_plan_recovery_keeps_order_and_typed_fields(self):
+        plan=dict(steps=['edit'],base=1,portraitTransfer='destination',language='nl')
+        with patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                intake.f,'engine_request',side_effect=[self.response({}), self.response(dict(steps=['edit'])),
+                self.response(plan)]) as request:
+            self.assertEqual(intake.decide('Image 2 naar Image 1',2,False,True,{})[0],plan)
+            body=request.call_args.args[-1]
+            self.assertIn('minimal JSON',body['messages'][0]['content'])
+            self.assertNotIn('tools',body)
+            self.assertEqual(request.call_count,3)
+
+    def test_retry_local_connection_only_before_planning(self):
+        error=intake.requests.ConnectionError()
+        with patch.object(intake.f,'config',return_value={'model':'resident'}),patch.object(
+                intake.f,'engine_request',side_effect=[error,self.response(dict(steps=['answer'])),error,error]):
+            self.assertEqual(intake.decide('Image 1?',1,False,True,{})[0],dict(steps=['answer']))
+            with self.assertRaisesRegex(ValueError,'unavailable'):
+                intake.decide('Image 1?',1,False,True,{})

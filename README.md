@@ -4,9 +4,9 @@ Run chat, research, image editing, video generation and dictation from one GNOME
 
 ## Install on Debian 13
 
-This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **212 GB free** for a fresh default install including temporary conversion files. Close other large models first.
+This release targets **Debian 13 x86-64 on GNOME**, a systemd user session and an AMD GPU supported by Strata HIP and Mesa Vulkan. The test PC has a Radeon RX 9070 XT with 16 GB of VRAM, a Ryzen 5 7600X and 32 GB of RAM. Allow **214 GB free** for a fresh default install including temporary conversion files. Close other large models first.
 
-**Before downloading**, review the [model sources and terms](CREDITS.md#media-model-terms). Setup fetches both modes by default. Klein 9B has noncommercial terms and the publisher of the modified LTX checkpoint lists its license as unknown. To leave out the image and video models, run `bash setup --skip-images --skip-video`.
+**Before downloading**, review the [model sources and terms](CREDITS.md#media-model-terms). Setup fetches both modes by default. The portrait models include weights limited to noncommercial research. Klein 9B has noncommercial terms and the publisher of the modified LTX checkpoint lists its license as unknown. To leave out the image and video models, run `bash setup --skip-images --skip-video`.
 
 [Download the source ZIP](https://github.com/gwyacnt/qwen-desk-kit/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder. Run one command as your desktop user.
 
@@ -22,7 +22,7 @@ Open **Local AI** in GNOME or run `gtk-launch org.localai.Workspace`. Click **+*
 
 | Mode | Chat · 16,384 tokens | Images and edits | Video · 10 seconds with sound |
 | --- | --- | --- | --- |
-| Normal | Qwen4 35B A3B IQ3 at High effort, Strata HIP | FLUX.2 Klein 4B | LTX-2.3 Distilled 1.1 |
+| Normal | Qwen4 35B A3B IQ3 at High effort, Strata HIP | FLUX.2 Klein 4B and automatic two-photo portrait edits | LTX-2.3 Distilled 1.1 |
 | Unrestricted | [TrevorJS Gemma 4 12B](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored) BF16, CPU and Vulkan | FLUX.2 Klein 9B with a modified text encoder | LTX-2.3 Uncensored v1.4 |
 
 Change chat assignments in **Settings and tools → Model → Apply models**. To mix and match media models, open **Settings and tools → Media**, select **Normal** or **Unrestricted**, choose the image model, video model, duration and sound, then select **Save media defaults**. Both modes can use any compatible installed renderer. Setup also includes FastWan for silent clips, SD Turbo as a fallback for square text-to-image requests, Whisper Base, FFmpeg, FFprobe, OCR, document tools, speech synthesis and desktop capture.
@@ -37,7 +37,31 @@ Select the **bar chart** in the header to inspect context use, token counts, spe
 
 Click **Auto** beside the microphone to choose a model manually. This turns off automatic engine selection. Select **Auto** again to restore it. Set manual Qwen4 effort in **Settings and tools → Model**. The **+** menu also holds tools, desktop access, web search, delegation and dictation settings.
 
-For visual requests, [automatic routing](app/auto_route.py) prefers installed Omni Turbo for multiple images or requested lettering. Other images normally use the mode’s Klein editor. Video choices depend on the mode, duration, sound and available models. Use the explicit creation controls to pick a particular renderer.
+For a simple two-photo face transfer in Normal mode, Auto selects the [portrait editor](app/portrait.py). For other visual requests, [automatic routing](app/auto_route.py) prefers installed Omni Turbo for multiple images or requested lettering. Other images normally use the mode’s Klein editor. Video choices depend on the mode, duration, sound and available models. Use the explicit creation controls to pick a particular renderer.
+
+## Work in the composer
+
+Press **Ctrl+/** to see available shortcuts or **Ctrl+K** to search commands and chats. Type **/** on an empty line to browse available commands. Shortcuts depend on the open chat, device and installed features.
+
+| Action | Keys |
+| --- | --- |
+| Recall earlier prompts on this branch | ↑ at the beginning of the draft |
+| Move forward to your unsent text | ↓ at the end of a recalled prompt |
+| Accept a suggestion for editing | Tab on desktop, Space or tap on mobile |
+| Dismiss a suggestion | Esc |
+| Paste text or an image | Ctrl+V |
+| Undo and redo draft text | Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y |
+| Send, add a line or force a text reply | Enter, Shift+Enter or Ctrl+Enter |
+| Attach files or toggle dictation | Ctrl+O or Ctrl+Shift+D |
+| Search this chat or start a new one | Ctrl+F or Ctrl+N |
+| Browse chats | Ctrl+Page Up or Ctrl+Page Down |
+| Select the model or reasoning effort when available | Alt+M or Ctrl+Shift+M |
+
+**Settings and tools → Composer → Show predictions** controls local follow-up suggestions. After a successful turn the local chat model can suggest a question using short excerpts from that exchange. The reply is saved first. Accepting a prediction leaves it in the composer for review. Some turns have no useful prediction. In a permission card, focus the intended button and press Enter to activate it. Escape declines the current request.
+
+The interaction design draws on OpenAI’s [desktop shortcuts](https://learn.chatgpt.com/docs/reference/commands), [slash commands](https://learn.chatgpt.com/docs/reference/slash-commands) and [composer predictions](https://help.openai.com/en/articles/20001601-composer-predictions). The local equivalents work independently of a ChatGPT account.
+
+For unsourced science and data answers in Normal Auto, the app can flag an inconsistent two-number calculation and request one correction without tools. Ambiguous formats, code, incompatible units and compound equations are skipped. This check covers arithmetic only.
 
 ## Send a multi-step request
 
@@ -54,9 +78,21 @@ On the desktop you can paste absolute image paths or local file URLs directly in
 
 ## Create and edit media
 
+Click an image to open the dark viewer. Use **Fit**, the mouse wheel, a pinch gesture or **+** and **−** to zoom. Drag to pan. Press **1** for actual size, **0** for Fit or **Page Up / Page Down** to browse the conversation’s images. Open **Image** for details or press **E** to select an area. Press **Esc** to leave a menu, selection or viewer.
+
+### Transfer a face between two photographs
+
+In **Normal → Auto**, attach two photos you have permission to edit, with one clear face in each. Say which photo supplies the face and which scene to keep. For example, “Use the face from the first photo in the second photo.” The default uses the reference’s lower-face expression and keeps the destination’s framing, pose and gaze as closely as possible. To retain the destination expression too, say “Keep the smile from the second photo.”
+
+The app uses HyperSwap 1b for the face region, LivePortrait for expression and BiSeNet to match lip color where the outline is clear. The worker runs on the CPU to keep the chat model resident. It writes a full-size PNG, checks for a face and compares it with both inputs. Facial vectors exist only in the worker process. These checks can miss artifacts. Look closely at fine detail, teeth and expression. For multiple people, crop to one face first. Low-resolution faces and extreme angles can fail.
+
+Manual renderer selections, enhanced or reviewed prompts, changes to the scene and other types of edits use the general image models. Setup installs the [portrait assets](app/portrait_assets.py) and [isolated runtime](packaging/portrait-requirements.lock) with the other image models. See [model terms](CREDITS.md#media-model-terms).
+
+### Combine references
+
 You can attach up to eight files in one message, including up to four images for an edit. Refer to the numbered thumbnails in upload order. Name the destination picture and what to take from each reference. For example, “Move the lamp from Image 1 into Image 2. Keep the room in Image 2.” The app can put the destination first for the editor while keeping the original numbers in chat. Use one image for a video or a selected-area edit. You can also refer to the latest local picture on the current chat branch.
 
-To choose a renderer yourself, start with **+ → Create image** or **+ → Create video** before attaching a picture. Choose the renderer, duration or sound below the message box and select **Use for this draft**. **Use defaults** restores the mode’s settings. The chat model pauses during rendering to free GPU memory and restarts afterward. You can follow progress or stop a render in chat.
+To choose a renderer yourself, start with **+ → Create image** or **+ → Create video** before attaching a picture. Choose the renderer, duration or sound below the message box and select **Use for this draft**. **Use defaults** restores the mode’s settings. For GPU rendering, the chat model pauses to free GPU memory and restarts afterward. You can follow progress or stop a render in chat.
 
 To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**.
 
@@ -109,7 +145,7 @@ Longer clips use more memory and time. Keep at least 2 GiB free on the app drive
 
 **Optional profiles on another drive.** The model picker also recognizes preconfigured Qwen4 IQ4 and Inkling 2 Mini runtimes. The installer does not fetch these experimental profiles. If you have prepared one with Strata, keep its launcher at `bin/strata` and its matching private run plan under `config/iq4-run.json` or `config/inkling-run.json` within the runtime directory. The plan must use the model name in the corresponding client profile, localhost on port 18766, one slot and a 16,384-token context. Use only a trusted runtime you own with directory mode 0700. Link its directory at `engine/config/iq4-runtime` or `engine/config/inkling-runtime` inside the installation. Keep the drive mounted while selected. Switch back to a model on your system drive before unmounting. IQ4 uses the Qwen4 effort setting. Inkling uses medium effort. See [measurements and limitations](BENCHMARKS.md).
 
-The **212 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 18 GB for FastWan and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
+The **214 GB** estimate combines 70 GB for the Qwen4 base install, 55 GB for Gemma setup, 9 GB for Klein 4B, 12 GB for Klein 9B, 2 GB for portrait editing, 18 GB for FastWan and 48 GB for both LTX sets. It includes temporary files. Actual download and final disk sizes differ. Gyro-S alone or together with Qwen4 changes the base estimate to 110 or 165 GB, respectively.
 
 On a complete v0.2.0 installation, the new files add about **60 GB**. Setup verifies existing media weights against the sizes and SHA-256 hashes for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B, LTX, Omni Turbo and Wan A14B](app/studio_assets.py). Individual weight files may be symlinks to another drive. Keep the model directories themselves private and local to the installation. Mount the drive before setup or rendering. If setup finds a broken link or a mismatched file, it stops so you can check the original.
 
