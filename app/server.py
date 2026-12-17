@@ -406,6 +406,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 d={k:v for k,v in d.items() if not k.startswith('_')}
                 d['_desktop']=not self.mobile
                 d['_autoMedia']=True
+                if key=='send':d['_orchestrate']=True
                 if key=='speech':
                     with tempfile.TemporaryDirectory(dir=f.DATA) as td:
                         audio=localtools.speak(d['text'][:5000],td,voice=chat.preferences(c)['voice'])

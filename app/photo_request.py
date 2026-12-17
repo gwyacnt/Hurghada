@@ -26,22 +26,36 @@ def retrieve(d, preferences, job):
         return 'Web search is off for this request. Enable it to look up an existing photo.',None
     if not subject or online_research.sensitive(text) or online_research.sensitive(subject) or d.get('files'):
         return 'Which public photo should I look for? Please give just the full name of the person or subject.',None
+    year=d.get('_photoYear')
+    if year is not None and (type(year) is not int or not 1000<=year<=9999
+                             or not re.search(r'(?<!\d)'+str(year)+r'(?!\d)',text)):
+        return 'Which year should the photo have been taken in? Please give the four-digit year.',None
     if job.get('cancel'):raise InterruptedError()
     job['stage']='Looking for a photo and checking its source'
     job['tools'].append('Photo search')
+    job.pop('_photoUnavailable',None)
     job['web']={'status':'photo','query':subject}
     try:
-        found=photo_lookup.lookup(subject,job)
+        if year is not None:
+            job['web']['year']=year
+            found=photo_lookup.lookup(subject,job,year=year)
+        else:
+            found=photo_lookup.lookup(subject,job)
     except InterruptedError:raise
     except Exception as exc:
         print('Photo lookup unavailable:',type(exc).__name__,flush=True)
         return 'I couldn’t reach the photo source. Please try again later.',None
     if job.get('cancel'):raise InterruptedError()
     if not found and job.get('_photoUnavailable'):
+        if year is not None:
+            return f'The photo service was unavailable. I couldn’t verify a photo taken in {year}. Please try again later.',None
         return 'The photo service didn’t return a usable response. Please try again later.',None
+    if year is not None and (not found or found.year!=year):
+        return f'I couldn’t verify a public photo of that subject taken in {year}. Try a different year or attach a photo.',None
     if not found or found.mime not in ('image/jpeg','image/png') or not evidence._public_url(found.source):
         return 'I couldn’t verify a public photo for that name. Can you give a fuller name or a more specific spelling?',None
     label=caption(found.title,110) or caption(subject,110)
+    if year is not None:label+=' · Taken in '+str(year)
     credit=caption(found.credit,145)
     answer=label+' · [Source](<'+found.source+'>)'
     if credit:answer+=' · '+credit

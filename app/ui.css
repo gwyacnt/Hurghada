@@ -417,3 +417,40 @@ body:not(.show-thinking) .thinking-details{display:none}
 }
 @media(max-width:360px){.info-tabs{gap:6px;padding:0 11px}.info-tabs button{font-size:12px}}
 @media(prefers-reduced-motion:reduce){.chat-status.running,#messages .located .meta{animation:none}}
+
+/* Task progress stays available even when the optional activity log is hidden. */
+.workflow-card{width:min(100%,560px);min-width:0;margin:0 0 12px;color:var(--sub);font-size:14px}
+.workflow-card>summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:36px;width:fit-content;max-width:100%;cursor:pointer;color:var(--dim);border-radius:8px}
+.workflow-card>summary::-webkit-details-marker{display:none}
+.workflow-card>summary:hover,.workflow-card>summary:focus-visible{color:var(--ink)}
+.workflow-card>summary:focus-visible{outline:2px solid var(--dot-blue);outline-offset:3px}
+.workflow-card>summary i,.workflow-card>summary svg{width:16px;height:16px}
+.workflow-card>summary i:last-child{transform:rotate(-90deg)}
+.workflow-card[open]>summary i:last-child{transform:none}
+.workflow-card[open]>summary .workflow-title{color:var(--ink)}
+.workflow-title{font-weight:550;min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.workflow-card>summary small,.workflow-step>small{font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap;flex:none}
+.workflow-list{list-style:none;padding:0;margin:0;min-width:0;line-height:1.5}
+.workflow-card>.workflow-list{margin-top:5px;border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.workflow-step{display:flex;align-items:flex-start;gap:10px;position:relative;min-width:0}
+.workflow-step:not(:last-child){padding-bottom:14px}
+.workflow-step:not(:last-child)::after{content:'';position:absolute;left:8px;inset-block:23px 1px;border-left:1px solid var(--border)}
+.workflow-step>small{padding-top:2px}
+.workflow-text{min-width:0;overflow-wrap:anywhere;flex:1}
+.workflow-text small{display:block;color:var(--dim);font-size:12px;margin-top:1px}
+.workflow-mark{flex:none;display:grid;place-items:center;width:17px;height:17px;margin-top:2px;border-radius:50%;color:var(--sub)}
+.workflow-mark i,.workflow-mark svg{width:13px;height:13px;stroke-width:2.4}
+.workflow-step[data-status=done] .workflow-mark{background:var(--active);color:var(--primary)}
+.workflow-step[data-status=running] .workflow-mark{border:2px solid var(--border);border-right-color:var(--primary);border-top-color:var(--primary);animation:chatspin 1s linear infinite}
+.workflow-step[data-status=running] .workflow-text>span{font-weight:550;color:var(--ink)}
+.workflow-step:is([data-status=pending],[data-status=skipped],[data-status=cancelled]){color:var(--dim)}
+.workflow-step:is([data-status=pending],[data-status=skipped]) .workflow-mark::before{content:'';width:8px;height:8px;border:1px solid var(--dim);border-radius:50%}
+.workflow-step[data-status=skipped] .workflow-mark::before{border-style:dashed}
+.workflow-step[data-status=failed] :is(.workflow-mark,.workflow-text>span,small),.workflow-card.has-error>summary .workflow-title{color:var(--danger)}
+#panelLog>.workflow-list{margin-bottom:15px}
+@media(max-width:550px){
+ .workflow-card>summary{min-height:42px;gap:7px}
+ .workflow-card>.workflow-list{padding:12px}
+ .workflow-step{gap:8px}
+}
+@media(prefers-reduced-motion:reduce){.workflow-step[data-status=running] .workflow-mark{animation:none}}

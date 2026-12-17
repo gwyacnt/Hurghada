@@ -47,7 +47,9 @@ const shapeOf=trace=>mediaShapes.find(([key])=>key===trace?.videoShape)?.[0]||'l
 let videoShape='',pictureShape='',mediaJob='',stoppingJob=false;
 let editSelection=null;
 let renderDraft=null,mediaReview=null;
-const jobType=info=>info?.video?'video':info?.picture?'image':'';
+// User turns store the plan. Saved assistant turns store the execution trace.
+const compoundWorkflow=trace=>!!trace?.workflow?.compound||trace?.workflowPlan?.steps?.length>1;
+const jobType=info=>info?.workflowPlan&&compoundWorkflow(info)?'':info?.video?'video':info?.picture?'image':'';
 const imageShape=()=>pictureShape&&pictureShape!=='auto'?pictureShape:hasImage()?'auto':'square';
 const mediaReady=()=>!!mediaJob||!!videoShape&&hasRenderer('video',hasImage())||picture&&hasRenderer('picture',hasImage());
 let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=false,job='',currentAudio=null,recorder=null,toastTimer,queryCounter=0,detailCounter=0,mode='general',tools=true,isMissing=false;
@@ -470,8 +472,74 @@ function elapsedText(value){
  const t=Math.max(0,Math.floor(value||0));
  return t<60?t+'s':Math.floor(t/60)+'m '+String(t%60).padStart(2,'0')+'s'
 }
-function timeline(trace,running=false){
+// Workflow progress is public execution state. Keep it visible independently
+// of the optional activity log, and never inject model or tool HTML here.
+function workflowSteps(trace){
+ const steps=trace?.workflow?.steps;
+ return Array.isArray(steps)?steps.filter(s=>s&&typeof s.label==='string'&&s.label.trim()):[]
+}
+function workflowFailure(steps){return steps.find(s=>s.status==='failed'||s.status==='cancelled')}
+function workflowList(steps,stage=''){
+ const list=el('ol','workflow-list');
+ list.setAttribute('aria-label','Task progress');
+ for(const s of steps){
+  const state=['running','done','failed','skipped','cancelled'].includes(s.status)?s.status:'pending';
+  const li=el('li','workflow-step'),marker=el('span','workflow-mark'),text=box('workflow-text');
+  li.dataset.status=state;
+  marker.setAttribute('role','img');
+  marker.setAttribute('aria-label',({running:'In progress',done:'Completed',failed:'Failed',skipped:'Skipped',cancelled:'Stopped',pending:'Waiting'})[state]);
+  if(state==='done'||state==='failed'||state==='cancelled')marker.append(icon(state==='done'?'check':'x'));
+  const name=el('span','',s.label);name.dir='auto';text.append(name);
+  const note=[s.model,s.detail,state==='running'&&stage!=='Working'?stage:''].filter(v=>typeof v==='string'&&v.trim()&&v!==s.label);
+  if(note.length)text.append(small([...new Set(note)].join(' · ')));
+  const elapsed=state==='running'&&Number.isFinite(s.started)&&s.started>0?Date.now()/1000-s.started:s.seconds;
+  const time=small(['failed','cancelled','skipped'].includes(state)?marker.getAttribute('aria-label'):
+   Number.isFinite(elapsed)&&state!=='pending'?elapsedText(elapsed):'');
+  li.append(marker,text,time);list.append(li)
+ }
+ return list
+}
+function workflowCard(trace,live=false,card=null){
+ const steps=workflowSteps(trace);
+ if(!steps.length){card?.remove();return null}
+ const failed=workflowFailure(steps),active=steps.find(s=>s.status==='running');
+ if(!card){
+  card=el('details','workflow-card');
+  const summary=el('summary'),label=el('span','workflow-title');
+  label.setAttribute('role','status');
+  summary.append(icon('outline'),label,small(''),icon('down'));
+  card.append(summary);card.open=live||!!failed
+ }
+ const stopping=live&&stoppingJob;
+ const done=steps.filter(s=>s.status==='done').length;
+ const status=stopping?'Stopping…':live?active?.label||trace.stage||'Working…':
+  failed?(failed.status==='failed'?'Failed':'Stopped')+' at step '+(steps.indexOf(failed)+1):
+  done===steps.length?done+(done===1?' step completed':' steps completed'):done+' of '+steps.length+' steps completed';
+ const title=card.querySelector('.workflow-title');
+ if(title.textContent!==status)title.textContent=status;
+ card.classList.toggle('has-error',!!failed);
+ const first=steps.find(s=>Number.isFinite(s.started)&&s.started>0);
+ const elapsed=live&&first?Date.now()/1000-first.started:trace.seconds;
+ const count=live&&active&&steps.length>1?(steps.indexOf(active)+1)+' / '+steps.length:'';
+ const timing=[count,Number.isFinite(elapsed)?elapsedText(elapsed):''].filter(Boolean).join(' · ');
+ const meta=card.querySelector('summary small');
+ if(meta.textContent!==timing)meta.textContent=timing;
+ const stage=live&&!stopping?trace.stage:'';
+ const key=JSON.stringify([steps,stage]);
+ if(card._stepsKey!==key){
+  card._stepsKey=key;
+  const list=workflowList(steps,stage),old=card.querySelector('ol');
+  if(old)old.replaceWith(list);else card.append(list)
+ }else if(active&&Number.isFinite(active.started)&&active.started>0){
+  const time=card.querySelector('[data-status="running"]>small'),clock=elapsedText(Date.now()/1000-active.started);
+  if(time&&time.textContent!==clock)time.textContent=clock
+ }
+ return card
+}
+function timeline(trace,running=false,showWorkflow=false){
  const wrap=el('div','work-log');
+ const steps=showWorkflow?workflowSteps(trace):[];
+ if(steps.length)wrap.append(workflowList(steps,running?trace.stage:''));
  const entries=Array.isArray(trace.activity)?trace.activity:[];
  if(entries.length){
   const list=el('ol','steps');
@@ -493,7 +561,7 @@ function timeline(trace,running=false){
  if(!wrap.childNodes.length)wrap.append(small(running?'Waiting for the first update…':'No step history was saved for this reply.'));
  return wrap
 }
-function hasActivity(trace){return !!(trace?.activity?.length||trace?.usage||trace?.tools?.length||trace?.seconds)}
+function hasActivity(trace){return !!(workflowSteps(trace).length||trace?.activity?.length||trace?.usage||trace?.tools?.length||trace?.seconds)}
 function thinkingDetails(trace,running=false){
  const details=el('details','thinking-details'),summary=el('summary');
  summary.append(icon('activity'),el('span','',running?'Working…':'Response activity'+(trace.seconds!=null?' · '+elapsedText(trace.seconds):'')),icon('down'));
@@ -521,7 +589,7 @@ function activityPanel(root){
  const label=m?'Response activity':'In progress';
  root.append(infoHeading(label));
  if(m)root.append(el('div','info-model',[tr.model,tr.seconds!=null?elapsedText(tr.seconds):'',date(m.created,true)].filter(Boolean).join(' · ')));
- const log=timeline(tr,!m);log.id='panelLog';root.append(log);
+ const log=timeline(tr,!m,true);log.id='panelLog';root.append(log);
  if(m){
   if(Number.isFinite(tr.usage?.input)&&Number.isFinite(tr.usage?.output))root.append(el('div','token-totals',fmt(tr.usage.input)+' tokens in · '+fmt(tr.usage.output)+' out'));
   root.append(panelRow('Jump to reply','arrow',()=>goToTurn(m.id)))
@@ -543,16 +611,17 @@ function repaintPanel(reset=false){
 }
 function setLiveActivity(j){
  const events=j.activity||[],last=events.at(-1);
- const next=[j.chat,j.user,events.length,last?.at,last?.label,j.usage?.reasoning,j.web?.rounds,j.web?.pagesRead].join('|');
+ const next=[j.chat,j.user,events.length,last?.at,last?.label,j.usage?.reasoning,j.web?.rounds,j.web?.pagesRead,
+  j.workflow&&JSON.stringify([j.workflow.steps,j.stage,Math.floor(Date.now()/1000)])].join('|');
  if(next===activityKey)return;
  const first=!liveTurn;
  activityKey=next;
- liveTurn={chat:j.chat,user:j.user,activity:events,usage:j.usage,web:{rounds:j.web?.rounds,pagesRead:j.web?.pagesRead}};
+ liveTurn={chat:j.chat,user:j.user,workflow:j.workflow,stage:j.stage,activity:events,usage:j.usage,web:{rounds:j.web?.rounds,pagesRead:j.web?.pagesRead}};
  if(!liveHere())return;
  if(first){activityId='';if(infoTab==='activity'){repaintPanel(true);return}}
  if(!$('chatInfo').hidden&&infoTab==='activity'&&!activityId){
   const old=$('panelLog');
-  if(old){const log=timeline(liveTurn,true);log.id='panelLog';old.replaceWith(log)}else repaintPanel()
+  if(old){const log=timeline(liveTurn,true,true);log.id='panelLog';old.replaceWith(log)}else repaintPanel()
  }
 }
 $('thinkingToggle').onclick=async()=>{
@@ -643,7 +712,7 @@ function videoCard(a,m){
  const save=dl(a,'attachment');
  save.querySelector('span').textContent='Save MP4';
  const actions=box('line video-actions',save);
- const original=m?.trace?.video&&chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
+ const original=m?.trace?.video&&!compoundWorkflow(m.trace)&&chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
  if(original?.content)actions.append(button('Reuse prompt',()=>videoMode(original),'','write'));
  actions.append(button('Ask about video',async()=>{
   if(isMissing)await fresh(false);
@@ -669,7 +738,7 @@ function showFiles(node,assets,m){
   if(['image/png','image/jpeg','image/webp','image/gif'].includes(a.mime)){
    const img=el('img','preview');img.loading='lazy';img.src=fileURL(a,'',true);img.alt=a.name;
    const actions=box('line image-actions',link,add);
-   const original=m?.role==='assistant'&&m.trace?.picture&&!m.trace?.photoLookup&&chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
+   const original=m?.role==='assistant'&&m.trace?.picture&&!m.trace?.photoLookup&&!compoundWorkflow(m.trace)&&chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
    if(original?.content)actions.append(button('Reuse prompt',()=>selectMedia('picture',{original}),'','write'));
    const preview=button('',()=>previewImage(file),'open-image');
    preview.append(img);preview.setAttribute('aria-label','View image, select an area or mark an edit location');
@@ -725,8 +794,12 @@ function addTurn(m){
  let body=el('div','body');body.dir='auto';if(m.html&&!isUser){body.innerHTML=m.html;for(let a of body.querySelectorAll('a')){if(!/^https?:\/\//i.test(a.getAttribute('href')||''))a.removeAttribute('href');a.rel='noreferrer noopener'}}else{body.textContent=m.content;body.classList.add('plain')}
  if(m.trace?.addressNotice)n.append(el('div','statusline',m.trace.addressNotice));
  if(m.privilegeNotice)n.append(el('div','statusline warning',m.privilegeNotice));
- if(m.role==='assistant'&&hasActivity(m.trace))n.append(thinkingDetails(m.trace));
- const photoFirst=m.role==='assistant'&&m.trace?.photoLookup===true&&m.attachments?.length;
+ if(m.role==='assistant'&&hasActivity(m.trace)){
+  const card=workflowCard(m.trace);
+  if(card)n.append(card);
+  if(!card||m.trace.activity?.length)n.append(thinkingDetails(m.trace))
+ }
+ const photoFirst=m.role==='assistant'&&m.trace?.photoLookup===true&&!compoundWorkflow(m.trace)&&m.attachments?.length;
  if(photoFirst){showFiles(n,m.attachments,m);body.classList.add('photo-caption')}
  n.append(body);
  if(!isUser&&m.trace?.team){const report=agentReport(m.trace.team);if(report)n.append(report)}
@@ -750,8 +823,8 @@ function addTurn(m){
  }
  const actions=box('actions',action('copy','Copy message',()=>copyText(m.content)),action('volume','Read aloud',e=>speech(m,e.currentTarget)),action('download','Save as a document',()=>docPanel(m)),action('branch','Continue from here',()=>openChat(chat.id,m.id)));
  if(isUser){
-  if(m.trace?.video||m.trace?.picture)actions.append(button('Edit prompt',()=>selectMedia(m.trace.video?'video':'picture',{original:m}),'','write'));
-  actions.append(action('retry',m.trace?.video?'Generate another video':m.trace?.picture?'Generate another image':'Generate another answer',()=>send(m.id)))
+  if((m.trace?.video||m.trace?.picture)&&!compoundWorkflow(m.trace))actions.append(button('Edit prompt',()=>selectMedia(m.trace.video?'video':'picture',{original:m}),'','write'));
+  actions.append(action('retry',compoundWorkflow(m.trace)?'Run request again':m.trace?.video?'Generate another video':m.trace?.picture?'Generate another image':'Generate another answer',()=>send(m.id)))
  }
  const web=m.trace?.web;
  if(!isUser&&web){
@@ -789,7 +862,18 @@ function addTurn(m){
   }
   n.append(recovery)
  }
+ if(m.invalidToolReply&&m.parent_id){
+  const original=chat?.messages.find(x=>x.id===m.parent_id&&x.role==='user');
+  if(original)actions.append(button('Review original request',()=>{
+   if(job||recorder||uploadsInFlight||voicePending||draft.value.trim()||files.length||sources||picture||videoShape){
+    notify('Finish or clear your current draft before restoring this request.');return
+   }
+   draft.value=original.content;fit();draft.focus();
+   if(original.attachments?.length)notify('Check the text and attach the source files again before sending.')
+  },'','write'))
+ }
  if(m.role==='assistant'&&hasActivity(m.trace)){
+  if(m.parent_id&&workflowFailure(workflowSteps(m.trace)))actions.append(button('Try again',()=>send(m.parent_id),'','retry'));
   actions.append(action('activity','View response activity',()=>openInfo('activity',m.id)))
  }
  if(m.trace?.usage){let u=m.trace.usage,usage=el('span','',fmt(u.input)+' in · '+fmt(u.output)+' out'+(u.reasoning?' ('+fmt(u.reasoning)+' reasoning)':''));usage.title='Model tokens across '+u.requests+' request(s), including instructions, chat context and tools.'+(m.trace.effort?' Reasoning level '+m.trace.effort+'.':'')+(u.reasoning?' Output includes '+fmt(u.reasoning)+' reasoning tokens.':'');actions.append(usage)}
@@ -810,7 +894,7 @@ async function openChat(id,leaf=null,keep=false){
  if(chat.conversation_files?.length){let a=box('statusline','Conversation files');showFiles(a,chat.conversation_files);frag.append(a)}
  for(let m of chat.messages)frag.append(addTurn(m));
  const last=chat.messages.at(-1);
- if(last?.role==='user'&&!job)frag.append(box('statusline',last.trace?.video?'No video was saved on this branch. ':'This message has no saved answer on this branch. ',button(last.trace?.video?'Create video':'Get an answer',()=>send(chat.leaf),'click')));
+ if(last?.role==='user'&&!job&&!data.running)frag.append(box('statusline',last.trace?.video?'No video was saved on this branch. ':'This message has no saved answer on this branch. ',button(last.trace?.video?'Create video':'Get an answer',()=>send(chat.leaf),'click')));
  if(chat.coverage&&['recent','partial'].includes(chat.coverage.status)){let note=box('statusline','Recent history only · earlier turns or attachments may be missing. ',button('Import full export',()=>historyPanel(),'click'));frag.prepend(note)}
  $('messages').append(frag);resetPanel();scrollEnd();requestAnimationFrame(()=>{scrollEnd();scheduleRead()});
  if(!modal.open&&!panelCoversChat())draft.focus();
@@ -1036,8 +1120,9 @@ async function send(retry=null,continuation=null,textOnly=false){
  // A retry belongs to the saved user turn. Never include a different draft in its request.
  const original=retry&&chat?.messages.find(m=>m.id===retry&&m.role==='user');
  if(retry&&!original){notify('Reopen the original message to try again.');return}
- const shape=reuse?(original?.trace?.video?shapeOf(original.trace):''):videoShape;
- const image=!shape&&(reuse?!!original?.trace?.picture:picture),media=!!shape||image;
+ const compound=compoundWorkflow(original?.trace);
+ const shape=reuse?(!compound&&original?.trace?.video?shapeOf(original.trace):''):videoShape;
+ const image=!shape&&(reuse?!compound&&!!original?.trace?.picture:picture),media=!!shape||image;
  if(shape&&!hasRenderer('video',reuse?!!original?.trace?.sourceImage:hasImage(),reuse?1:files.length)){notify('The local video generator is unavailable. Your draft is unchanged.');return}
  if(!reuse&&media){
   if(!draft.value.trim()){notify('Describe what to create first.');return}
@@ -1119,13 +1204,13 @@ function makePromptReview(id,j){
 }
 async function follow(id){
  job=id;updateSend();
- let target,body,label,elapsed,work,workKey='',seen=0,lastTeam='';
+ let target,body,label,elapsed,work,flow,workKey='',seen=0,lastTeam='';
  const retired=new Set();
  const started=Date.now();
  while(true){
   let j;
   try{j=await post('job',{id})}catch(e){clearJob();throw e}
-  if(jobType(j)&&!mediaJob){mediaJob=jobType(j);target?.remove();target=null;updateSend()}
+  if(jobType(j)&&jobType(j)!==mediaJob){mediaJob=jobType(j);updateSend()}
   if(j.done){
    const resultType=mediaJob;
    const watching=infoTab==='activity'&&liveHere()&&!activityId;
@@ -1146,7 +1231,9 @@ async function follow(id){
     &&typeof question.original==='string'&&typeof question.proposed==='string'){
    mediaReview=makePromptReview(id,j);updateSend()
   }
+  if(chat?.id===j.chat&&chat.leaf===j.user)flow=workflowCard(j,true,flow);
   if(chat?.id===j.chat&&chat.leaf===j.user&&mediaReview&&!mediaReview.accepted){
+   if(flow&&flow.parentNode!==mediaReview.node)mediaReview.node.prepend(flow);
    if(!mediaReview.node.isConnected){
     target?.remove();target=null;
     $('messages').append(mediaReview.node);scrollEnd();
@@ -1154,9 +1241,13 @@ async function follow(id){
    }
   }else if(chat?.id===j.chat&&chat.leaf===j.user){
    let stick=view.scrollHeight-view.scrollTop-view.clientHeight<130;
-   if(!target?.isConnected){
-    target=el('article','turn assistant');label=el('div','meta');
-    if(mediaJob){
+   // The planner can add steps and switch renderers after the first poll.
+   // Preserve the user's disclosure state and the live approval editor.
+   const standalone=mediaJob&&!flow?mediaJob:'';
+   if(!target?.isConnected||target.dataset.media!==standalone){
+    target?.remove();target=el('article','turn assistant');target.dataset.media=standalone;
+    label=el('div','meta');
+    if(standalone){
      const progress=el('progress');progress.setAttribute('aria-label','Creating '+mediaJob);
      label.setAttribute('role','status');elapsed=el('span','video-elapsed');
      target.append(box('media-progress',box('line',icon(mediaJob),label,elapsed),progress))
@@ -1166,13 +1257,16 @@ async function follow(id){
     }
     $('messages').append(target);stick=true
    }
+   if(flow&&flow.parentNode!==target)target.prepend(flow);
+   label.hidden=!!flow;
    const status=stoppingJob?'Stopping…':(j.stage||(mediaJob?'Creating '+mediaJob:'Generating'))+'…';
    if(label.textContent!==status)label.textContent=status;
-   if(mediaJob){
+   if(standalone){
     const seconds=Math.floor((Date.now()-started)/1000);
     elapsed.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
    }else{
-    if(work&&workKey!==activityKey){
+    work.hidden=!!flow&&!j.activity?.length;
+    if(!work.hidden&&workKey!==activityKey){
      workKey=activityKey;
      work.querySelector('.work-log').replaceWith(timeline(j,true))
     }

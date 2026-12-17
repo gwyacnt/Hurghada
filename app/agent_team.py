@@ -1,8 +1,9 @@
 """Bounded local delegation. Only the main chat can use the app's action tools.
 
 Each worker gets a fresh local request. It can ask once for an in-memory lookup or
-arithmetic operation. No model-selected paths, URLs, code, permissions or roles
-are ever dispatched. Only progress and metered usage enter the chat trace.
+arithmetic operation. Only app-defined specialties are available. No model-selected
+paths, URLs, code or permissions are ever dispatched. Only public progress and
+metered usage enter the chat trace.
 """
 import ast
 import json
@@ -10,6 +11,8 @@ import operator
 import re
 from decimal import Decimal, DecimalException, localcontext
 
+import features as f
+from intake import EXPERTS
 import online_research
 
 
@@ -152,7 +155,7 @@ def _source(index, row, limit):
 def _worker(job, role, task, request, text, rows, files, tools):
     payload = dict(request, assignment=task)
     if text and (not files or len(text)>2400):
-        payload['supplied_text'] = _context(text, task)
+        payload['supplied_text'] = _context(text, request['request']+' '+task)
     if files:
         payload['attachments'] = [
             {'index': i, 'name':name, 'excerpt':_clip(excerpt, min(900, 2400//len(files)))}
@@ -161,7 +164,7 @@ def _worker(job, role, task, request, text, rows, files, tools):
         payload['sources'] = [_source(i, row, 360) for i, row in enumerate(rows, 1)]
     options = {}
     if tools:
-        if role['role'] == 'Analyst':
+        if role['role'] in ('Analyst', EXPERTS['data'][0]):
             options['calculate'] = 'decimal arithmetic expression with + - * / and parentheses'
         if text:
             options['find'] = 'literal phrase to locate in the supplied text or attachment excerpts'
@@ -169,7 +172,8 @@ def _worker(job, role, task, request, text, rows, files, tools):
             options['source'] = 'integer source index to inspect more closely'
         if files:
             options['attachment'] = 'integer attachment index to read more of its text preview'
-    instruction = _WORK
+    brief = _WORK + ' Your assigned role is ' + role['role'] + '.'
+    instruction = brief
     if options:
         instruction += (' If useful, instead of findings request ONE tool as a JSON object with one '
                         'key and its argument. Allowed keys and argument types: ' + json.dumps(options))
@@ -183,7 +187,7 @@ def _worker(job, role, task, request, text, rows, files, tools):
         role['tools'].append(name)
         payload['observation'] = {'tool': name, 'argument': value,
                                   'result': _lookup(name, value, text, rows, files)}
-        raw = _meter(job, role, _WORK + ' No more tools are available. Return findings as plain text.',
+        raw = _meter(job, role, brief + ' No more tools are available. Return findings as plain text.',
                      payload, 1280)
     if not raw or _object(raw):
         return ''
@@ -200,11 +204,28 @@ def prepare(body, d, job, pref):
     message = body['messages'][-1]
     if message.get('role') != 'user' or not isinstance(message.get('content'), str):
         return
-    question = (job.get('_research_question') or d.get('text') or message['content'].split('\n\n',1)[0]).strip()
+    question = (job.get('_research_question') or d.get('_localImageText') or d.get('text')
+                or message['content'].split('\n\n',1)[0]).strip()
     if not question:
         return
+    # Intake may select specialties, never worker instructions or tool names.
+    selected = d.get('_experts')
+    experts = []
+    if isinstance(selected, list):
+        ids = dict.fromkeys(k for k in selected if isinstance(k, str) and k in EXPERTS)
+        experts = [EXPERTS[k] for k in list(ids)[:3]]
+    if len(experts) == 1:
+        name, focus = experts[0]
+        system = body['messages'][0]
+        if system.get('role') == 'system' and isinstance(system.get('content'), str):
+            body['messages'][0] = dict(system, content=system['content']+'\n'+focus)
+            job['_answerRole'] = name
+        # A single focus guides the answer directly. Forced delegation still
+        # requests independent checks even when intake selected just one role.
+        if mode == 'auto':
+            return
     rows = job.get('sources') or []
-    if (mode == 'auto' and len(question) < 170 and question.count('?') + question.count('？') < 2
+    if (mode == 'auto' and not experts and len(question) < 170 and question.count('?') + question.count('？') < 2
             and question.count('\n') < 3 and not (len(rows) >= 3 and len(question) >= 70)
             and len(files) < 2):
         return
@@ -221,23 +242,37 @@ def prepare(body, d, job, pref):
         request['attachments'] = [name for name,_ in files]
     tools = d.get('tools', pref.get('tools', True)) is True
     try:
-        tasks = _tasks(job, request, mode)
-        if not tasks:
-            team['status'] = team['agents'][0]['status']
-            return
+        if len(experts) >= 2:
+            assignments = [(name, focus, name) for name, focus in experts]
+        else:
+            tasks = _tasks(job, request, mode)
+            if not tasks:
+                team['status'] = team['agents'][0]['status']
+                return
+            assignments = zip(('Analyst', 'Reviewer'), tasks,
+                              ('Analyzing the first assignment', 'Checking the second assignment'))
         team['status'] = 'working'
         findings = []
-        for name, task, stage in zip(('Analyst', 'Reviewer'), tasks,
-                                     ('Analyzing the first assignment', 'Checking the second assignment')):
+        flow = job.get('_progress')
+        for name, task, stage in assignments:
             _check(job)
+            if flow:
+                flow.begin('expert', f.config()['name'], label=name)
             role = _role(job, name, stage)
             try:
                 result = _worker(job, role, task, request, text, rows, files, tools)
             except InterruptedError:
+                if flow:
+                    flow.end('cancelled')
                 raise
             except Exception:
                 result = ''
             role['status'] = 'complete' if result else 'fallback'
+            if flow:
+                if result:
+                    flow.end()
+                else:
+                    flow.end('skipped', detail='No usable findings')
             if result:
                 findings.append({'assignment':task, 'findings':result})
         if findings:

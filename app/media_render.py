@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import fcntl
 import math
 import os
@@ -12,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from PIL import Image, ImageDraw, ImageOps
@@ -135,6 +137,54 @@ def validate_prompt(prompt):
         raise ValueError('Remove inline image, embedding or LoRA tags. Use attachments and the model menu instead.')
 
 
+_BATCH = ContextVar('render_batch', default=None)
+
+
+@contextlib.contextmanager
+def batch(notify, job):
+    """Keep the inference gate across consecutive renders in one worker."""
+    check(job)
+    owner = _BATCH.get()
+    # A copied context may outlive its original gate. Never reuse that lease
+    # or allow a separate job/thread to bypass the process-wide file lock.
+    if owner is not None and not owner[1].closed:
+        if owner[0] is not job or owner[2] != threading.get_ident():
+            raise ValueError('Another task is using the model. Try again when it finishes.')
+        yield
+        check(job)
+        return
+    active = f.service('is-active')
+    if active:
+        notify('Making room on the GPU…')
+        check(job)
+    try:
+        # The resident model holds a shared lock until it stops.
+        if active and not f.service('stop'):
+            raise ValueError('Could not pause the chat model. Please retry.')
+        with (f.DATA / 'inference.gate').open('a') as gate:
+            try:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError('Another task is using the model. Try again when it finishes.') from error
+            check(job)
+            token = _BATCH.set((job, gate, threading.get_ident()))
+            try:
+                yield
+                check(job)
+            finally:
+                _BATCH.reset(token)
+    finally:
+        if active:
+            try:
+                notify('Restoring your chat model…')
+            finally:
+                try:
+                    if not f.service('start'):
+                        job['restartWarning'] = True
+                except (OSError, subprocess.SubprocessError):
+                    job['restartWarning'] = True
+
+
 @contextlib.contextmanager
 def session(prompt, notify, job):
     validate_prompt(prompt)
@@ -145,28 +195,8 @@ def session(prompt, notify, job):
     with tempfile.TemporaryDirectory(dir=f.GENERATED, prefix='.render-') as name:
         temp = Path(name)
         (temp / 'prompt.txt').write_text(prompt.strip(), encoding='utf-8')
-        active = f.service('is-active')
-        if active:
-            notify('Making room on the GPU…')
-            if not f.service('stop'):
-                raise ValueError('Could not pause the chat model. Please retry.')
-        try:
-            with (f.DATA / 'inference.gate').open('a') as gate:
-                try:
-                    fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as error:
-                    raise ValueError('Another task is using the model. Try again when it finishes.') from error
-                check(job)
-                yield temp
-                check(job)
-        finally:
-            if active:
-                notify('Restoring your chat model…')
-                try:
-                    if not f.service('start'):
-                        job['restartWarning'] = True
-                except (OSError, subprocess.SubprocessError):
-                    job['restartWarning'] = True
+        with batch(notify, job):
+            yield temp
 
 
 def _sampling_step(tail, total, previous):

@@ -60,6 +60,83 @@ async function setupSample(){
 }
 """
 SCENARIO=r"""
+async function exerciseWorkflow(){
+ const api=post,base={chat:'a',user:'task'},now=Date.now()/1000;
+ const plan={id:'one',label:'Plan the request',model:'Local assistant',started:now-70,status:'running'};
+ const image={id:'two',label:'Edit two images',model:'Image editor',started:now-62,status:'running'};
+ const clip={id:'three',label:'Make a clip',model:'Video renderer',status:'pending'};
+ const steps=[{...plan,status:'done',seconds:8},image,clip];
+ const wf=steps=>({compound:true,steps});
+ const prompt={id:'task',role:'user',content:'Combine the pictures and animate the result',created:1640995400};
+ const still={id:'output1',mime:'image/png',name:'Still.png',available:true};
+ const video={id:'output2',mime:'video/mp4',name:'Clip.mp4',available:true};
+ prompt.trace={picture:true,video:true,workflowPlan:{steps:['edit','animate']}};
+ demoTurns.push(prompt);
+ job='work';await openChat('a','task');openInfo('activity');
+ let count=0,card;
+ post=async(key,d)=>{
+  if(key!=='job')return api(key,d);
+  if(count++===0)return {...base,stage:'Planning',workflow:wf([plan])};
+  if(count===2){
+   card=$('messages').querySelector('.workflow-card');
+   check(card?.open&&card.offsetHeight&&!sampleState.preferences.showThinking,'live steps independent of thinking setting');
+   check(card.querySelector('.workflow-title').textContent===plan.label,'initial planning progress');
+   card.querySelector('summary').click();
+   return {...base,picture:true,stage:'Rendering · step 3 of 8',workflow:wf(steps)}
+  }
+  if(count===3){
+   check(card.isConnected&&!card.open&&card.querySelectorAll('li').length===3,'keep disclosure when plan expands');
+   check(card.textContent.includes('Image editor')&&card.textContent.includes('step 3 of 8'),'current model and progress');
+   check(card.textContent.includes('1m ')&&card.textContent.includes('8s'),'live and completed times');
+   check($('panelLog')?.querySelectorAll('.workflow-step').length===3,'live activity panel');
+   card.querySelector('summary').click();
+   return {...base,video:true,stage:'Encoding',workflow:wf([steps[0],{...image,status:'done',seconds:62},
+    {...clip,status:'running',started:now,detail:'<b>Preview</b> '+('longword'.repeat(10))}])}
+  }
+  check(card.open&&card.querySelector('[data-status="running"]').textContent.includes('Encoding'),'image to video transition');
+  check(!card.querySelector('b')&&card.textContent.includes('<b>Preview</b>'),'model text stays inert');
+  check(card.scrollWidth<=card.clientWidth+1&&$('panelLog').scrollWidth<=$('panelLog').clientWidth+1,'long step fits both views');
+  check($('send').classList.contains('stop')&&!$('send').disabled&&mediaJob==='video','stop control follows transition');
+  const trace={workflow:wf(steps.map(s=>({...s,status:'done',seconds:20}))),picture:true,video:true,seconds:60};
+  demoTurns.push({id:'complete',parent_id:'task',role:'assistant',content:'The still and clip are ready.',trace,attachments:[still,video]});
+  return {...base,done:true,reply:'complete'}
+ };
+ await follow('work');post=api;
+ const result=$('messages').querySelector('[data-id="complete"]');
+ const saved=result.querySelector('.workflow-card');
+ check(!$('messages').querySelector('[data-id="task"]').textContent.includes('Edit prompt'),'no single-render edit for compound prompt');
+ check(saved&&!saved.open&&saved.textContent.includes('3 steps completed')&&saved.textContent.includes('1m 00s'),'saved summary');
+ check(result.querySelector('.video-card')&&result.querySelector('.image-card')&&!result.textContent.includes('Reuse prompt'),'independent workflow outputs');
+ check($('panelLog')?.querySelectorAll('.workflow-step').length===3,'saved steps available in activity panel');
+ closeInfo();
+ saved.querySelector('summary').click();
+ check(saved.open&&saved.querySelectorAll('[data-status="done"]').length===3,'review saved steps');
+ const failure={id:'partial',parent_id:'task',role:'assistant',content:'The photo is ready. The clip failed.',attachments:[still],
+   trace:{workflow:wf([steps[0],{...image,status:'failed',detail:'Could not finish'}, {...clip,status:'skipped'}])}};
+ demoTurns.push(failure);await openChat('a','partial');
+ const partial=$('messages').querySelector('[data-id="partial"]');
+ check(partial.querySelector('.workflow-card').open&&partial.textContent.includes('Failed at step 2')&&partial.textContent.includes('Skipped'),'failed and skipped steps');
+ check(partial.querySelector('.image-card'),'partial result still available');
+ const again=[...partial.querySelectorAll('button')].find(b=>b.textContent==='Try again');
+ let retry;
+ post=async(k,d)=>{
+  if(k==='send'){retry=d;return {...base,job:'retry'}}
+  if(k==='job')return {...base,done:true,reply:'complete'};
+  return api(k,d)
+ };
+ draft.value='A different draft';fit();await again.onclick();post=api;
+ check(retry.retry==='task'&&retry.files.length===0&&!retry.text&&draft.value==='A different draft','retry targets original turn only');
+ check(!retry.video&&!retry.picture,'retry runs the plan instead of forcing one renderer');
+ prompt.trace={picture:true,workflowPlan:{steps:['edit']}};
+ demoTurns.push({...failure,id:'single',content:'Done',trace:{picture:true,workflow:{compound:false,steps:[{...image,status:'done',seconds:2}]}}});
+ await openChat('a','single');
+ check($('messages').querySelector('[data-id="single"]').textContent.includes('Reuse prompt'),'reuse preserved for single image result');
+ demoTurns.push({id:'invalid',role:'assistant',content:'Unexecuted tool request.',parent_id:'task',created:1640995480,invalidToolReply:true});
+ await openChat('a','invalid');
+ const restore=[...$('messages').querySelectorAll('[data-id="invalid"] button')].find(x=>x.textContent==='Review original request');
+ draft.value='Keep this draft';restore.click();check(draft.value==='Keep this draft','old action cannot overwrite draft');
+ draft.value='';restore.click();check(draft.value===prompt.content&&!job,'recovery restores plain text without execution')
+}
 async function exercise(){
  await setupSample();
  check($('footnote').textContent===''&&!$('footnote').offsetHeight,'general composer footnote');
@@ -150,6 +227,7 @@ async function exercise(){
  check(modal.open&&content.textContent.includes('Title without messages'),'confirm title only');
  $('confirmDelete').click();await wait(30);
  check(!titles.length&&!isMissing&&deletes.length===2,'remove only missing title');
+ await exerciseWorkflow();
  check(document.body.scrollWidth<=innerWidth+1,'no page overflow');
  return 'PASS'
 }
@@ -187,9 +265,10 @@ class ChatControls(unittest.TestCase):
                 win.show_all()
                 loop=GLib.MainLoop()
                 result=[]
-                def done(view,res,*_):
+                # WebKit can deliver several pending polls during the same GTK iteration.
+                def done(view,res,*_,result=result,loop=loop):
                     value=view.evaluate_javascript_finish(res).to_string()
-                    if value:
+                    if value and not result:
                         result.append(value)
                         loop.quit()
                 def poll():

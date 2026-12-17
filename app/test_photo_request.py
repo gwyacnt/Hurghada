@@ -57,6 +57,36 @@ class PhotoRequest(unittest.TestCase):
         self.assertNotIn('https://',answer)
         self.assertFalse(list((self.home/'uploads').iterdir()))
 
+    def test_capture_year_is_explicit_and_saved_with_credit(self):
+        from dataclasses import replace
+        self.lookup.return_value=replace(self.photo,year=2022)
+        job={'tools':[]}
+        d=dict(self.turn,text=self.turn['text']+' taken in 2022',_photoYear=2022)
+        answer,path=photo_request.retrieve(d,{'web':'on'},job)
+        self.lookup.assert_called_once_with('Example Place',job,year=2022)
+        self.assertEqual(job['web']['year'],2022)
+        self.assertIn('Taken in 2022',answer)
+        self.assertIn(self.photo.source,answer)
+        self.assertIn(self.photo.credit,answer)
+        self.assertEqual(path.read_bytes(),self.photo.data)
+
+    def test_missing_or_unverified_date_never_returns_an_unrelated_photo(self):
+        from dataclasses import replace
+        for year in (True, 2023, '2022', 22, 2022.0, '2022 | more'):
+            d=dict(self.turn,text=self.turn['text']+' taken in 2022',_photoYear=year)
+            answer,path=photo_request.retrieve(d,{'web':'on'},{'tools':[]})
+            self.assertIsNone(path)
+            self.assertIn('year',answer)
+        self.lookup.assert_not_called()
+        for result in (None,self.photo,replace(self.photo,year=2004)):
+            self.lookup.return_value=result
+            d=dict(self.turn,text=self.turn['text']+' taken in 2022',_photoYear=2022)
+            answer,path=photo_request.retrieve(d,{'web':'on'},{'tools':[]})
+            self.assertIsNone(path)
+            self.assertIn('2022',answer)
+            self.assertNotIn('https://',answer)
+        self.assertFalse(list((self.home/'uploads').iterdir()))
+
     def test_link_text_cannot_inject_another_site(self):
         bad='[link](https://bad.example/) <img src=x> *script*'
         self.lookup.return_value=photo_lookup.Photo(b'fixture','image/png',bad,self.photo.source,bad)

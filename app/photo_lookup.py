@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import date
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, HTTPResponse
 from io import BytesIO
@@ -29,6 +30,7 @@ class Photo:
     title: str
     source: str
     credit: str = ''
+    year: int | None = None
 
 
 _DATA = 'https://www.wikidata.org/w/api.php'
@@ -62,12 +64,19 @@ def _api(state, endpoint, **params):
     url = endpoint + '?' + urlencode(dict(params, format='json'))
     if endpoint not in (_DATA, _COMMONS) or not _public_url(url):
         raise ValueError
-    _, body = _fetch(url, state, types=('application/json',),
-                     limit=4_000_000 if 'props' in params else 256_000)
-    _check(state)
-    if not body:
-        raise ValueError
-    return json.loads(body)
+    while True:
+        _, body = _fetch(url, state, types=('application/json',),
+                         limit=4_000_000 if 'props' in params or 'pageids' in params else 256_000)
+        _check(state)
+        if not body:
+            raise ValueError
+        payload = json.loads(body)
+        if 'error' not in payload:
+            return payload
+        # The search index can signal a temporary failure inside HTTP 200.
+        if (payload['error'].get('code') not in ('cirrussearch-too-busy-error', 'maxlag', 'ratelimited')
+                or not _retry_later(state)):
+            raise ValueError('Wikimedia query failed')
 
 
 def _values(entity, prop):
@@ -121,8 +130,9 @@ def _subject(name, state):
     for filename in _values(entities[qid], 'P18'):
         if (isinstance(filename, str) and len(filename) <= 255 and '/' not in filename
                 and re.search(r'\.(?:jpe?g|png)\Z', filename, re.I)):
-            return matches[qid]['text'], filename
-    return None
+            return matches[qid]['text'], filename, qid
+    # A subject without a lead image can still have dated Commons photos.
+    return matches[qid]['text'], None, qid
 
 
 def _thumbnail(name, info):
@@ -151,16 +161,80 @@ def _thumbnail(name, info):
     return parts._replace(query='', fragment='').geturl()
 
 
-def _metadata(filename, state):
-    result = _api(state, _COMMONS, action='query', titles='File:' + filename, prop='imageinfo',
-                  iiprop='url|mime|extmetadata', iiurlwidth=960, formatversion=2,
-                  iiextmetadatafilter='Artist|LicenseShortName|Attribution|Credit|ImageDescription')
-    page, = result['query']['pages']
+def _pages(state, year, **selector):
+    fields = 'Artist|LicenseShortName|Attribution|Credit|ImageDescription'
+    props = 'url|mime|extmetadata'
+    if year is not None:
+        fields += '|DateTimeOriginal'
+        props += '|metadata'
+    result = _api(state, _COMMONS, action='query', prop='imageinfo', iiprop=props,
+                  iiurlwidth=960, formatversion=2, iiextmetadatafilter=fields, **selector)
+    return result['query']['pages']
+
+
+def _capture_year(info):
+    # Never infer the capture date from a filename, a description, the upload
+    # timestamp or a file modification date. Skip contradictory originals.
+    originals = [m.get('value') for m in info.get('metadata', []) if m.get('name') == 'DateTimeOriginal']
+    originals.append(info.get('extmetadata', {}).get('DateTimeOriginal', {}).get('value'))
+    years = set()
+    for raw in originals:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        match = re.fullmatch(r'(\d{4})(?:[-:](\d\d)(?:[-:](\d\d)(?:[ T]\d\d:\d\d(?::\d\d)?'
+                             r'(?:Z|[+-]\d\d:\d\d)?)?)?)?', raw.strip())
+        if not match:
+            continue
+        try:
+            years.add(date(*(int(n or 1) for n in match.groups())).year)
+        except ValueError:
+            continue
+    return next(iter(years)) if len(years) == 1 else None
+
+
+def _dated_candidates(state, qid, year, title, lead):
+    # Text matches only rank candidates. Verify that each file still carries
+    # a non-deprecated "depicts" statement for the resolved subject.
+    data = _api(state, _COMMONS, action='query', list='search', srnamespace=6, srlimit=8,
+                srsearch=f'haswbstatement:P180={qid} {year}', srprop='', formatversion=2)
+    filenames = {}
+    for hit in data['query']['search'][:8]:
+        pid, name = hit.get('pageid'), hit.get('title', '')
+        if (hit.get('ns') == 6 and type(pid) is int and pid > 0 and
+                re.fullmatch(r'File:[^/|]{1,250}\.(?:jpe?g|png)', name, re.I) and name[5:] != lead):
+            filenames[pid] = name[5:]
+    if not filenames:
+        return
+    entities = _api(state, _COMMONS, action='wbgetentities', props='claims',
+                    ids='|'.join(f'M{pid}' for pid in filenames))['entities']
+    matches = []
+    for pid in filenames:
+        item = entities.get(f'M{pid}', {})
+        if item.get('id') != f'M{pid}':
+            continue
+        claims = {'claims': item.get('statements', {})}
+        depicted = {obj.get('id') for obj in _values(claims, 'P180') if isinstance(obj, dict)}
+        if qid in depicted:
+            matches.append(pid)
+    if not matches:
+        return
+    pages = _pages(state, year, pageids='|'.join(map(str, matches)))
+    by_id = {page.get('pageid'): page for page in pages}
+    # Preserve search order within each group. Prefer the actual named
+    # subject over photos where it appears somewhere in the background.
+    for pid in sorted(matches, key=lambda i: _key(title) not in _key(filenames[i])):
+        if pid in by_id:
+            yield filenames[pid], by_id[pid]
+
+
+def _metadata(filename, page, year):
     if (page.get('ns') != 6 or page.get('imagerepository') != 'local'
             or page['title'].replace('_', ' ') != 'File:' + filename.replace('_', ' ')):
         return None
+    if not page.get('imageinfo'):
+        return None
     info = page['imageinfo'][0]
-    if info.get('mime') not in _TYPES:
+    if info.get('mime') not in _TYPES or (year is not None and _capture_year(info) != year):
         return None
     url = _thumbnail(filename, info)
     source = 'https://commons.wikimedia.org/wiki/' + quote(page['title'].replace(' ', '_'), safe=':()')
@@ -181,6 +255,8 @@ def _metadata(filename, state):
     # Author templates can expose the same attribution twice in plain text.
     author = re.sub(r'^(.{4,}?)\s+\1$', r'\1', author)
     credit = ' · '.join(x for x in (author, plain('LicenseShortName')) if x)
+    if year is not None and not credit:
+        return None
     return url, source, credit
 
 
@@ -193,9 +269,18 @@ def _wait_seconds(header):
         return 5
 
 
+def _retry_later(state):
+    global _NOT_BEFORE
+    with _RATE_LOCK:
+        _NOT_BEFORE = max(_NOT_BEFORE, time.monotonic() + _wait_seconds(state.get('retry_after', '')))
+    if state.get('retried'):
+        return False
+    state['retried'] = True
+    return True
+
+
 def _fetch(url, state, *, types, limit):
     """Retry at most once per lookup, respecting a shared server-directed cooldown."""
-    global _NOT_BEFORE
     while True:
         while True:
             left = _check(state)
@@ -209,11 +294,8 @@ def _fetch(url, state, *, types, limit):
         try:
             return _read(url, state, types, limit)
         except ConnectionResetError:
-            with _RATE_LOCK:
-                _NOT_BEFORE = max(_NOT_BEFORE, time.monotonic() + _wait_seconds(state.get('retry_after', '')))
-            if state.get('retried'):
+            if not _retry_later(state):
                 raise
-            state['retried'] = True
 
 
 def _read(url, state, types, limit):
@@ -293,9 +375,10 @@ def _sanitize(raw, mime):
     return None
 
 
-def lookup(query, job):
-    """Return one verified photo or None. Only the extracted public name leaves this process."""
+def lookup(query, job, *, year=None):
+    """Send only the public subject, its Wikimedia IDs and any requested capture year."""
     if (not isinstance(query, str) or not 1 <= len(query) <= 160 or not isinstance(job, dict)
+            or (year is not None and (type(year) is not int or not 1000 <= year <= 9999))
             or job.get('cancel') or not any(c.isalpha() for c in query)
             or any(unicodedata.category(c).startswith('C') or c in ':/\\|@?#&=' for c in query)
             or not _SLOTS.acquire(blocking=False)):
@@ -305,15 +388,27 @@ def lookup(query, job):
     def run():
         try:
             subject = _subject(' '.join(query.split()), state)
-            if subject:
-                title, filename = subject
-                metadata = _metadata(filename, state)
+            if not subject:
+                return
+            title, lead, qid = subject
+
+            def candidates():
+                if lead:
+                    page, = _pages(state, year, titles='File:' + lead)
+                    yield lead, page
+                if year is not None:
+                    yield from _dated_candidates(state, qid, year, title, lead)
+
+            for filename, page in candidates():
+                _check(state)
+                metadata = _metadata(filename, page, year)
                 if metadata:
                     url, source, credit = metadata
                     blob = _download(url, state)
                     if blob:
                         _check(state)
-                        state['result'] = Photo(*blob, _clean(title, 160), source, credit)
+                        state['result'] = Photo(*blob, _clean(title, 160), source, credit, year)
+                        break
         except (OSError, ValueError, UnicodeError, HTTPException, RuntimeError, AssertionError,
                 KeyError, TypeError, IndexError, AttributeError, SyntaxError, Image.DecompressionBombError):
             state['failed'] = True

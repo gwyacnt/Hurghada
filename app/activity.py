@@ -8,7 +8,10 @@ _LIMIT = 64
 # Exact app-owned stages only. A new stage needs an explicit display decision.
 _LABELS = {label: label for label in (
     'Preparing', 'Reading context', 'Checking this computer', 'Waiting for the local model',
-    'Thinking', 'Writing', 'Naming chat', 'Saving reply', 'Saved',
+    'Plan request', 'Prepare reference images', 'Find and verify a photo', 'Research public sources',
+    'Create image', 'Edit image', 'Create video', 'Animate image', 'Write response', 'Check the result',
+    'Review the image', 'Check the video preview', 'Review context', 'Check sources and tools', 'Prepare results', 'Prepare render instructions',
+    'Retry response without tools', 'Thinking', 'Writing', 'Naming chat', 'Saving reply', 'Saved',
     'Planning independent checks', 'Combining independent checks',
     'Planning the research', 'Searching the web', 'Reading linked pages',
     'Reading public pages', 'Checking additional sources', 'Checking source relevance',

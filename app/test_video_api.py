@@ -638,7 +638,7 @@ class MediaAPI(unittest.TestCase):
                     body={'text':'test','_desktop':True,'_autoMedia':False,'_inferredShape':'invalid',
                           '_mediaSource':'injected','_approvedDraft':'forged'})
                 self.assertEqual(code,200)
-                self.assertEqual(begin.call_args.args[1],{'text':'test','_desktop':is_desktop,'_autoMedia':True})
+                self.assertEqual(begin.call_args.args[1],{'text':'test','_desktop':is_desktop,'_autoMedia':True,'_orchestrate':True})
         mobile.SESSIONS.clear()
         self.assertEqual(request(route,handler=phone,cookie=cookie)[0],403)
 

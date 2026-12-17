@@ -77,6 +77,7 @@ def clip_settings(request):
         seconds,sound=(v.upper() for v in m.groups())
         if seconds!='DEFAULT':request['videoSeconds']=int(seconds)
         if sound!='DEFAULT':request['videoSound']='silent' if sound=='SILENT' else 'generated'
+        return True
     except (OSError,KeyError,TypeError,IndexError,ValueError,requests.RequestException):
         return
 

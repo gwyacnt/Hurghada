@@ -15,7 +15,11 @@ def list_items(c, d):
         JOIN messages u ON u.id=m.parent_id AND u.chat_id=m.chat_id
         LEFT JOIN traces t ON t.mid=m.id
         WHERE a.source='local' AND m.source='local' AND m.role='assistant' AND u.role='user'
-          AND CASE WHEN json_valid(t.data) THEN COALESCE(json_extract(t.data,'$.photoLookup'),0) ELSE 0 END=0
+          AND NOT (a.name LIKE 'Photo.%' AND (a.path LIKE '%/uploads/Photo-%' OR
+                   CASE WHEN json_valid(t.data) THEN COALESCE(json_extract(t.data,'$.photoLookup'),0) ELSE 0 END=1))
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(CASE WHEN json_valid(t.data) THEN t.data END,'$.checkpoints') cp
+              WHERE json_extract(cp.value,'$.id')=a.id AND json_extract(cp.value,'$.reused')=1)
           AND a.mime IN ('image/png','image/jpeg','image/webp','video/mp4')
         ORDER BY m.created DESC, a.id LIMIT ? OFFSET ?""", (limit+1, offset)).fetchall()
     items = []

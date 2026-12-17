@@ -1,6 +1,6 @@
 # Qwen Desk Kit
 
-Run chat, research, image editing, video generation and dictation from one GNOME app. **v0.3.2** adds optional local prompt enhancement and review before image and video generation. You can choose chat, image and video models independently, generate video with sound, and delegate two read-only assignments to the local chat model.
+Run chat, research, image editing, video generation and dictation from one GNOME app. Both modes can plan a request, consult local specialists and pass an edited image into a video renderer. You can choose chat, image and video models independently and review the render prompts before generation.
 
 ## Install on Debian 13
 
@@ -31,13 +31,24 @@ Web search and local tools are on by default. Local media rendering needs no onl
 
 Select the **bar chart** next to the model for context, branch totals, speed, VRAM and RAM. Change Qwen4 reasoning between Off, Low and High in Model settings. The Gemma installer converts the original BF16 checkpoint on the CPU and compares all 11,959,730,224 source values before removing the redundant download. Its conversion needs up to 55 GB of the space estimate above.
 
+## Send a multi-step request
+
+Send one message in either **Normal** or **Unrestricted**. For example, attach a photo of a desk and a photo of a lamp, then ask “Place the lamp from the second picture on the desk in the first. Then animate the result for five seconds with sound. Keep the camera still and let the lamp flicker.”
+
+1. The active local chat model proposes a plan and, for a new conversation, a title. The app validates the steps against its available actions. Your model and access settings determine what can actually run.
+2. Expand the progress list to see pending, running and completed steps, the active model, elapsed time and any failure. The same view is available on the phone. Activity reports what ran and keeps the model’s private reasoning out of the conversation.
+3. For an edit followed by animation, the app passes the saved image directly to the video renderer. It can also find a public photo first or research the requested visual subject. A request can produce one still and one video. The chat engine pauses once during consecutive renders to free GPU memory.
+4. Open the resulting files in the reply. If a later step fails, **Try again** can reuse a verified photo or image from that attempt. You can also send a follow-up to change the result. If the active chat model supports vision, it reviews a local thumbnail of the finished image or a single video preview frame and can suggest a specific adjustment. Review the details yourself. The model can miss errors, and a single frame cannot verify motion or sound.
+
+On the desktop you can paste absolute image paths or local file URLs directly into a message. Put each path on its own line or in quotes. Enable **Allow local tools** and choose **Review commands** or **Full access**. Review mode asks before copying. The app makes private copies in the chat and leaves the originals untouched. Uploaded images come first, then paths in reading order. To correct a rejected or unavailable path, send a new message. In Isolated mode or on the phone, use attachments. If an older reply printed a tool request, choose **Review original request**, check the text and send it again. The app preserves the original message in the database and never runs a printed tool call.
+
 ## Create and edit media
 
 Describe what you want in a normal message. Attach up to eight files in a message. For an edit, select up to four images together and refer to them by the numbers on the thumbnails. The first sets the default output shape. The image editor receives the images in that order. Use one image for a video or a selected-area edit. You can also refer to the latest local picture on the current chat branch. For new media without a picture, **+ → Create image** and **+ → Create video** open the creation controls. For a one-time change, click the model, duration or sound in the composer and select **Use for this draft**. **Use defaults** restores the mode’s settings. To discuss a prompt without triggering a render, choose **+ → Send as chat** in an ordinary draft or press **Ctrl + Enter**. Progress and Stop appear in the chat. Rendering pauses the chat model to free GPU memory and restarts it afterward.
 
 ### Find an existing photo
 
-With web access on, ask for a photo of a named public subject in a regular chat message. The app searches Wikidata for the subject, checks the corresponding Commons file and shows one image above its source link and credit. It sends the name to the lookup service and keeps the image with the conversation. If it cannot match the name confidently, it asks for clarification. Retrieved photos stay out of **Creations**.
+With web access on, ask for a photo of a named public subject in a regular chat message. The app searches Wikidata for the subject, checks the corresponding Commons file and shows one image above its source link and credit. It sends the name to the lookup service and keeps the image with the conversation. If it cannot match the name confidently, it asks for clarification. If you request a capture year, the app checks the photo metadata and reports when it cannot verify a matching image. Search coverage depends on the subject and the available metadata. Retrieved photos stay out of **Creations**. Generated images and clips appear there even when the reply also contains the source photo.
 
 ### Optional image generation and editing
 
@@ -137,9 +148,9 @@ The app keeps audio in memory and transcribes it on the PC. The [paired Android 
 
 ## Delegate a question
 
-Use the **Auto agents** control below the composer, or **Settings and tools → Tools → Agent delegation**. The choice applies across chats. **Auto agents** lets a local planner decide whether a longer or multipart request benefits from two checks. **Agents on** requests them on eligible turns, including short questions. **Agents off** uses the main assistant alone.
+Use the **Auto agents** control below the composer, or **Settings and tools → Tools → Agent delegation**. The choice applies across chats. **Auto agents** lets the local planner select up to three specialties across research, software, systems, data analysis, writing, design, science and independent review. A single specialty guides the main answer. For multiple specialties, each gets a separate pass. **Agents on** requests independent checks on eligible turns, including short questions. **Agents off** keeps the main assistant and the normal routing of media requests.
 
-For example, when comparing two proposals, the planner can ask the **Analyst** to check the totals and the **Reviewer** to look for missing assumptions. They use the same local model one at a time, with separate contexts. With tools enabled, each may request one read-only lookup in supplied text, attachment previews or already retrieved sources. The Analyst can use that request for arithmetic. Neither worker can browse, run commands, open other files or change desktop permissions. The main assistant handles any authorized actions and combines the findings into one reply.
+For example, when comparing two proposals, the planner can ask the **Analyst** to check the totals and the **Reviewer** to look for missing assumptions. They use the same local model one at a time, with separate contexts. With tools enabled, each may request one read-only lookup in supplied text, attachment previews or already retrieved sources. The Analyst and Data analyst can use that request for arithmetic. Workers cannot browse, run commands, open other files or change desktop permissions. The main assistant handles any authorized actions and combines the findings into one reply.
 
 Expand the agent report beneath a reply to see roles, status, tool counts and available token totals. Extra passes take time and can repeat the same mistake. If a check fails, the main assistant can continue. Direct renders, recording previews, continued answers and scheduled workflows skip delegation.
 
@@ -154,7 +165,7 @@ Qwen4 now defaults to **High** reasoning. The model can use up to 4,096 reasonin
 - **Web auto** favors short factual lookups. **Web off** stops automatic internet requests. The globe under the message box controls this preference across chats. The standalone search panel is always an explicit request to send your query.
 - **Choose search providers** by editing the installed copy of [search_providers.json](app/search_providers.json). It is an ordered list of public HTTPS endpoints with HTML, JSON or RSS format settings. A fresh setup includes DuckDuckGo, FreeSerp’s web index, Mwmbl and Bing RSS. Only the public search phrases are sent to those providers. To pace a provider, use the optional string field `interval_ms` in its configuration. An upgrade keeps your provider list. Compare it with the linked file to opt into any new provider. Remove entries you do not want or use an empty array to disable these providers. The app reads this file for each search. Updates preserve your installed configuration. A user-supplied link can still be fetched with Web on. Use Web off to disable all automatic lookups.
 
-- **Research the web** lets you submit an exact query even with automatic research off. Choose **Add results to draft** to attach search snippets. Prior replies keep their saved source snapshots. Retrying or continuing a reply does not perform a new search. Send a new message for a fresh lookup.
+- **Research the web** lets you submit an exact query even with automatic research off. Choose **Add results to draft** to attach search snippets. Prior replies keep their saved source snapshots. Retrying or continuing a text reply with saved sources does not perform a new search. A visual workflow may repeat a lookup if its source was unavailable. Send a new message for a fresh lookup.
 - Choose **Tools > Diagrams** for a process explanation. Or ask for a diagram in normal chat. A fenced `flow` block with a chain such as `Client -> Router -> Server` becomes an accessible local SVG. Unsupported diagrams stay as code. No script, remote image or arbitrary SVG from the model is executed.
 - The desktop uses platform fonts by default. If you have permission to use OpenAI Sans, put your own WOFF2 files in the private installation’s `data/fonts` directory. Start with `OpenAISans-Regular.woff2`. Optional faces are Light, Medium, Semibold and Bold, with an optional Italic suffix on all five weights. The package does not include or download font files.
 - **Continue answer** finishes a cut-off reply on a separate branch without rerunning tools. **New answer** regenerates from the original question with the selected settings. Review command examples before use, particularly any proposal to change administrator permissions.
@@ -165,7 +176,7 @@ Chat and inference listen on authenticated IPv4 loopback ports 18765 and 18766. 
 
 Isolated Python and file preview workers use Bubblewrap and seccomp with no network. The desktop can extract text, recognize English, Dutch and Arabic scans, run Python, and create PDF, DOCX, XLSX and PPTX files. Image and video rendering pause the language model and restore it afterward. Automatic research uses the current question and can reuse the previous public search phrase for follow-ups. It does not send files, chat transcripts or saved memory to search providers. Query text can include words or names you typed. The default search services are DuckDuckGo, Mwmbl and Bing. Any configured provider may receive the search terms. An immediate reply to a clarification can use the earlier public request. A named public project can lead to a direct documentation check. The model sees only the retrieved text as evidence. Those services and visited sites see the PC’s public network address. No paid search key is required. Search can be unavailable or rate-limited. Turn **Web off** to keep automatic requests local.
 
-Automatic research skips host-only questions, new attachments, image and video generation and scheduled runs. While answering from web evidence, the model has no desktop command tools. The PC fetches public links, related references and selected source images. An opened page can still be outdated or misleading. No account login is used. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
+Ordinary automatic research skips host-only questions, new attachments, direct image and video generation and scheduled runs. A visual workflow can include a separate photo or research step with Web enabled. That step receives a public subject or phrase from the current request. Local reference images stay on the PC. While answering from web evidence, the model has no desktop command tools. The PC fetches public links, related references and selected source images. An opened page can still be outdated or misleading. No account login is used. Page fetching rejects private network destinations and validates every redirect. These checks reduce risk. Treat web content and commands as untrusted.
 
 ### Desktop access
 
@@ -174,12 +185,23 @@ Click the access label below the message box or open **Settings and tools → De
 | Level | What runs on your desktop |
 | --- | --- |
 | **Isolated** | Python runs in a disposable offline worker with only selected inputs. The worker’s temporary filesystem does not represent the installed disks. |
-| **Review commands** | The assistant can read live hardware measurements. Review shell commands and Python scripts before running them as your signed-in Linux user. |
-| **Full access** | Confirm your choice once locally. Shell commands and Python run with your Linux user’s permissions, filesystem and network access. The app does not ask again for each command or impose a 30-minute expiry. |
+| **Review commands** | The assistant can read live hardware measurements. Approve image imports and review commands or Python scripts before they run as your signed-in Linux user. |
+| **Full access** | Confirm your choice once locally. Explicit local image references can be copied into the conversation. Shell commands and Python run with your Linux user’s permissions, filesystem and network access. The app does not ask again for each command or impose a 30-minute expiry. |
 
 Enable local tools in **Tools** for chat requests. In either direct mode, ask about your PC’s hardware and expand **System readings** under the answer. The overview reads Linux CPU, memory, graphics, board, storage and filesystem information. Where firmware exposes it, the memory report distinguishes slot occupancy, configured transfer rate and stored memory profiles. It omits module serial numbers. A stored profile does not prove that the profile is active. Some hardware details depend on the drivers and firmware data available. The **Open Python** panel follows the same access level.
 
 **Full access** can change or delete files, use credentials, launch applications and send requests online. Use it with trusted instructions and content. Restrict its scope by choosing **This chat**. Turn it off by selecting **Isolated** or choose **Review commands**. Changing the default leaves explicit overrides intact. Linux permissions still apply. The administrator tool uses GNOME Terminal for sudo authentication. Never type passwords into chat. The desktop does not install passwordless sudo rules. Screen capture uses the operating system picker. Web research runs separately from desktop tools. Phones and scheduled workflows cannot issue host commands.
+
+## Workflow measurements
+
+On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
+
+| Configuration | Time to saved reply | Image |
+| --- | ---: | --- |
+| Normal with Qwen4 and Klein 4B | 88.7 s | 1024 × 1024 |
+| Unrestricted with Gemma and optional Omni Turbo | 152.3 s | 1152 × 768 |
+
+Two separate Normal runs tested passing a finished edit directly to LTX. Recoloring a cup and animating the result took 172.1 seconds. Retrieving a dated public photo, editing it and animating it took 158.4 seconds. Both videos decoded to 120 frames with five seconds of audio. These two timings were recorded before the optional visual review was added. Each measurement is one run at the stated settings. Different image sizes, model load times and web availability affect the results.
 
 ## Local measurements · v0.3.0
 

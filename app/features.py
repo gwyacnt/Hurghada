@@ -42,10 +42,10 @@ def allowed_file(p):
         raise ValueError('This file is unavailable.')
     return path
 
-def local_image(path):
+def local_image(path,*,limit=1280):
     with Image.open(path) as im:
         if im.width*im.height>40000000: raise ValueError('Image exceeds 40 megapixels.')
-        im.thumbnail((1280,1280))
+        im.thumbnail((limit,limit))
         out=io.BytesIO()
         ImageOps.exif_transpose(im).convert('RGB').save(out,format='JPEG',quality=90)
         return 'data:image/jpeg;base64,'+base64.b64encode(out.getvalue()).decode()
@@ -318,16 +318,71 @@ def online():
     try: return engine_request('models',2).status_code==200
     except requests.RequestException: return False
 
+class ToolProtocolError(ValueError):
+    """The model printed control syntax in the answer channel."""
+
+
+# Only structured tool_calls deltas can request an action. A printed template
+# token is a failed response, never a command to decode, execute or display.
+_TAGS = tuple(prefix + name for prefix in ('<', '</', '<|')
+              for name in ('tool_call', 'tool_calls', 'function_call', 'tool_response', 'tool_result'))
+_SPECIAL = ('<function=', '<|python_tag|>', '<｜tool▁call', '<|tool_calls_section_')
+_PROTOCOL = re.compile(
+    r'(?:' + '|'.join(map(re.escape, _TAGS)) + r')(?=[\s=/>|]|$)|'
+    + '|'.join(map(re.escape, _SPECIAL)) + r'|\bcall:[\w.-]{1,128}[ \t]*\{', re.I)
+_TAG_PREFIXES = {tag[:n] for tag in _TAGS + _SPECIAL for n in range(1, len(tag) + 1)}
+_UNFINISHED = tuple(tag for tag in _TAG_PREFIXES
+                    if tag.startswith(('<tool_', '</tool_', '<|tool', '<｜tool', '<function_', '</function_',
+                                       '<|function_', '<|python_')))
+_CALL_PREFIX = re.compile(r'\b(?:c|ca|cal|call|call:[\w.-]{0,128}[ \t]*)\Z', re.I)
+
+
+def validate_model_text(text) -> str:
+    if not isinstance(text, str) or _PROTOCOL.search(text) or text.lower().endswith(_UNFINISHED):
+        raise ToolProtocolError('The model returned an invalid tool request. Please retry.')
+    return text
+
+
+def _text_delta(pending, chunk):
+    if chunk is None:  # Flush ordinary trailing text, but reject a cut-off tool token.
+        return validate_model_text(pending), ''
+    if not isinstance(chunk, str):
+        raise ToolProtocolError('Unexpected answer format from the local model.')
+    text = pending + chunk
+    # A tag can span any number of SSE deltas. Only hold back the ambiguous
+    # suffix, so ordinary text and code can still stream immediately.
+    start = text.rfind('<')
+    if start < 0 or text[start:].lower() not in _TAG_PREFIXES:
+        candidate = _CALL_PREFIX.search(text)
+        start = candidate.start() if candidate else len(text)
+    return validate_model_text(text[:start]), text[start:]
+
+
 def stream(body,job,*,timeout=360):
     started=time.monotonic()
     # This call alone. A later unmeasured tool turn must not inherit its predecessor.
     job.pop('_lastUsage',None)
     answer=''
+    pending=''
     chunks={}
     finished=False
     end_marker=False
     request=dict(body,stream_options={'include_usage':True}) if body.get('stream') else body
     usage={}
+
+    def publish(chunk):
+        nonlocal pending, answer
+        try:
+            visible,pending=_text_delta(pending,chunk)
+        except ToolProtocolError:
+            job['text']=''
+            raise
+        if visible:
+            if not answer: job['first']=round(time.monotonic()-started,2)
+            answer+=visible
+            job['text']=answer
+            job['stage']='Writing'
+
     with engine_request('chat/completions',timeout,request) as r:
         if r.status_code>=400:
             details=r.content[:8192].decode(errors='ignore').lower()
@@ -353,16 +408,14 @@ def stream(body,job,*,timeout=360):
             # Only the phase is public. Do not copy model reasoning into answers or logs.
             if not answer and (delta.get('reasoning_content') or delta.get('reasoning')):
                 job['stage']='Thinking'
-            if delta.get('content'):
-                if not answer: job['first']=round(time.monotonic()-started,2)
-                answer+=delta['content']
-                job['text']=answer
-                job['stage']='Writing'
+            if delta.get('content') is not None:
+                publish(delta['content'])
             for call in delta.get('tool_calls') or []:
                 slot=chunks.setdefault(call.get('index',0),{'id':'','type':'function','function':{'name':'','arguments':''}})
                 if call.get('id'):slot['id']=call['id']
                 for k,v in (call.get('function') or {}).items():
                     if k in ['name','arguments'] and v:slot['function'][k]+=v if isinstance(v,str) else json.dumps(v)
+    if pending: publish(None)
     if not finished:
         if not end_marker or chunks or not answer:raise ValueError('The model connection closed before finishing. Your message is saved. Retry to get a complete answer.')
         job['truncated']=True

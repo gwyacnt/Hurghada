@@ -21,6 +21,7 @@ The manifests for [Klein 4B and FastWan](app/video_assets.py) and [Klein 9B, LTX
 
 | Source | Contribution |
 | --- | --- |
+| [Wikidata](https://www.wikidata.org/) and [Wikimedia Commons](https://commons.wikimedia.org/) contributors | Public subject matching, source photos, author credits and image metadata. Check the linked file page for each photo’s terms before sharing or adapting it. |
 | [Niko1221 and Strata contributors](https://github.com/Niko1221/Strata) | Signed [v0.2.32 distribution](https://github.com/Niko1221/Strata/releases/tag/v0.2.32), Terminal 0.1.82 and engine 0.1.81. See [models](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md) and [AMD HIP](https://github.com/Niko1221/Strata/blob/main/docs/AMD_HIP.md). |
 | [Qwen team](https://huggingface.co/Qwen), [AgentionAI](https://huggingface.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF) and [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | Base models, Gyro-S and Qwen4 GGUF quantizations and matching vision components. |
 | [TrevorJS](https://huggingface.co/TrevorJS/gemma-4-12B-it-uncensored/tree/159eb7a8a04efb31ed43887e4732ff3edccff8ac) and [Google DeepMind](https://huggingface.co/google/gemma-4-12B-it) | Second chat model using the modified Gemma 4 12B checkpoint and original architecture. The language and projector weights come from TrevorJS. The [processor configuration](https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/processor_config.json) comes from Google. Review both model cards and applicable terms. |

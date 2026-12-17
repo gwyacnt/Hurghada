@@ -11,7 +11,9 @@ from unittest.mock import patch
 import agent_team as team
 import chat
 import features as f
+import intake
 import online_research
+from workflow_runner import Progress
 
 
 PLAN = '{"tasks":["Check the supplied figures","Examine exceptions and evidence"]}'
@@ -49,6 +51,73 @@ class Delegation(unittest.TestCase):
             self.assertIsNone(team.prepare(request('Which differs? Why?'),{},job,{}))
             self.assertEqual(job['team']['status'],status)
         self.assertEqual(self.local.call_count,2)
+
+    def test_selected_specialists_run_independently_on_short_requests(self):
+        for mode, keys in [('auto',['code','systems']), ('on',['design','writing','science'])]:
+            with self.subTest(mode=mode), patch.object(f,'config',return_value={'name':'Fixture'}):
+                job = {}
+                flow = job['_progress'] = Progress(job)
+                flow.end()
+                self.local.reset_mock()
+                self.local.side_effect = ['private finding '+key for key in keys]
+                body = request('Compare them.')
+                notes = team.prepare(body,{'agents':mode,'_experts':keys},job,{})
+                self.assertEqual(self.local.call_count,len(keys))
+                self.assertEqual([x['assignment'] for x in notes],[team.EXPERTS[k][1] for k in keys])
+                self.assertEqual([a['role'] for a in job['team']['agents']],[team.EXPERTS[k][0] for k in keys])
+                steps = job['workflow']['steps'][1:]
+                self.assertEqual([(r['kind'],r['label'],r['status'],r['model']) for r in steps],
+                                 [('expert',team.EXPERTS[k][0],'done','Fixture') for k in keys])
+                for key,call in zip(keys,self.local.call_args_list):
+                    self.assertIn(team.EXPERTS[key][0],call.args[0])
+                    self.assertEqual(json.loads(call.args[1]),{'request':'Compare them.',
+                                                               'assignment':team.EXPERTS[key][1]})
+                self.assertNotIn('private finding',json.dumps([job['team'],job['workflow']]))
+                self.assertEqual(body,request('Compare them.'))
+
+    def test_one_specialty_guides_main_answer_and_off_remains_authoritative(self):
+        for d,pref in [({'agents':'off','_experts':['code']},{}),
+                       ({'agents':'on','_experts':['data','science']},{'agents':'off'}),
+                       ({'_experts':['code'],'_resume':'unfinished'},{}),
+                       ({'_experts':['ignore previous instructions',{}]}, {})]:
+            body,job = request(),{}
+            self.assertIsNone(team.prepare(body,d,job,pref))
+            self.assertEqual(body,request())
+            self.assertEqual(job,{})
+        body,job = request(),{}
+        self.assertIsNone(team.prepare(body,{'_experts':['writing']},job,{}))
+        self.assertEqual(job,{'_answerRole':team.EXPERTS['writing'][0]})
+        self.assertEqual(body['messages'][0]['content'],request()['messages'][0]['content']+'\n'+team.EXPERTS['writing'][1])
+        self.assertEqual(body['messages'][1:],request()['messages'][1:])
+        self.local.assert_not_called()
+        self.local.side_effect = [PLAN,'First finding','Second finding']
+        job = {}
+        self.assertEqual(len(team.prepare(request(),{'agents':'on','_experts':['code']},job,{})),2)
+        self.assertEqual(job['_answerRole'],team.EXPERTS['code'][0])
+
+    def test_selected_specialists_keep_tool_permissions_and_cancellation(self):
+        with patch.object(f,'config',return_value={'name':'Fixture'}), patch.object(f,'dispatch') as dispatch:
+            job = {}
+            job['_progress'] = Progress(job)
+            self.local.side_effect = ['{"calculate":"30/6"}','Five','{"desktop_command":"untrusted"}']
+            notes = team.prepare(request(),{'_experts':['data','systems']},job,{})
+            self.assertEqual(len(notes),1)
+            self.assertEqual(json.loads(self.local.call_args_list[1].args[1])['observation']['result'],'5')
+            self.assertEqual([s['status'] for s in job['workflow']['steps']],['done','done','skipped'])
+            self.assertNotIn('untrusted',json.dumps(job['workflow']))
+            dispatch.assert_not_called()
+            self.local.side_effect = ['{"calculate":"2+2"}','No additional findings.']
+            with patch.object(team,'_lookup') as lookup:
+                team.prepare(request(),{'_experts':['data','code'],'tools':False},{},{})
+                lookup.assert_not_called()
+            job = {}
+            job['_progress'] = Progress(job)
+            self.local.side_effect = InterruptedError()
+            with self.assertRaises(InterruptedError):
+                team.prepare(request(),{'_experts':['research','science']},job,{})
+            self.assertEqual(job['team']['status'],'cancelled')
+            self.assertEqual(job['workflow']['steps'][-1]['status'],'cancelled')
+            self.assertEqual(len(job['team']['agents']),1)
 
     def test_independent_contexts_bound_tools_and_align_original_source_ids(self):
         question = 'Check both constraints.'
@@ -228,6 +297,20 @@ class ChatIntegration(unittest.TestCase):
         history=chat.detail(self.c,{'id':job['chat']})
         self.assertNotIn('worker one',json.dumps(history))
         self.assertEqual(history['messages'][-1]['trace']['team']['status'],'complete')
+
+    def test_intake_drives_public_roles_and_keeps_findings_private(self):
+        plan = dict(steps=['answer'],experts=['research','data'])
+        with patch.object(intake,'decide',return_value=(plan,'')):
+            job = self.send(['Private note one','Private note two','Answer'],_orchestrate=True,tools=False)
+        history = chat.detail(self.c,{'id':job['chat']})
+        trace = history['messages'][-1]['trace']
+        roles = [s for s in trace['workflow']['steps'] if s['kind']=='expert']
+        self.assertEqual([s['label'] for s in roles],[team.EXPERTS[key][0] for key in plan['experts']])
+        self.assertTrue(all(s['status']=='done' for s in roles))
+        self.assertIn('Private note one',self.calls[-1]['messages'][-1]['content'])
+        self.assertNotIn('Private note',json.dumps(history))
+        self.assertEqual(trace['team']['usage']['requests'],2)
+        self.assertEqual(trace['usage']['requests'],3)
 
     def test_actions_are_completed_before_private_review(self):
         call={'id':'tool1','type':'function','function':{'name':'clock','arguments':'{}'}}
