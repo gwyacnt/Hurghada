@@ -857,15 +857,15 @@ def run(job,d):
             cid,mid=job['chat'],job['user']
             if d.get('_orchestrate'):
                 import workflow_runner
-                lease.enter_context(auto_route.reasoning(job,d.get('_auto')))
+                # Automatic rendering remains available in either mode. Only
+                # Normal may replace the selected chat model for this turn.
+                if d.get('_modelProfile','normal')=='normal':
+                    lease.enter_context(auto_route.reasoning(job,d.get('_auto')))
                 flow=job['_progress']=workflow_runner.Progress(job)
                 if d.get('_pinnedEdit'):
                     visual=workflow_runner.explicit_edit(c,d,job)
                 elif d.get('_dispatch'):
                     visual=workflow_runner.route(c,d,job)
-                    # Preserve the selected creative voice for pure writing in the alternate profile.
-                    if d['_modelProfile']=='unrestricted' and d.get('_experts')==['writing']:
-                        lease.close()
             # Name the chat while the local engine is available, before a long
             # answer or a render pauses it. Never hold a DB write lock over inference.
             first=d.pop('_titleSource',None)
@@ -1214,6 +1214,10 @@ def _begin(c,d):
             saved=getrow(c,"""SELECT m.content,t.data FROM messages m LEFT JOIN traces t ON t.mid=m.id
                 WHERE m.id=? AND m.chat_id=? AND m.role='user'""",(d['retry'],d.get('id')))
             original=json.loads(saved['data']) if saved['data'] else {}
+            # A failed intake has no approved file copies. An interactive
+            # retry may ask again, never silently read a previous path.
+            if original.get('intakePending') and d.get('_desktop') and not d.get('_resume'):
+                d['_reviewPathRetry']=True
             d['text']=saved['content']
             d['sources']=original.get('sources','')
             d['picture']=bool(original.get('picture'))
@@ -1223,6 +1227,9 @@ def _begin(c,d):
             d['videoShape']=original.get('videoShape','landscape')
             if not (d['sources'] or d.get('_resume') or d.get('_checkpoint') or d['video'] or d['picture']):
                 snapshot=research_context.selected_reply(c,d['id'],d['retry'],d.get('retryReply'),d.get('leaf'))
+                if (d.get('_desktop') and d.get('retryReply') and snapshot.get('unboundPaths')
+                        and original.get('unboundPaths')):
+                    d['_reviewPathRetry']=True
                 research=research_context.retry_policy(c,d['id'],d['retry'],original,snapshot)
                 if research:
                     # Regenerate is a fresh read-only lookup, never permission to

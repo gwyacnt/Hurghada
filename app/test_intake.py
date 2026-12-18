@@ -146,3 +146,48 @@ class Intake(unittest.TestCase):
             self.assertEqual(intake.decide('Image 1?',1,False,True,{})[0],dict(steps=['answer']))
             with self.assertRaisesRegex(ValueError,'unavailable'):
                 intake.decide('Image 1?',1,False,True,{})
+
+    def test_video_followups_constrain_actions_and_ground_overrides(self):
+        for label, count, steps, previous in [
+                ('MERGE', 1, ['edit','animate'], True),
+                ('MERGE', 2, ['edit','animate'], True),
+                ('RESTYLE', 0, ['edit','animate'], True),
+                ('MOTION', 0, ['animate'], True),
+                ('FRESH', 1, ['animate'], False),
+                ('REPEAT', 1, ['animate'], False),
+                ('OTHER', 1, ['answer'], False)]:
+            job=dict(_priorVideo={'motion':'Slow pan'},_priorReply='I saved the clip.',
+                     _priorTopic='Animate the scene.')
+            raw=dict(action=label,language='EN',shape='portrait',shapeQuote='vertical',
+                     videoSourceId='forged',motion='replace everything',paths=['/tmp/a.png'])
+            with self.subTest(label=label,count=count), patch.object(intake.f,'config',return_value={'model':'resident'}), \
+                    patch.object(intake.turn_context.online_research,'_local',return_value=json.dumps(raw)) as classify, \
+                    patch.object(intake.media_intent,'clip_settings',return_value=False), \
+                    patch.object(intake.f,'engine_request',return_value=self.response(dict(steps=['answer']))) as generic:
+                plan,_=intake.decide('Current request',count,True,False,job)
+                message=json.loads(classify.call_args.args[1])
+                self.assertEqual(message['previous_assistant_reply'],job['_priorReply'])
+                self.assertEqual(message['previous_video'],job['_priorVideo'])
+                expected=dict(steps=steps)
+                if label!='OTHER':expected['language']='en'
+                if previous:expected['fromVideo']=True
+                if label=='REPEAT':expected['repeatMotion']=True
+                if 'edit' in steps:expected['base']=count+1
+                self.assertEqual(plan,expected)
+                self.assertEqual(generic.call_count,int(label=='OTHER'))
+
+    def test_clip_classifier_handles_bad_schema_and_cancellation(self):
+        context=intake.turn_context
+        msg=dict(request='Make that vertical.',images=0)
+        meter=MagicMock()
+        outputs=['invalid',json.dumps({'action':'MERGE'}),json.dumps(dict(
+            action='MOTION',shape='portrait',shapeQuote='vertical',language='en'))]
+        with patch.object(context.online_research,'_local',side_effect=outputs) as local, \
+                patch.object(intake.media_intent,'_classify',side_effect=['MOTION','not an action']):
+            self.assertEqual(context.classify_clip(msg,{},meter),dict(steps=['animate'],fromVideo=True))
+            self.assertIsNone(context.classify_clip(msg,{},meter))
+            plan=context.classify_clip(msg,{},meter)
+            self.assertEqual(plan['shape'],'portrait')
+            with self.assertRaises(InterruptedError):
+                context.classify_clip(msg,{'cancel':True},meter)
+            self.assertEqual(local.call_count,3)

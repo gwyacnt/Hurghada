@@ -20,6 +20,7 @@ import media_render
 import media_review
 import online_research
 import portrait
+import turn_context
 
 LABELS = {'plan':'Plan request', 'files':'Prepare reference images', 'photo':'Find and verify a photo',
           'research':'Research public sources', 'draw':'Create image', 'edit':'Edit image',
@@ -98,15 +99,33 @@ def route(c,d,job):
     old=d.get('_savedPlan')
     saved=d.get('_savedOptions',{})
     history=image_history.History([],{})
-    if d.get('id') and (len(rows)+len(refs)<2 or saved.get('uploadCount')==0):
+    if d.get('id'):
         history=image_history.branch(c,cid,mid)
+    # A crash can land between the atomic import and the following plan save.
+    # The upload count distinguishes those copies from actual new uploads.
+    if (old and saved.get('unboundPaths') and refs and
+            len(rows)==saved.get('uploadCount',len(rows))+len(refs)):
+        saved.pop('unboundPaths')
+        saved['sourceImageCount']=len(rows)
+    # A previous attempt stopped before copying this turn's paths. Replan
+    # against the selected branch and require a new, interactive approval.
+    if saved.get('unboundPaths') and d.get('_reviewPathRetry') and refs:
+        old=None
+        d.pop('_savedPlan',None)
+        d.pop('_savedOptions',None)
+        saved={}
     repair=bool(old and history.can_repair(saved,rows,d.get('text','')))
     if repair or saved.get('historyIds'):
         rows=[]
     prior=history.recent if not old or repair else []
     first=d.get('_titleSource')
     title=''
-    if old and not repair:
+    # Older versions sometimes saved a text answer to a video request without
+    # copying its reference. Only reconsider that specific local media action.
+    retry_clip=bool(old and old.get('steps')==['answer'] and history.video and refs
+                    and not rows and d.get('_desktop') and d.get('retryReply')
+                    and not d.get('sources') and not d.get('_workflow'))
+    if old and not repair and not retry_clip:
         # Imported desktop copies already appear after the original uploads.
         saved=d['_savedOptions']
         if refs:text,_=local_references.scan(d['text'],offset=saved.get('uploadCount',max(0,len(rows)-len(refs))))
@@ -115,26 +134,49 @@ def route(c,d,job):
         if not saved.get('historyIds') and saved.get('sourceImageCount',0)!=len(rows):
             raise ValueError('The original source images are unavailable. Please attach them again.')
     else:
-        # Use the immediate branch's last user turn only. Never feed an old
-        # assistant reply, a source excerpt, file bytes or a saved plan back as instructions.
+        # Never use the chat's current tip when retrying an older branch.
         if d.get('id'):
-            context=c.execute("""SELECT substr(u.content,1,960) FROM messages m
-                JOIN messages a ON m.parent_id=a.id AND m.chat_id=a.chat_id AND a.role='assistant'
-                JOIN messages u ON a.parent_id=u.id AND u.chat_id=m.chat_id AND u.role='user'
-                WHERE m.id=? AND m.chat_id=?""",(mid,cid)).fetchone()
-            if context:job['_priorTopic']=chat_titles._clean(context[0])[:480]
+            job.update(turn_context.previous(c,cid,mid))
+        if history.video and not repair:
+            job['_priorVideo']=turn_context.clip_context(history.video)
         if not rows and not refs and history.views:
             job['_imageViews']=history.labels()
         try:
-            plan,title=intake.decide(text,len(rows)+len(refs),bool(prior),first,job)
+            if retry_clip:
+                plan,title=intake.decide(text,len(refs),bool(prior),False,job,clip_only=True)
+                if plan and (plan.get('fromVideo') or plan.get('repeatMotion')):
+                    d['_reviewPathRetry']=True
+                else:
+                    plan=intake.validate(old,text)
+            else:
+                plan,title=intake.decide(text,len(rows)+len(refs),bool(prior),first,job)
         finally:
-            job.pop('_priorTopic',None)
-            job.pop('_imageViews',None)
+            for key in ('_priorTopic','_priorReply','_imageViews','_priorVideo'):
+                job.pop(key,None)
+    repeat=bool(saved.get('motionSourceId') or plan.pop('repeatMotion',False))
+    video_id=saved.get('motionSourceId' if repeat else 'videoSourceId')
+    if repeat or video_id or plan.pop('fromVideo',False):
+        clip=history.video
+        if not clip or (video_id and clip.id!=video_id):
+            raise ValueError('The selected video is no longer available on this branch.')
+        if plan['steps'] not in (['edit','animate'],['animate']):
+            raise ValueError('Please describe the change to the clip again.')
+        if repeat:
+            if plan['steps']!=['animate'] or len(rows)+len(refs)!=1:
+                raise ValueError('Choose one new image to repeat the motion.')
+            d['_motionSource']=clip
+        else:
+            d['_videoSource']=clip
+        prior=[]
+        plan.pop('previous',None)
+        plan.pop('portraitTransfer',None)
+        if 'edit' in plan['steps']:
+            plan['base']=len(rows)+len(refs)+1
     if job.get('cancel'):raise InterruptedError()
     steps=plan['steps']
     if repair and steps!=['edit']:
         raise ValueError('Please describe the change to the last image again.')
-    if saved.get('historyIds') or (not rows and not refs and history.views and
+    if saved.get('historyIds') or (not d.get('_videoSource') and not rows and not refs and history.views and
             (not old or repair) and steps in intake.HISTORY_STEPS):
         rows=history.select(plan,saved)
         prior=[]
@@ -197,6 +239,10 @@ class Visual:
         self.new=[]
         self.items=[]
         self.flags={'uploadCount':d.get('_savedOptions',{}).get('uploadCount',len(rows))}
+        self.clip=d.get('_videoSource')
+        if self.clip:self.flags['videoSourceId']=self.clip.id
+        self.motion_source=d.get('_motionSource')
+        if self.motion_source:self.flags['motionSourceId']=self.motion_source.id
         if d.get('_historyIds'):
             self.flags.update(uploadCount=0,historyIds=d['_historyIds'])
         if d.get('_pinnedEdit'):
@@ -206,7 +252,7 @@ class Visual:
         self.receipts=[]
         self.credit=''
         self.model=f.config()['name']
-        self.cache=_cached(c,self.cid,self.mid,d.get('retryFrom')) if d.get('retry') else {}
+        self.cache=_cached(c,self.cid,self.mid,d.get('retryFrom') or d.get('retryReply')) if d.get('retry') else {}
         self.images=[]
         self.settings=dict(d.get('_savedOptions',{}).get('renderSettings',{}))
         self.shape='landscape'
@@ -217,14 +263,17 @@ class Visual:
 
     def plan_steps(self):
         if 'edit' in self.steps or ('animate' in self.steps and 'photo' not in self.steps and 'draw' not in self.steps):
-            self.flow.add('files')
+            self.flow.add('files','Load the previous video frame and references' if self.clip else None)
         for action in self.steps:
             if action not in intake.MEDIA:self.flow.add(action)
         if intake.MEDIA.intersection(self.steps):self.flow.add('prompt')
         self.review=bool(f.config().get('vision'))
         for action in self.steps:
             if action in intake.MEDIA:
-                self.flow.add(action)
+                label=None
+                if self.clip:
+                    label='Update the scene' if action=='edit' else 'Render a new version of the video'
+                self.flow.add(action,label)
                 if self.review or action=='edit':
                     self.flow.add('review','Check the video preview' if action in intake.VIDEO else 'Check the image')
         self.flow.add('finish')
@@ -236,12 +285,15 @@ class Visual:
         import chat
         if not any(x['kind']=='files' for x in self.flow.steps):return
         self.flow.begin('files')
-        if self.d.get('retry') and (self.refs or self.d.get('_savedOptions',{}).get('unboundPaths')):
+        if (self.d.get('retry') and not self.d.get('_reviewPathRetry')
+                and (self.refs or self.d.get('_savedOptions',{}).get('unboundPaths'))):
             raise ValueError('Please send a new request to authorize those paths, or attach the images directly.')
         if self.refs:
             local_references.import_images(self.c,self.cid,self.mid,self.d,self.refs,self.job)
             self.rows=selected_images(self.c,self.cid,self.mid)
             self.refs=[]
+            # A later preview or binding failure must never re-import a saved copy.
+            self.save_plan()
         if (self.prior and (self.plan.get('previous') or (not self.rows and 'photo' not in self.steps))
                 and ('edit' in self.steps or 'animate' in self.steps)):
             # A generated still is the most recent image of a compound reply.
@@ -265,7 +317,7 @@ class Visual:
                 for row,p in pending:
                     chat.add_file(self.c,self.cid,self.mid,p,row['name'],row['mime'])
             self.rows=selected_images(self.c,self.cid,self.mid)
-        if not self.rows and 'photo' not in self.steps:
+        if not self.rows and not self.clip and 'photo' not in self.steps:
             raise ValueError('Please attach the source image or give its local path on the desktop.')
         if len(self.rows)>media_profiles.MAX_IMAGES:
             raise ValueError('Choose up to four images for a combined edit.')
@@ -274,6 +326,20 @@ class Visual:
             if path in self.images:raise ValueError('Please use different source images.')
             if not self.images:self.shape=shape
             self.images.append(path)
+        if self.motion_source:
+            self.plan['motion']=('Apply only the movement to the new scene. Use only its subjects.\n'
+                                 +self.motion_source.motion+'\n'+self.text)
+        if self.clip:
+            still,motion=turn_context.instructions(self.clip,len(self.images),self.text)
+            if 'edit' in self.steps:self.plan['still']=still
+            self.plan['motion']=motion
+            cached=self.cache.get('edit')
+            frame=cached[0] if cached else self.clip.frame()
+            self.images=[frame] if cached else [*self.images,frame]
+            self.shape=self.clip.settings.get('videoShape') or chat._source_image({'path':str(frame)})[1]
+            scene='Saved scene' if cached or self.clip.pending else 'Previous clip'
+            self.flow.end(detail=scene+' · '+str(len(self.rows))+' new images')
+            return
         keys=self.plan.get('history') if self.flags.get('historyIds') else None
         if keys:
             labels={'result':'Latest result','earlier':'Earlier result'}
@@ -284,7 +350,7 @@ class Visual:
     def save_plan(self):
         if self.refs or self.d.get('_savedOptions',{}).get('unboundPaths'):self.flags['unboundPaths']=True
         else:self.flags.pop('unboundPaths',None)
-        if self.rows:self.flags.update(sourceImage=True,sourceImageCount=len(self.rows))
+        if self.rows or self.clip:self.flags.update(sourceImage=True,sourceImageCount=len(self.rows))
         with self.c:
             self.c.execute("INSERT OR REPLACE INTO traces VALUES(?,?)",
                 (self.mid,json.dumps({'workflowPlan':self.plan,'renderSettings':self.settings,**self.flags})))
@@ -345,6 +411,10 @@ class Visual:
         for key in ('promptMode','videoEngine','videoSound','videoSeconds','imageEngine'):
             if key in self.d and self.d[key] is not None:q[key]=self.d[key]
         if not pic:
+            previous_video=self.clip or self.motion_source
+            if previous_video:
+                for key in ('videoSeconds','videoSound'):
+                    if key in previous_video.settings:q.setdefault(key,previous_video.settings[key])
             if 'seconds' in self.plan:q['videoSeconds']=self.plan['seconds']
             if 'sound' in self.plan:q['videoSound']=self.plan['sound']
         previous=self.settings.get(kind,{})
@@ -364,6 +434,7 @@ class Visual:
             elif self.auto:auto_route.choose(self.c,q,self.plan)
             media_profiles.resolve(self.c,q,previous)
         self.settings[kind]={k:q[k] for k in ('imageEngine','videoEngine','videoSeconds','videoSound','promptMode') if k in q}
+        if self.clip and not pic:self.settings[kind]['videoShape']=q['videoShape']
         q['text']=self.plan.get('still' if pic else 'motion') or self.text
         if kind=='edit' and self.edit:q['text']=self.edit.prompt
         if 'research' in self.steps:q['text']+='\n'+self.brief
@@ -502,7 +573,7 @@ class Visual:
             self.model=self.renderer(kind,q)
             if kind=='animate' and len(self.images)!=1:raise ValueError('Choose one image to animate, or describe how to combine the images first.')
             source=self.images[-1] if kind=='animate' else None
-            if 'shape' not in self.plan:q['videoShape']=self.shape
+            if 'shape' not in self.plan and not self.clip:q['videoShape']=self.shape
             clip=f.GENERATED/('Video-'+secrets.token_hex(16)+'.mp4')
             poster=clip.with_suffix('.jpg')
             self.new.extend([clip,poster])
@@ -516,6 +587,10 @@ class Visual:
             if path!=clip or not all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in (clip,poster)):
                 raise ValueError('The video or its preview could not be verified.')
             self.items.append((kind,path))
+            self.flags['resolvedMotion']=prompt
+            if self.clip and self.language in ('','en'):
+                self.receipts.append('I animated the saved scene from the interrupted request.' if self.clip.pending
+                                     else 'I rendered a new clip from the previous video’s opening frame. The original video is unchanged.')
             self.flags.update({k:q[k] for k in ('video','videoShape','videoSeconds','videoSound','videoEngine')})
             self.job['tools'].append('Video generation')
             self.flow.end(detail='Video file and poster opened')
@@ -537,7 +612,7 @@ class Visual:
         self.job['stage']=stage
 
     def bind_edit(self):
-        if 'edit' not in self.steps:return
+        if 'edit' not in self.steps or (self.clip and 'edit' in self.cache):return
         # Pre-upgrade retries had no stored destination. Never reinterpret
         # an already completed checkpoint or renumber the user's attachments.
         if len(self.images)>1 and 'base' not in self.plan:

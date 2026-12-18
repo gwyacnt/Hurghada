@@ -92,7 +92,9 @@ def import_images(c, cid, mid, d, refs, job):
 
     if not refs:
         return ()
-    if (d.get('_desktop') is not True or d.get('_workflow') or d.get('_resume') or d.get('retry') or d.get('continue')
+    retry = bool(d.get('retry'))
+    if (d.get('_desktop') is not True or d.get('_workflow') or d.get('_resume') or d.get('continue')
+            or retry and (not d.get('_reviewPathRetry') or d.get('retry') != mid)
             or job.get('chat', cid) != cid or job.get('user', mid) != mid):
         raise ValueError('Attach the images directly or use a new desktop request.')
     if d.get('tools',chat.preferences(c)['tools']) is not True:
@@ -121,7 +123,7 @@ def import_images(c, cid, mid, d, refs, job):
                                  FROM attachments WHERE chat_id=? AND message_id=?""", (cid, mid)).fetchone()
     if images + len(refs) > media_profiles.MAX_IMAGES or count + len(refs) > 8:
         raise ValueError('Use up to four images and eight files in one message.')
-    if mode == 'ask':
+    if retry or mode == 'ask':
         message = ('Copy these images into this chat for local processing? The originals stay unchanged.\n\n'
                    + '\n'.join(str(p) for p in refs))
         if not approvals.ask(job, epoch, 'Review image files', message, 'Import images'):
@@ -141,6 +143,10 @@ def import_images(c, cid, mid, d, refs, job):
                 copies.append(dest)
         except InterruptedError:
             raise
+        except FileNotFoundError:
+            raise ValueError('That image was not found. Check the path and that the drive is connected, then retry.') from None
+        except PermissionError:
+            raise ValueError('The operating system denied access to that image. Check file permissions or attach it directly.') from None
         except (OSError, SyntaxError, Image.DecompressionBombError):
             raise ValueError('Could not import a local image. Check the drive, file permissions and image format.') from None
         with c:

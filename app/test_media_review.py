@@ -110,7 +110,14 @@ class QualityChecks(unittest.TestCase):
         self.assertEqual(result['status'], 'pass')
         self.assertNotIn('base64', self.model.call_args.args[1])
         self.model.side_effect = [json.dumps(french), json.dumps(french)]
-        self.assertEqual(self.inspect()['status'], 'uncertain')
+        self.assertEqual(self.inspect(), dict(status='pass', summary='', correction=''))
+
+    def test_failed_panel_label_cleanup_does_not_block_animation(self):
+        accepted = json.dumps(dict(self.success, summary='The circle matches Image 2.'))
+        for translation in ('invalid', accepted, TimeoutError()):
+            with self.subTest(translation=translation):
+                self.model.side_effect = [accepted, translation]
+                self.assertEqual(self.inspect(), dict(status='pass', summary='', correction=''))
 
     def test_false_language_tag_and_internal_panel_labels(self):
         for text in ('Le cercle est bleu.', 'The circle appears in Image 2.'):

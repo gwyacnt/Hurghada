@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 import chat
 import features as f
+import image_history
 import importer
 import media_intent
 import mobile
@@ -286,6 +287,80 @@ class MediaAPI(unittest.TestCase):
         self.assertEqual(self.title.call_count,3)
         for mock in (self.online,self.choose,self.service,self.desktop,self.stream,self.research,self.edit):
             mock.assert_not_called()
+
+    def test_video_context_is_lazy_and_separate_from_image_inputs(self):
+        job=self.send(video=True,text='Animate "/private/original with spaces.png" in a gentle breeze.',
+                      videoShape='portrait')
+        cid=job['chat']
+        aid=self.detail(job)[-1]['attachments'][0]['id']
+        clip=self.video.render.call_args.args[2]
+        poster=clip.with_suffix('.jpg')
+        with patch.object(f,'allowed_file',side_effect=AssertionError('premature file access')):
+            history=image_history.recent(self.db,cid)
+        self.assertEqual((history.recent,history.views),([],{}))
+        video=history.video
+        self.assertEqual(video.id,aid)
+        self.assertEqual(video.settings,dict(videoShape='portrait',videoSeconds=5,videoSound='silent'))
+        self.assertEqual(video.motion,'Animate "Image 1" in a gentle breeze.')
+        with self.assertRaisesRegex(ValueError,'previous video'):video.frame()  # broken fixture JPEG
+        Image.new('RGB',(16,24)).save(poster)
+        self.assertEqual(video.frame(),poster)
+        original=poster.rename(f.GENERATED/'different.jpg')
+        poster.symlink_to(original)
+        with self.assertRaisesRegex(ValueError,'previous video'):video.frame()
+        poster.unlink()
+        original.rename(poster)
+        clip.unlink()
+        with self.assertRaisesRegex(ValueError,'previous video'):video.frame()
+        clip.symlink_to(self.dir/'uploads'/'missing.mp4')
+        with self.assertRaisesRegex(ValueError,'previous video'):video.frame()
+
+    def test_video_context_tracks_selected_branch_across_failed_turn_and_still(self):
+        job=self.send(video=True,text='Pan across the mountains.')
+        cid=job['chat']
+        aid=self.detail(job)[-1]['attachments'][0]['id']
+        sibling=self.send(id=cid,retry=job['user'])
+        other=self.detail(sibling)[-1]['attachments'][0]['id']
+        self.assertEqual(image_history.recent(self.db,cid).video.id,other)
+        with self.db:
+            follow=importer.append(self.db,cid,'user','Add this bird.',job['reply'])
+            failed=importer.append(self.db,cid,'assistant','Please try again.',follow)
+            retry=importer.append(self.db,cid,'user','Try again.',failed)
+        self.assertEqual(image_history.branch(self.db,cid,retry).video.id,aid)
+        self.assertIsNone(image_history.recent(self.db,cid,'unknown').video)
+        with self.db:
+            still=importer.append(self.db,cid,'assistant','A new still.',retry)
+            path=f.GENERATED/'Image-test.png'
+            Image.new('RGB',(8,4)).save(path)
+            chat.add_file(self.db,cid,still,path)
+        self.assertIsNone(image_history.recent(self.db,cid).video)
+        self.assertEqual(image_history.recent(self.db,cid,job['reply']).video.id,aid)
+
+    def test_compound_video_uses_actual_motion_and_validated_metadata(self):
+        job=self.send(video=True,text='Animate the scene.')
+        cid=job['chat']
+        with self.db:
+            path=f.GENERATED/'Image-test.png'
+            Image.new('RGB',(8,4)).save(path)
+            still=chat.add_file(self.db,cid,job['reply'],path)
+            plan=dict(steps=['edit','animate'],still='Add blue paint.',motion='Pan slowly.')
+            self.db.execute('UPDATE traces SET data=? WHERE mid=?',
+                            (json.dumps(dict(workflowPlan=plan)),job['user']))
+            self.db.execute('UPDATE traces SET data=? WHERE mid=?',
+                            (json.dumps(dict(video=True,videoShape='bad',videoSeconds=99,videoSound='bad',
+                                             resolvedMotion='Pan left.')),job['reply']))
+        history=image_history.recent(self.db,cid)
+        self.assertEqual(history.views['result']['id'],still)
+        self.assertEqual(history.video.motion,'Pan left.')
+        self.assertEqual(history.video.settings,{})
+        with self.db:
+            self.db.execute('UPDATE traces SET data=? WHERE mid=?',
+                            (json.dumps(dict(video=True,resolvedMotion='<lora:unsafe>')),job['reply']))
+        self.assertEqual(image_history.recent(self.db,cid).video.motion,'Pan slowly.')
+        with self.db:
+            self.db.execute("UPDATE attachments SET path=? WHERE mime='video/mp4'",
+                            (str(self.dir/'uploads'/'unrelated.mp4'),))
+        self.assertIsNone(image_history.recent(self.db,cid).video)
 
     def test_cancelled_video_removes_both_outputs_and_retry_uses_saved_prompt(self):
         def cancel(*args,**kw):

@@ -295,7 +295,9 @@ def _localize(result, source, target, job):
         raise
     except _ERRORS:
         pass
-    # A localization failure must never reverse a veto or trigger another render by itself.
+    # Localizing the receipt must not change the visual verdict or block animation.
+    if result['status'] == 'pass':
+        return dict(result, summary='')
     if result['status'] == 'mismatch':
         return dict(result, summary='The visual check found a mismatch with the requested result.')
     return _result()

@@ -41,7 +41,7 @@ The default install includes Omni Turbo and Wan A14B. Leave them out with `--ski
 
 ## Choose a model
 
-**Auto** is selected when you open the app. In ordinary chat, it uses Qwen4 when installed for planning, checking and most answers. Qwen4 uses High effort by default and Low for straightforward writing. In Unrestricted mode, pure writing requests use the chat model assigned to that mode. Temporary model switches can take time and leave your profile settings intact.
+**Auto** is selected when you open the app. In Normal mode, Auto uses Qwen4 when installed for planning, checking and most answers. Qwen4 uses High effort by default and Low for straightforward writing. In Unrestricted mode, the chat model you chose for that profile also plans the request, checks media and handles follow-ups. Auto can still choose an image editor and video renderer. Temporary model switches can take time and leave your profile settings intact.
 
 Click **Auto** beside the microphone to choose a model manually. This turns off automatic engine selection. Select **Auto** again to restore it. Set manual Qwen4 effort in **Settings and tools → Model**. The **+** menu also holds tools, desktop access, web search, delegation and dictation settings.
 
@@ -80,9 +80,13 @@ Send one message in either **Normal** or **Unrestricted**. For example, attach a
 3. The app can research a subject or retrieve a public photo before editing. The editor and video renderer run separately so the chat model can check the still before animation. An uncertain visual match stops the request before video rendering.
 4. The finished files appear above the reply. If a later step fails, **Try again** can reuse a verified photo or image. With no new attachment, a follow-up edit uses the latest result on the current chat branch. To borrow a detail from an original, refer to its original number, for example “Use the colors from Image 2.” Expand the activity list to see which pictures the editor used.
 
+For follow-ups, the planner gets a short excerpt of the preceding exchange on this branch. After a video, attach another picture or give its path and ask to include the new subject in the same scene. Hurghada combines the new references with the clip’s opening frame and renders a new video, keeping the previous motion directions, shape, duration and audio setting unless you change them. The original clip stays intact. The exact movement and soundtrack can change. To start over, ask to animate the new photo separately. You can also ask to repeat just the movement with the new subject. If animation fails after the scene has passed review, you can ask to finish the animation.
+
+The [local planner](app/turn_context.py) follows the [conversation history pattern](https://developers.openai.com/api/docs/guides/conversation-state) and uses [checkpoints on the current thread](https://docs.langchain.com/oss/javascript/langgraph/persistence) to resume work. Hurghada uses its own SQLite database and local files for both. The planner selects an action. The app resolves the file IDs and checks permissions.
+
 For a clear edit mismatch, Auto can try up to two corrections, switching compatible editors when possible. A repeated finding stops the loop. Explicit renders, manual model selection, prompt **Review** and retries skip this extra attempt. Inspect the result yourself. A model can miss visual errors, and the sampled preview frames alone cannot establish motion quality or verify sound.
 
-On the desktop you can paste absolute image paths or local file URLs directly into a message. Put each path on its own line or in quotes. Enable **Allow local tools** and choose **Review commands** or **Full access**. Review mode asks before copying. The app makes private copies in the chat and leaves the originals untouched. Uploaded images come first, then paths in reading order. To correct a rejected or unavailable path, send a new message. In Isolated mode or on the phone, use attachments. If an older reply printed a tool request, choose **Review original request**, check the text and send it again. The app preserves the original message in the database and never runs a printed tool call.
+On the desktop you can paste absolute image paths or local file URLs directly into a message. Put each path on its own line or in quotes. Enable **Allow local tools** and choose **Review commands** or **Full access**. Review mode asks before copying. The app makes private copies in the chat and leaves the originals untouched. Uploaded images come first, then paths in reading order. If the file was never copied, **Try again** on the failed reply can request a fresh import approval, including in Full access. To change the path, send a new message. In Isolated mode or on the phone, use attachments. If an older reply printed a tool request, choose **Review original request**, check the text and send it again. The app preserves the original message in the database and never runs a printed tool call.
 
 ## Create and edit media
 
@@ -255,7 +259,9 @@ Enable local tools in **+ → Tools and skills** for chat requests. In either di
 
 ## Workflow measurements
 
-These timings predate automatic engine selection and corrective edits. On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
+In one Unrestricted follow-up test, the starting clip showed a steaming cup of coffee. The next message supplied a local photo of a flower and asked to include it on the table. Gemma planned and checked the result, Omni Turbo combined the photo with the opening frame, and LTX Open rendered the new video. The run took 348 seconds including review. The output was a 384 × 384 MP4 with 120 frames and five seconds of audio. The flower and cup were visible at the start, middle and end. This test checks composition and continuity. It does not measure facial likeness.
+
+The following timings predate automatic engine selection and corrective edits. On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
 
 | Configuration | Time to saved reply | Image |
 | --- | ---: | --- |

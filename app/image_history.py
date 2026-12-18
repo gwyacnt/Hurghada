@@ -1,12 +1,15 @@
 """Resolve visual follow-ups against local files on the selected chat branch."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 
+import chat_titles
 import features as f
 import importer
 import local_references
 import media_profiles
+import media_render
 
 
 _MISSING = 'The original source images are unavailable. Please attach them again.'
@@ -22,10 +25,98 @@ def implicit(trace, text):
         return False
 
 
+@dataclass(frozen=True)
+class Video:
+    """A local assistant output, separate from the numbered image inputs."""
+    id: str
+    motion: str
+    settings: dict
+    _clip: Path = field(repr=False)
+    pending: bool = False
+
+    def frame(self):
+        """Check the MP4 and its private first frame only when selected for rendering."""
+        import chat
+        poster = self._clip.with_suffix('.jpg')
+        try:
+            if self.pending:
+                if self._clip.parent != f.GENERATED or self._clip.is_symlink():
+                    raise ValueError
+                return chat._source_image({'path': str(self._clip)})[0]
+            if (self._clip.parent != f.GENERATED or self._clip.suffix != '.mp4'
+                    or self._clip.is_symlink() or poster.is_symlink()
+                    or f.allowed_file(self._clip) != self._clip or not self._clip.stat().st_size
+                    or f.allowed_file(poster) != poster):
+                raise ValueError
+            return chat._source_image({'path': str(poster)})[0]
+        except (ValueError, OSError, RuntimeError):
+            raise ValueError('The previous video or its preview is unavailable. Attach a frame or regenerate the video.') from None
+
+    @property
+    def poster(self):
+        return self.frame()
+
+
+def _motion(text):
+    """Treat the old visual instruction as context, never a path or tool request."""
+    if not isinstance(text, str) or not text:
+        return ''
+    try:
+        media_render.validate_prompt(text)
+        clean, _ = local_references.scan(f.validate_model_text(text))
+    except (ValueError, RuntimeError):
+        return ''
+    if re.search(r"""(?i)://|(?:^|[\s"'‘“(<:])(?:~?/|\\|[a-z]:[\\/])""", clean):
+        return ''
+    clean = chat_titles._clean(clean)
+    # Keep both the initial scene and the most recent changes across revisions.
+    return clean if len(clean) <= 2000 else clean[:700] + ' … ' + clean[-1297:]
+
+
+def _video(c, row):
+    # Only the selected clip's own turn can supply its motion and settings.
+    pair = c.execute("""SELECT a.data,u.content,t.data FROM messages m
+        JOIN messages u ON u.id=m.parent_id AND u.chat_id=m.chat_id
+        LEFT JOIN traces a ON a.mid=m.id LEFT JOIN traces t ON t.mid=u.id
+        WHERE m.id=? AND m.chat_id=? AND m.role='assistant' AND m.source='local'
+            AND u.role='user' AND u.source='local'""", (row['message_id'],row['chat_id'])).fetchone()
+    if not pair:
+        return None
+    trace = json.loads(pair[0] or '{}')
+    original = json.loads(pair[2] or '{}')
+    plan = original.get('workflowPlan') or {}
+    pending = row['mime'] != 'video/mp4'
+    if pending:
+        # Only a successfully reviewed still from an interrupted animation is
+        # a resumable clip. An ordinary image supersedes the older video.
+        if (not any(item.get('id') == row['id'] and item.get('kind') in ('draw','edit')
+                    for item in trace.get('checkpoints', []))
+                or not any(step.get('kind') == 'animate' and step.get('status') == 'failed'
+                           for step in trace.get('workflow', {}).get('steps', []))):
+            return None
+        trace = dict(original.get('renderSettings', {}).get('animate', {}), video=True)
+        if 'shape' in plan:
+            trace['videoShape'] = plan['shape']
+    settings = {}
+    if type(trace.get('videoSeconds')) is int and trace['videoSeconds'] in media_profiles.DURATIONS:
+        settings['videoSeconds'] = trace['videoSeconds']
+    if trace.get('videoShape') in ('landscape','portrait','square'):
+        settings['videoShape'] = trace['videoShape']
+    if trace.get('videoSound') in media_profiles.SOUNDS:
+        settings['videoSound'] = trace['videoSound']
+    motion = _motion(trace.get('resolvedMotion'))
+    if not motion and trace.get('video') and trace.get('promptMode') in ('enhanced','review'):
+        motion = _motion(trace.get('renderPrompt'))
+    if not motion and (trace.get('video') or original.get('video')):
+        motion = _motion(plan.get('motion')) or _motion(pair[1])
+    return Video(row['id'], motion, settings, Path(row['path']), pending)
+
+
 @dataclass
 class History:
     recent: list
     views: dict
+    video: Video | None = None
 
     def labels(self):
         names = {'result': 'Latest edited or generated image', 'earlier': 'Previous result'}
@@ -69,22 +160,31 @@ def branch(c, cid, mid):
 def recent(c, cid, leaf=None):
     """Scan once in branch order. Each output inherits the inputs of its own parent only."""
     import chat
-    groups = {}
+    groups, clips = {}, {}
     for row in c.execute("""SELECT * FROM attachments WHERE chat_id=? AND source='local'
                             AND message_id IS NOT NULL ORDER BY rowid""", (cid,)):
         if chat._image_candidate(row):
             groups.setdefault(row['message_id'], []).append(row)
-    if not groups:
+        elif row['mime'] == 'video/mp4' and row['path']:
+            path = Path(row['path'])
+            if path.parent == f.GENERATED and path.suffix == '.mp4':
+                clips[row['message_id']] = row
+    if not groups and not clips:
         return History([], {})
     messages = importer.history(c, cid, leaf)
     traces = dict(c.execute("""SELECT mid,data FROM traces JOIN messages ON messages.id=mid
         WHERE messages.chat_id=? AND messages.role='user' AND messages.source='local'""", (cid,)))
     outputs, inputs, by_id, by_path = [], {}, {}, {}
+    latest_clip = None
     for msg in messages:
         if msg['source'] != 'local':
             continue
         mid = msg['id']
         rows = groups.get(mid, [])
+        if msg['role'] == 'assistant' and (mid in clips or rows):
+            # An edit followed by animation has both. A later still replaces
+            # the clip, but text replies and failed turns without results do not.
+            latest_clip = clips.get(mid) or rows[-1]
         if msg['role'] == 'user':
             trace = json.loads(traces.get(mid) or '{}')
             if implicit(trace, msg['content']):
@@ -113,8 +213,9 @@ def recent(c, cid, leaf=None):
             originals = inputs.get(msg['parent_id'], [])
             by_id[result['id']] = by_path[result['path']] = originals
             outputs.append(([result], originals))
+    video = _video(c, latest_clip) if latest_clip is not None else None
     if not outputs:
-        return History([], {})
+        return History([], {}, video)
     latest, originals = outputs[-1]
     views = {}
     if originals is not None:
@@ -125,4 +226,4 @@ def recent(c, cid, leaf=None):
             if source is not None and older[0]['path'] != latest[0]['path']:
                 views['earlier'] = older[0]
                 break
-    return History([group for group, _ in reversed(outputs[-2:])], views)
+    return History([group for group, _ in reversed(outputs[-2:])], views, video)

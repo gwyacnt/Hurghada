@@ -86,11 +86,52 @@ class Lease(unittest.TestCase):
         (folder/'config').mkdir(parents=True)
         (folder/'config/qwen4-run.json').touch()
         (folder/'runtime').mkdir()
-        (folder/'qwen4.json').write_text('{"model":"reasoning"}')
-        (folder/'other.json').write_text('{"model":"selected"}')
+        (folder/'qwen4.json').write_text('{"model":"reasoning","name":"Reasoner","vision":true}')
+        (folder/'other.json').write_text('{"model":"selected","name":"Selected","vision":true}')
         (folder/'config.json').symlink_to('other.json')
         self.marker=folder/'runtime/auto-qwen4'
         self.restart=self.enterContext(patch.object(route,'_restart',return_value=True))
+
+    def test_auto_respects_the_unrestricted_model_through_intake_and_review(self):
+        import audiovisual, chat, importer, media_review
+        self.enterContext(patch.object(chat,'DB',self.root/'fixture.sqlite'))
+        self.enterContext(patch.object(chat,'lock'))
+        self.enterContext(patch.object(f,'GENERATED',self.root))
+        self.enterContext(patch.object(f,'engine_request',side_effect=AssertionError('unexpected inference')))
+        self.enterContext(patch.object(media,'supplied',return_value=True))
+        self.enterContext(patch.object(media,'installed',return_value=True))
+        choose=self.enterContext(patch.object(route,'choose',wraps=route.choose))
+        self.enterContext(patch.object(chat,'prepare_web',return_value='Test answer'))
+        def clip(prompt,shape,output,*args,**kw):
+            output.write_bytes(b'clip')
+            output.with_suffix('.jpg').write_bytes(b'poster')
+            return output
+        self.enterContext(patch.object(audiovisual,'render',side_effect=clip))
+        self.enterContext(patch.object(media_review,'inspect',return_value={'status':'pass','summary':'Verified'}))
+        chat.init()
+        for profile,name in [('unrestricted','Selected'),('normal','Reasoner')]:
+            for step in ('answer','film'):
+                with self.subTest(profile=profile,step=step):
+                    cid=chat.uid()
+                    with closing(chat.connect()) as c,c:
+                        c.execute("INSERT INTO chats VALUES(?,'Test',NULL,1,1,'local',NULL)",(cid,))
+                        mid=importer.append(c,cid,'user','Example')
+                    job=dict(chat=cid,user=mid,tools=[])
+                    request=dict(text='Example',_modelProfile=profile,_orchestrate=True,_dispatch=True,_auto=True)
+                    with patch.object(intake,'decide',return_value=({'steps':[step]},'')):
+                        chat.run(job,request)
+                    self.assertNotIn('error',job)
+                    trace=job['trace']
+                    steps={s['kind']:s.get('model') for s in trace['workflow']['steps']}
+                    self.assertEqual(steps['plan'],name)
+                    if step=='film':
+                        self.assertEqual(trace['videoEngine'],media.DEFAULTS[profile]['video'])
+                        self.assertEqual(steps['review'],name)
+                    else:
+                        self.assertEqual(trace['model'],name)
+                    if profile=='unrestricted':self.restart.assert_not_called()
+                    self.assertEqual(f.config()['model'],'selected')
+        self.assertEqual(choose.call_count,2)
 
     def test_guard_and_original_profile_survive_cancellation(self):
         job={}

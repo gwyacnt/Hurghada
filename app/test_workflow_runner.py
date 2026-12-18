@@ -297,6 +297,175 @@ class WorkflowTurns(unittest.TestCase):
         self.assertTrue(self.plan.call_args.args[2])
         self.assertEqual(self.edit.call_args.kwargs['references'],(previous,))
 
+    def original_clip(self):
+        self.plan.return_value = (dict(steps=['animate'], seconds=15, sound='silent',
+                                       shape='square', shapeQuote='square'), '')
+        return self.send(text=f'Animate {self.first} with a slow pan. Square, silent, 15 seconds.')
+
+    def test_video_followup_composites_new_path_with_selected_clip_and_retries_from_copies(self):
+        self.settings('unrestricted')
+        view, original, clip = self.original_clip()
+        [path] = self.paths(clip)
+        # A newer video from the same original message is on a different branch.
+        _, _, sibling = self.send(id=view['id'], retry=original['id'], retryReply=clip['id'])
+        self.assertNotEqual(self.paths(sibling), [path])
+        self.first.unlink()
+        self.plan.return_value = (dict(steps=['edit','animate'], fromVideo=True, base=2), '')
+        _, user, output = self.send(id=view['id'], leaf=clip['id'],
+                                    text=f'Add the balloon in {self.second} to the same video.')
+        [copy] = self.paths(user)
+        [still, revised] = self.paths(output)
+        self.assertEqual(user['trace']['videoSourceId'], clip['attachments'][0]['id'])
+        self.assertEqual(user['trace']['sourceImageCount'], 1)
+        self.assertEqual(self.edit.call_args.kwargs['source'], path.with_suffix('.jpg'))
+        self.assertEqual(self.edit.call_args.kwargs['references'], (copy,))
+        self.assertEqual(self.movie.call_args.kwargs['source'], still)
+        self.assertNotEqual(revised, path)
+        self.assertTrue(path.is_file())
+        self.assertEqual(output['attachments'][-1]['mime'], 'video/mp4')
+        self.assertEqual(output['trace']['videoEngine'], 'ltx-open')
+        prompt, shape = self.movie.call_args.args[:2]
+        self.assertEqual(shape, 'square')
+        self.assertEqual(self.movie.call_args.kwargs['seconds'], 15)
+        self.assertEqual(self.movie.call_args.kwargs['sound'], 'silent')
+        self.assertIn('slow pan', prompt)
+        self.assertIn('Add the balloon', prompt)
+        self.assertNotIn(str(self.home), prompt)
+        self.second.unlink()
+        with patch.object(local_references, '_copy', side_effect=AssertionError('unexpected reread')):
+            _, retried, again = self.send(id=view['id'], retry=user['id'], retryReply=output['id'])
+        self.assertEqual(self.paths(retried), [copy])
+        self.assertEqual(self.edit.call_args.kwargs['source'], path.with_suffix('.jpg'))
+        self.assertEqual(self.edit.call_args.kwargs['references'], (copy,))
+        self.assertEqual(self.movie.call_args.args[:2], (prompt, shape))
+        self.assertEqual(again['attachments'][-1]['mime'], 'video/mp4')
+        self.confirm.assert_not_called()
+        self.web.assert_not_called()
+
+    def test_video_followup_without_files_and_an_independent_new_animation(self):
+        view, _, clip = self.original_clip()
+        self.plan.return_value = (dict(steps=['animate'], fromVideo=True), '')
+        _, user, output = self.send(id=view['id'], leaf=clip['id'], text='Pan in the opposite direction.')
+        self.assertFalse(user['attachments'])
+        self.assertEqual(self.movie.call_args.kwargs['source'], self.paths(clip)[0].with_suffix('.jpg'))
+        self.assertIn('slow pan', self.movie.call_args.args[0])
+        self.assertIn('opposite direction', self.movie.call_args.args[0])
+        self.assertEqual(self.movie.call_args.args[1], 'square')
+        self.assertEqual(self.movie.call_args.kwargs['seconds'], 15)
+        self.assertEqual(self.movie.call_args.kwargs['sound'], 'silent')
+        self.plan.return_value = (dict(steps=['animate']), '')
+        _, fresh, other = self.send(id=view['id'], leaf=output['id'],
+                                    text=f'Make a separate animation of {self.second} rising.')
+        self.assertNotIn('videoSourceId', fresh['trace'])
+        self.assertEqual(self.movie.call_args.kwargs['source'], self.paths(fresh)[0])
+        self.assertNotIn('slow pan', self.movie.call_args.args[0])
+        self.assertEqual(other['trace']['videoShape'], 'portrait')
+        self.assertEqual(other['trace']['videoSeconds'], media_profiles.DEFAULTS['normal']['seconds'])
+        self.assertEqual(other['trace']['videoSound'], media_profiles.DEFAULTS['normal']['sound'])
+        self.edit.assert_not_called()
+
+    def test_repeat_motion_on_a_new_subject_does_not_merge_frames(self):
+        view, _, clip = self.original_clip()
+        self.plan.return_value = (dict(steps=['animate'],repeatMotion=True), '')
+        _, user, output = self.send(id=view['id'], leaf=clip['id'],
+                                    text=f'Do that same movement on {self.second} alone.')
+        self.assertIn('slow pan', self.movie.call_args.args[0])
+        self.assertEqual(self.movie.call_args.kwargs['source'], self.paths(user)[0])
+        self.assertEqual(self.movie.call_args.kwargs['seconds'], 15)
+        self.assertEqual(output['trace']['videoShape'], 'portrait')
+        self.assertEqual(output['trace']['motionSourceId'], clip['attachments'][0]['id'])
+        self.edit.assert_not_called()
+
+    def test_resume_failed_animation_by_followup_or_retry_from_verified_still(self):
+        view, _, clip = self.original_clip()
+        self.plan.return_value = (dict(steps=['edit','animate'],fromVideo=True,base=2), '')
+        self.fail_video=True
+        _, user, partial = self.send(id=view['id'], leaf=clip['id'],
+                                     text=f'Add the balloon in {self.second} and let it rise.')
+        [still] = self.paths(partial)
+        self.assertIn('interrupted',partial['content'])
+        self.paths(clip)[0].with_suffix('.jpg').unlink()
+        self.fail_video=False
+        self.plan.return_value = (dict(steps=['animate'], fromVideo=True), '')
+        _, _, resumed = self.send(id=view['id'], leaf=partial['id'], text='Finish the animation.')
+        self.assertEqual(self.movie.call_args.kwargs['source'], still)
+        self.assertIn('let it rise', self.movie.call_args.args[0])
+        self.assertEqual(resumed['trace']['videoShape'], 'square')
+        self.assertEqual(resumed['trace']['videoSeconds'], 15)
+        self.assertIn('saved scene',resumed['content'])
+        _, _, retried = self.send(id=view['id'], retry=user['id'], retryReply=partial['id'])
+        self.assertEqual(retried['attachments'][-1]['mime'], 'video/mp4')
+        self.assertEqual(self.movie.call_args.kwargs['source'], still)
+        self.assertEqual(self.edit.call_count,1)
+
+    def test_retry_legacy_text_reply_after_video_can_only_recover_an_explicit_media_followup(self):
+        view, _, clip = self.original_clip()
+        self.plan.return_value = (dict(steps=['answer']), '')
+        self.stream.side_effect=[('I could not find a picture.', [])]
+        with patch.object(intake, 'needs_pixels', return_value=False):
+            _, user, answer = self.send(id=view['id'],leaf=clip['id'],web='off',
+                                        text=f'Add the balloon from {self.second} to the same scene.')
+        self.assertFalse(user['attachments'])
+        self.plan.return_value=(dict(steps=['edit','animate'],fromVideo=True,base=2),'')
+        self.confirm.return_value=True
+        _, _, result=self.send(id=view['id'],retry=user['id'],retryReply=answer['id'],web='off')
+        self.assertTrue(self.plan.call_args.kwargs['clip_only'])
+        self.confirm.assert_called_once()
+        self.assertEqual(result['attachments'][-1]['mime'],'video/mp4')
+
+    def test_video_retry_requires_fresh_inline_approval_for_unbound_path_even_with_full_access(self):
+        view, _, clip = self.original_clip()
+        self.settings(access='off')
+        self.plan.side_effect = lambda *a: (dict(steps=['edit','animate'], fromVideo=True, base=2), '')
+        with patch.object(local_references, '_copy', wraps=local_references._copy) as read:
+            _, user, failed = self.send(id=view['id'], leaf=clip['id'],
+                                        text=f'Also include the balloon from {self.second}.')
+            self.assertTrue(user['trace']['unboundPaths'])
+            self.assertFalse(user['attachments'] or failed['attachments'])
+            self.settings(access='full')
+            _, _, declined = self.send(id=view['id'], retry=user['id'], retryReply=failed['id'])
+            self.confirm.assert_called_once()
+            message = self.confirm.call_args.args[3]
+            self.assertIn(str(self.second), message)
+            self.assertNotIn(str(self.first), message)
+            self.assertIn('declined', declined['content'])
+            self.assertFalse(declined['attachments'])
+            _, _, blocked = self.send(id=view['id'], retry=user['id'])
+            self.assertFalse(blocked['attachments'])
+            self.confirm.assert_called_once()
+            read.assert_not_called()
+            self.movie.assert_called_once()
+            self.confirm.return_value = True
+            _, accepted, result = self.send(id=view['id'], retry=user['id'], retryReply=declined['id'])
+            self.assertEqual(self.confirm.call_count, 2)
+            read.assert_called_once()
+            self.assertEqual(read.call_args.args[0], self.second)
+            self.assertNotIn('unboundPaths', accepted['trace'])
+            self.assertEqual(result['attachments'][-1]['mime'], 'video/mp4')
+
+    def test_text_intake_gets_only_the_selected_prior_exchange_with_paths_removed(self):
+        seen = []
+        def capture(text, count, prior, first, job):
+            seen.append((job.get('_priorTopic'), job.get('_priorReply')))
+            return dict(steps=['answer']), ''
+        self.plan.side_effect = capture
+        self.stream.side_effect = [('Earlier answer.', []), ('The second option is a blue balloon.', []),
+                                   ('Different branch.', []), ('It floats.', [])]
+        view, _, _ = self.send(text='Start a list.', web='off')
+        _, user, reply = self.send(id=view['id'], text='What is the second option?', web='off')
+        # Use a saved reply containing a local path without granting access to that file.
+        with self.db:
+            self.db.execute('UPDATE messages SET content=? WHERE id=?',
+                            (reply['content']+' See '+str(self.second), reply['id']))
+        self.send(id=view['id'], retry=user['id'], retryReply=reply['id'], web='off')
+        self.send(id=view['id'], leaf=reply['id'], text='What does it do?', web='off')
+        self.assertEqual(seen[0], (None, None))
+        self.assertEqual(seen[-1], ('What is the second option?', 'The second option is a blue balloon. See Image 1'))
+        self.assertNotIn('_priorReply', self.plan.call_args.args[-1])
+        self.confirm.assert_not_called()
+        self.edit.assert_not_called()
+        self.movie.assert_not_called()
+
     def test_followups_edit_only_the_latest_result_and_retry_keeps_its_source(self):
         view, originals, output = self.send()
         self.assertEqual(len(self.paths(originals)), 2)
