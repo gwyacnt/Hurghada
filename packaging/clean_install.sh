@@ -1,5 +1,5 @@
 #!/bin/bash
-# This opt-in test installs Hurghada on the lab account. It never resets an existing installation.
+# This opt-in test installs Zawty on the lab account. It never resets an existing installation.
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")/.."

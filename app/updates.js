@@ -6,7 +6,7 @@ window.LocalUpdates=(()=>{
  async function checkDue(){
   try{
    const r=await request('auto');
-   if(r.checkedNow&&r.available&&!r.error)notify('Hurghada '+r.latest+' is available in Settings → Privacy.')
+   if(r.checkedNow&&r.available&&!r.error)notify('Zawty '+r.latest+' is available in Settings → Privacy.')
   }catch{/* An offline or busy update service must not interrupt a chat. */}
  }
  function boot(){
@@ -54,7 +54,7 @@ window.LocalUpdates=(()=>{
    status.textContent=r.error||(actionText(r));
    if(r.latest){
     const link=el('a','click','Review '+r.latest+' on GitHub');
-    link.href='https://github.com/gwyacnt/Hurghada/releases/tag/'+encodeURIComponent(r.latest);
+    link.href='https://github.com/gwyacnt/Zawty/releases/tag/'+encodeURIComponent(r.latest);
     link.rel='noopener noreferrer';
     const actions=box('line',link);
     if(r.available&&r.staged!==r.latest)actions.append(button('Download source ZIP',()=>load('stage',{tag:r.latest}),'click'));

@@ -59,7 +59,7 @@ let S={},engine={},chat=null,project='',results={},files=[],sources='',picture=f
 const content=$('content'),modal=$('modal'),view=$('viewport'),draft=$('draft');
 function notify(t){clearTimeout(toastTimer);if(modal.open){content.querySelector('.err')?.remove();let e=el('div','err',t);content.prepend(e);content.scrollTop=0;return}$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,5400)}
 window.addEventListener('unhandledrejection',e=>{notify(e.reason?.message||'Could not finish that request.');e.preventDefault()});
-async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',keepalive:k==='workspace'&&data.action==='save'&&JSON.stringify(data).length<12000,headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Object.assign(Error(msg||'Hurghada could not finish this action.'),{httpStatus:r.status})}return k==='speech'?r.blob():r.json()}
+async function post(k,data={},name){const raw=data instanceof Blob||data instanceof ArrayBuffer;let r=await fetch('/api/'+k,{method:'POST',keepalive:k==='workspace'&&data.action==='save'&&JSON.stringify(data).length<12000,headers:{'X-Local-AI':'desktop','Content-Type':raw?'application/octet-stream':'application/json',...(name?{'X-Name':encodeURIComponent(name)}:{})},body:raw?data:JSON.stringify(data)});if(!r.ok){let msg;try{msg=(await r.json()).error}catch{}throw Object.assign(Error(msg||'Zawty could not finish this action.'),{httpStatus:r.status})}return k==='speech'?r.blob():r.json()}
 function putOptionsBack(){
  window.ImageViewer?.dispose();
  if($('moreOptions').parentNode!==$('optionDock'))$('optionDock').append($('moreOptions'));
@@ -309,7 +309,7 @@ async function syncSidebar(){
 let debounce;
 $('query').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(sidebar,160)};
 $('clear').onclick=()=>scope('');
-function editProject(o){let name=input(o?.name||'','Project name'),rules=input(o?.instructions||'','How should Hurghada help in this project?',5);rules.maxLength=4000;dialog(o?'Project settings':'New project',field('Name',name),field('Project instructions',rules),button('Save project',async()=>{let v=await post('project',{id:o?.id,name:name.value,instructions:rules.value});close();await state();await scope(v.id)},'primary'));name.focus()}
+function editProject(o){let name=input(o?.name||'','Project name'),rules=input(o?.instructions||'','How should Zawty help in this project?',5);rules.maxLength=4000;dialog(o?'Project settings':'New project',field('Name',name),field('Project instructions',rules),button('Save project',async()=>{let v=await post('project',{id:o?.id,name:name.value,instructions:rules.value});close();await state();await scope(v.id)},'primary'));name.focus()}
 $('addProject').onclick=()=>editProject();
 function editChat(item=chat){
  if(!item?.id)item=chat;
@@ -356,7 +356,7 @@ function confirmDelete(item,titleOnly=false){
    if(!titleOnly)window.LocalCanvas?.forget(id);
    if(!titleOnly)for(const key of drafts.keys())if(key.startsWith('chat:'+id+':'))drafts.delete(key);
    close();await state();await sidebar();repaintPanel();
-   if(result.cleanupPending)dialog('Chat deleted',el('p','','Some files could not be removed yet. Hurghada will retry when the service restarts.'),button('OK',close,'primary'));
+   if(result.cleanupPending)dialog('Chat deleted',el('p','','Some files could not be removed yet. Zawty will retry when the service restarts.'),button('OK',close,'primary'));
    else notify(titleOnly?'Title removed':'Chat deleted')
   }finally{confirm.disabled=false}
  },'delete-confirm');
@@ -364,7 +364,7 @@ function confirmDelete(item,titleOnly=false){
  const title=el('strong','delete-name',item.title);
  const message=el('p','delete-note');
  if(titleOnly)message.append('Remove ',title,' from this list? There are no messages stored for this title. The original archive will be kept.');
- else message.append('This will permanently delete ',title,' and all its branches from Hurghada. This includes its images, videos, previews and other files. Files still used by another chat or the library are kept. This can’t be undone.');
+ else message.append('This will permanently delete ',title,' and all its branches from Zawty. This includes its images, videos, previews and other files. Files still used by another chat or the library are kept. This can’t be undone.');
  if(!titleOnly&&item.source!=='local')message.append(' The original archive is kept. Reimporting it can restore the original messages, but local replies will be lost.');
  dialog(titleOnly?'Remove title?':'Delete chat?',message,box('line delete-actions',cancel,confirm));cancel.focus()
 }
@@ -1845,7 +1845,7 @@ $('webMode').onclick=()=>{
  for(const [k,label] of [['off','Off'],['auto','Auto'],['on','On']]){
   options.append(button(label,async()=>{await setPrefs({web:k});close();draft.focus()},S.preferences.web===k?'selected':''))
  }
- dialog('Web search',options,p(webInfo),small('Applies across chats. Hurghada can inspect your PC first and then search. The full hardware report, files and saved notes stay local. Web pages and ads cannot issue desktop commands.'),button('Enter a search manually',webPanel,'row','globe'))
+ dialog('Web search',options,p(webInfo),small('Applies across chats. Zawty can inspect your PC first and then search. The full hardware report, files and saved notes stay local. Web pages and ads cannot issue desktop commands.'),button('Enter a search manually',webPanel,'row','globe'))
 };
 function webPanel(){
  if(mediaSelected())return;
@@ -2073,7 +2073,7 @@ async function settings(tab='Model'){
    else nodes.push(small('Strata runs on the Radeon through HIP. Vision is processed locally.'));
  }
  if(tab==='Memory'){
-  let notes=input(S.preferences.memory,'Preferences, background, or other details you want Hurghada to remember.',8);notes.maxLength=4000;
+  let notes=input(S.preferences.memory,'Preferences, background, or other details you want Zawty to remember.',8);notes.maxLength=4000;
   let preview=button('Review archived profile',async()=>{let r=await post('profile');if(!r.text){notify('No saved profile found.');return}if(notes.value&& !confirm('Replace the text in the editor? Your saved notes will stay unchanged until you press Save.'))return;notes.value=r.text});
   nodes=[p('These notes are included in every new local request. Project instructions apply only to chats in that project. You can edit or clear this text at any time.'),field('Saved notes',notes),box('line',button('Save notes',async()=>{await setPrefs({memory:notes.value});close();notify('Saved on this computer.')},'primary'),preview),small('The archived profile is a partial summary. Review it before saving. No notes are collected automatically.')];
  }
@@ -2172,7 +2172,7 @@ async function settings(tab='Model'){
   nodes=[el('h3','','Android companion'),p(phone.disabled?'Phone access is disabled. Create a fresh pairing key to enable it.':phone.message),box('line',...(!phone.ready?[connect]:[]),...(phone.paired&&!phone.disabled?[exportKey,power]:[])),p('Copy the pairing file privately to your Android device, import it in the companion and remove the transfer copy. Anyone with this file and access to your tailnet can open your chats.'),p('Wake on your home Wi-Fi uses the PC’s network card. Away from home, configure an always-on relay on the same LAN. Automatic power-off requires verified wake evidence, no local user session, and 20 minutes without activity.'),small(phone.guard?'Guard files installed. Verified phone wakes can arm the timer on subsequent boots.':'Guarded shutdown is off. Setup requires local administrator authentication.'),box('line',rotate,...(phone.paired&&!phone.disabled?[revoke]:[])),small('Paired devices have access to chat history, memory and files. No public internet listener is created.')];
  }
  if(tab==='Privacy'){
-  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in the private data folder of your Hurghada installation. File permissions restrict access to your account. The application does not encrypt these files.'),p(S.desktop?'Review commands and Full access can run shell commands and Python on this PC. Full access skips app reviews. Host commands can use your files, credentials and network. Isolated mode runs Python offline.':'Phone sessions cannot issue desktop commands. Python runs in an offline sandbox with selected inputs.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
+  nodes=[el('h3','','What stays on this computer'),p('Conversations, saved notes, generated files and uploads are stored in the private data folder of your Zawty installation. File permissions restrict access to your account. The application does not encrypt these files.'),p(S.desktop?'Review commands and Full access can run shell commands and Python on this PC. Full access skips app reviews. Host commands can use your files, credentials and network. Isolated mode runs Python offline.':'Phone sessions cannot issue desktop commands. Python runs in an offline sandbox with selected inputs.'),el('h3','','When data leaves this computer'),p(webInfo),p('Manual search sends the text you enter. Providers and visited sites see your internet address. Saved search details are visible in chat. Opening an external link asks for confirmation.'),p('The chat service and model listen on this computer only. The model stays available after you close the window. Choose Unload model to release its memory.'),button('Inspect chat history',()=>historyPanel(),'click','archive')]
   if(S.desktop&&window.LocalUpdates)nodes.push(LocalUpdates.panel());
  }
  if(ver===settingsVersion&&modal.open)content.replaceChildren(...nodes)
@@ -2453,4 +2453,4 @@ async function boot(){
  });
  modal.addEventListener('close',scheduleRead)
 }
-boot().catch(e=>{document.body.dataset.ready='failed';$('modelName').textContent='Offline';$('progress').hidden=false;$('progressText').textContent=e.message;notify('Reopen Hurghada from the application menu or press Ctrl+R.')});
+boot().catch(e=>{document.body.dataset.ready='failed';$('modelName').textContent='Offline';$('progress').hidden=false;$('progressText').textContent=e.message;notify('Reopen Zawty from the application menu or press Ctrl+R.')});

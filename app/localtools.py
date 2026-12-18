@@ -438,7 +438,7 @@ def _docx(title, content, output):
     from docx.shared import Pt, RGBColor, Cm
     doc = Document()
     doc.core_properties.title = title
-    doc.core_properties.author = "Hurghada"
+    doc.core_properties.author = "Zawty"
     section = doc.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
     section.left_margin = section.right_margin = Cm(2.2)
@@ -471,7 +471,7 @@ def _pdf(title, content, output):
     for name, suffix in (("LocalSans", ""), ("LocalBold", "-Bold")):
         pdfmetrics.registerFont(TTFont(name, f"{_FONTDIR}/DejaVuSans{suffix}.ttf"))
     doc = SimpleDocTemplate(output, pagesize=A4, topMargin=50, bottomMargin=60,
-                            leftMargin=48, rightMargin=48, title=title, author="Hurghada")
+                            leftMargin=48, rightMargin=48, title=title, author="Zawty")
     styles = {}
     for kind, size, color, bold in (("title", 24, "#16344A", True), ("heading", 15, "#006E70", True),
                                      ("body", 10.5, "#233746", False), ("list", 10.5, "#233746", False)):
@@ -554,7 +554,7 @@ def _pptx(title, content, output):
     from pptx.util import Inches, Pt
     prs = Presentation()
     prs.core_properties.title = title
-    prs.core_properties.author = "Hurghada"
+    prs.core_properties.author = "Zawty"
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
     pages, head, body = [], title, []
     for kind, line in _lines(content):

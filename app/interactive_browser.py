@@ -52,7 +52,7 @@ def main(url):
     settings.set_allow_universal_access_from_file_urls(False)
     settings.set_enable_write_console_messages_to_stdout(False)
     settings.set_enable_javascript(True)
-    window = Gtk.Window(title='Hurghada · Private browser')
+    window = Gtk.Window(title='Zawty · Private browser')
     window.set_default_size(1120, 780)
     window.connect('destroy', lambda *_: Gtk.main_quit())
     container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -117,7 +117,7 @@ def main(url):
 
     def collect(*_):
         share.set_sensitive(False)
-        view.evaluate_javascript(_READ, -1, 'hurghada.visible-text', None, None, review)
+        view.evaluate_javascript(_READ, -1, 'zawty.visible-text', None, None, review)
 
     share.connect('clicked', collect)
     context.connect('download-started', lambda _, download: download.cancel())

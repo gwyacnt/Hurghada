@@ -62,7 +62,7 @@ def _notify(message):
         from gi.repository import Gio, GLib
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         args = GLib.Variant('(susssasa{sv}i)', (
-            'Hurghada', 0, 'dialog-information', 'Hurghada', message, [],
+            'Zawty', 0, 'dialog-information', 'Zawty', message, [],
             {'transient': GLib.Variant('b', True)}, 6000))
         bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
                       'org.freedesktop.Notifications', 'Notify', args, None,

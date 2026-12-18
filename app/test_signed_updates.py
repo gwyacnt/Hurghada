@@ -72,7 +72,7 @@ class SignedRelease(unittest.TestCase):
 
     def stage(self, proof=None, extra=None):
         data = io.BytesIO()
-        prefix = 'Hurghada-' + self.sha + '/'
+        prefix = 'Zawty-' + self.sha + '/'
         with zipfile.ZipFile(data, 'w') as archive:
             archive.comment = self.sha.encode()
             for n, blob in self.files.items():

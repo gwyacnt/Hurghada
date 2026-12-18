@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import time
 
+import audiovisual
 import auto_route
 import edit_spec
 import chat_titles
@@ -21,6 +22,7 @@ import media_review
 import online_research
 import portrait
 import turn_context
+import video_edit
 
 LABELS = {'plan':'Plan request', 'files':'Prepare reference images', 'photo':'Find and verify a photo',
           'research':'Research public sources', 'draw':'Create image', 'edit':'Edit image',
@@ -101,6 +103,7 @@ def route(c,d,job):
     history=image_history.History([],{})
     if d.get('id'):
         history=image_history.branch(c,cid,mid)
+    history.use_uploads(image_history.video_uploads(c,cid,mid))
     # A crash can land between the atomic import and the following plan save.
     # The upload count distinguishes those copies from actual new uploads.
     if (old and saved.get('unboundPaths') and refs and
@@ -122,7 +125,7 @@ def route(c,d,job):
     title=''
     # Older versions sometimes saved a text answer to a video request without
     # copying its reference. Only reconsider that specific local media action.
-    retry_clip=bool(old and old.get('steps')==['answer'] and history.video and refs
+    retry_clip=bool(old and old.get('steps')==['answer'] and (history.video or history.video_error) and refs
                     and not rows and d.get('_desktop') and d.get('retryReply')
                     and not d.get('sources') and not d.get('_workflow'))
     if old and not repair and not retry_clip:
@@ -139,6 +142,9 @@ def route(c,d,job):
             job.update(turn_context.previous(c,cid,mid))
         if history.video and not repair:
             job['_priorVideo']=turn_context.clip_context(history.video)
+        elif history.video_error and not repair:
+            # Classify the intent without exposing a different clip's context.
+            job['_priorVideo']={'motion':'','unfinished':False}
         if not rows and not refs and history.views:
             job['_imageViews']=history.labels()
         try:
@@ -156,6 +162,8 @@ def route(c,d,job):
     repeat=bool(saved.get('motionSourceId') or plan.pop('repeatMotion',False))
     video_id=saved.get('motionSourceId' if repeat else 'videoSourceId')
     if repeat or video_id or plan.pop('fromVideo',False):
+        if history.video_error:
+            raise ValueError(history.video_error)
         clip=history.video
         if not clip or (video_id and clip.id!=video_id):
             raise ValueError('The selected video is no longer available on this branch.')
@@ -167,6 +175,12 @@ def route(c,d,job):
             d['_motionSource']=clip
         else:
             d['_videoSource']=clip
+            method=saved.get('videoEdit') or plan.pop('videoEdit',None)
+            if method in ('person','propagate') and not clip.pending and 'edit' in plan['steps']:
+                d['_videoEdit']=method
+                d['_placement']=saved.get('placement') or plan.pop('side','auto')
+            elif clip.uploaded:
+                raise ValueError('Describe a visual change to the attached video, or attach a photo to animate independently.')
         prior=[]
         plan.pop('previous',None)
         plan.pop('portraitTransfer',None)
@@ -241,6 +255,8 @@ class Visual:
         self.flags={'uploadCount':d.get('_savedOptions',{}).get('uploadCount',len(rows))}
         self.clip=d.get('_videoSource')
         if self.clip:self.flags['videoSourceId']=self.clip.id
+        self.method=d.get('_videoEdit')
+        if self.method:self.flags.update(videoEdit=self.method,placement=d['_placement'])
         self.motion_source=d.get('_motionSource')
         if self.motion_source:self.flags['motionSourceId']=self.motion_source.id
         if d.get('_historyIds'):
@@ -262,6 +278,16 @@ class Visual:
         self.plan_steps()
 
     def plan_steps(self):
+        if self.method:
+            self.review=bool(f.config().get('vision'))
+            self.flow.add('files','Open the full video and references')
+            self.flow.add('prompt','Prepare video edit')
+            self.flow.add('edit','Animate the new person' if self.method=='person' else 'Edit a guide frame')
+            if self.method=='propagate':self.flow.add('review','Check the edit')
+            self.flow.add('animate','Track and composite all frames')
+            if self.review:self.flow.add('review','Review edited video')
+            self.flow.add('finish')
+            return
         if 'edit' in self.steps or ('animate' in self.steps and 'photo' not in self.steps and 'draw' not in self.steps):
             self.flow.add('files','Load the previous video frame and references' if self.clip else None)
         for action in self.steps:
@@ -329,6 +355,9 @@ class Visual:
         if self.motion_source:
             self.plan['motion']=('Apply only the movement to the new scene. Use only its subjects.\n'
                                  +self.motion_source.motion+'\n'+self.text)
+        if self.method:
+            video_edit.prepare(self)
+            return
         if self.clip:
             still,motion=turn_context.instructions(self.clip,len(self.images),self.text)
             if 'edit' in self.steps:self.plan['still']=still
@@ -580,7 +609,6 @@ class Visual:
             if q['videoEngine'] in media_profiles.SILENT_ONLY:
                 path=video.render(prompt,q['videoShape'],clip,self.notify,self.job,source=source,engine=q['videoEngine'])
             else:
-                import audiovisual
                 path=audiovisual.render(prompt,q['videoShape'],clip,self.notify,self.job,engine=q['videoEngine'],
                     seconds=q['videoSeconds'],sound=q['videoSound'],source=source)
             self.check()
@@ -632,6 +660,81 @@ class Visual:
         self.flags['baseImage']=self.plan.get('base',1)
         self.notify('Checking image roles')
 
+    def edit_video(self):
+        from fractions import Fraction
+        self.flow.begin('prompt')
+        job=self.job
+        shape=self.shape
+        if self.method=='person':
+            q=video_edit.subject_settings(self)
+            self.save_plan()
+            prompt=media_prompt.prepare(q,job)
+            media_render.validate_prompt(prompt)
+            self.model=self.renderer('animate',q)
+            self.flow.begin('edit',self.model)
+            layer=f.GENERATED/('Layer-'+secrets.token_hex(16)+'.mp4')
+            self.new.extend([layer,layer.with_suffix('.jpg')])
+            job.update(video=True,picture=False)
+            audiovisual.render(prompt,q['videoShape'],layer,self.notify,job,engine=q['videoEngine'],
+                               source=self.images[0],seconds=q['videoSeconds'],sound='silent')
+            self.flags.update(videoEngine=q['videoEngine'],promptMode=q['promptMode'])
+            self.flow.end(detail='New subject only')
+        else:
+            self.bind_edit()
+            q=self.options('edit')
+            self.save_plan()
+            prompt=''
+            if 'edit' not in self.cache:
+                draft=dict(q,text=self.edit.display(q['text']))
+                prompt=self.edit.render(media_prompt.prepare(draft,job))
+                media_render.validate_prompt(prompt)
+            self.flow.begin('edit',self.renderer('edit',q))
+            job.update(picture=True,video=False)
+            self.render('edit',q,prompt)
+            layer=self.images[0]
+            job.update(picture=False,video=True)
+        self.check()
+        self.model='MODNet · '+self.model if self.method=='person' else 'OpenCV · optical flow'
+        self.flow.begin('animate',self.model)
+        output=f.GENERATED/('Video-'+secrets.token_hex(16)+'.mp4')
+        self.new.extend([output,output.with_suffix('.jpg')])
+        report=video_edit.composite(self.source,layer,self.method,self.flags['placement'],output,job,self.notify)
+        self.check()
+        self.items.append(('animate',output))
+        self.flags.update(video=True,videoShape=shape,videoAudit=report,
+                          videoSeconds=round(self.info['frames']/Fraction(self.info['fps'])),
+                          videoSound='generated' if self.info['audio'] else 'silent',
+                          resolvedMotion=self.clip.motion or self.text)
+        job['tools'].append('Video editing')
+        sound='original audio verified' if self.info['audio'] else 'silent source'
+        self.flow.end(detail=f"{self.info['frames']} frames · {sound}")
+        message=('I added the person on the '+report['side'] if self.method=='person' and report.get('side')
+                 else 'I edited the existing clip')
+        message+=' and kept the original timing'+(' and audio.' if self.info['audio'] else '. The original was silent.')
+        result=self.examine('animate',q,output,tuple(self.images),self.text)
+        if result:
+            status=result['status']
+            note={'pass':'Visual check passed','mismatch':'Visual mismatch','uncertain':'Visual match unconfirmed'}[status]
+            self.flow.end('done' if status=='pass' else 'skipped',
+                          f"{note} · {result.get('frames',1)} samples")
+            if status!='pass':
+                message='The saved edit retains the original timing'+(' and audio.' if self.info['audio'] else '.')
+        if report.get('retimedSubject'):
+            message+=' I adjusted the new person’s motion to avoid an abrupt ending.'
+        if report.get('heldFrames'):
+            count=report['heldFrames']
+            unit='frame' if count==1 else 'frames'
+            message+=f" I held the added person steady for {count} {unit} to avoid a visual glitch."
+        if self.language not in ('','en'):
+            message=media_review._localize(dict(status='pass',correction='',summary=message),
+                                            'en',self.language,job)['summary']
+        if message:self.receipts.append(message)
+        # A sampled visual review cannot establish how the original was edited.
+        # Report the verified edit once. Retain warnings, never a speculative recap.
+        if result and result['status']!='pass' and result.get('summary'):
+            self.receipts.append(result['summary'])
+        if not self.receipts:self.receipts.append('MP4 · '+str(self.info['frames'])+' fr.')
+
     def execute(self):
         try:
             self.check()
@@ -643,11 +746,13 @@ class Visual:
             for step in self.steps:
                 self.check()
                 if step not in intake.MEDIA:self.public(step)
-            renders=[s for s in self.steps if s in intake.MEDIA]
+            if self.method:self.edit_video()
+            renders=[] if self.method else [s for s in self.steps if s in intake.MEDIA]
             # Resolve all required models and approvals before taking the GPU.
             queued=[]
-            if renders:self.flow.begin('prompt')
-            self.bind_edit()
+            if renders:
+                self.flow.begin('prompt')
+                self.bind_edit()
             for kind in renders:
                 q=self.options(kind)
                 self.save_plan()

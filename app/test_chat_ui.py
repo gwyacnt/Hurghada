@@ -21,10 +21,10 @@ const rows=[
  {id:'g',title:'Old draft',archived:1}
 ].map(item=>({source:'local',updated:1640995200,...item}));
 const demoActivity=[{label:'Reading context',at:0.1},{label:'Searching the web',at:1.9},{label:'Reading public pages',at:3.1},{label:'Thinking',at:6.4},{label:'Writing',at:10.1},{label:'Saving reply',at:14.1}];
-const demoTrace={seconds:14.23,usage:{input:1290,output:271,reasoning:105},tools:[],activity:demoActivity,model:'Hurghada',web:{rounds:1,pagesRead:3}};
+const demoTrace={seconds:14.23,usage:{input:1290,output:271,reasoning:105},tools:[],activity:demoActivity,model:'Zawty',web:{rounds:1,pagesRead:3}};
 const demoTurns=[
  {id:'m1',role:'user',content:'What is stored on the computer?',created:1640995200},
- {id:'m2',role:'assistant',content:'Your chat history and attachments stay on this computer.',created:1640995210,trace:{model:'Hurghada'}},
+ {id:'m2',role:'assistant',content:'Your chat history and attachments stay on this computer.',created:1640995210,trace:{model:'Zawty'}},
  {id:'ask',role:'user',content:'And what happens when I ask for a web search?',created:1640995260},
  {id:'answer',role:'assistant',created:1640995274,parent_id:'ask',trace:demoTrace,content:'The app finds pages relevant to your request and checks them before it replies.',html:'<p>The app finds pages relevant to your request and checks them before it replies. <a href="https://example.org/research">Read more</a></p>'}
 ];

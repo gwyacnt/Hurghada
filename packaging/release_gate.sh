@@ -9,7 +9,7 @@ if [[ "$mode" != --synthetic && "$mode" != --hardware && "$mode" != --signoff ]]
     exit 2
 fi
 revision=$(git rev-parse HEAD)
-echo "Hurghada release candidate $revision"
+echo "Zawty release candidate $revision"
 if [[ $mode == --signoff ]]; then
     [[ -z $(git status --porcelain) ]] || { echo 'A sign-off requires a clean release checkout.' >&2; exit 1; }
     for key in "commit=$revision" synthetic=pass fresh-install=pass chat=pass recovery=pass \
@@ -47,6 +47,9 @@ STAGE
     cp -a -- "$prefix/tools-venv" "$scratch/app/"
     cp -a -- packaging "$scratch/"
     (cd "$scratch/app" && /usr/bin/python3 -B -m unittest discover -q)
+    if [[ -x "$prefix/portrait-venv/bin/python" ]]; then
+        (cd "$scratch/app" && "$prefix/portrait-venv/bin/python" -B -m unittest -q test_person_matte test_video_edit_worker)
+    fi
 )
 if [[ "$mode" == --synthetic ]]; then
     echo 'Synthetic checks completed. Hardware tests and operator sign-off remain outstanding.'

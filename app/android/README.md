@@ -1,11 +1,11 @@
-# Hurghada companion for Android
+# Zawty companion for Android
 
-This app opens an existing Hurghada workspace over an authenticated HTTPS connection. Chats and inference stay on the paired PC. Android 10 or later and an up-to-date Android System WebView are required. The app does not bundle a model, a VPN or a wake relay.
+This app opens an existing Zawty workspace over an authenticated HTTPS connection. Chats and inference stay on the paired PC. Android 10 or later and an up-to-date Android System WebView are required. The app does not bundle a model, a VPN or a wake relay.
 
 ## Pair a PC
 
 1. Connect the phone and PC to your private Tailscale network. Verify that the PC gateway is available, then transfer the PC-generated private pairing file to the phone using a trusted method.
-2. Install the signed APK and open **Hurghada**. Choose **Open pairing file** or **Paste pairing details**. Check the addresses in the confirmation before saving.
+2. Install the signed APK and open **Zawty**. Choose **Open pairing file** or **Paste pairing details**. Check the addresses in the confirmation before saving.
 3. Remove any extra copies of the pairing file. It grants access to the workspace. The saved copy is encrypted with Android Keystore and app backup is disabled. To revoke access to a lost phone, rotate the token on the PC.
 4. Choose **Connect** when the computer is on. **Wake PC and connect** sends a wake request only after the first connection attempt cannot reach the PC. An authentication or certificate error blocks wake. **Disconnect** leaves the pairing saved. **Forget this PC** removes the local encrypted key.
 
@@ -45,7 +45,7 @@ export ANDROID_HOME=/path/to/android-sdk
 export KEYSTORE=/private/path/release.p12
 export KEYSTORE_PASSWORD_FILE=/private/path/keystore-password
 export KEY_ALIAS=localai
-./build.sh /path/to/Hurghada.apk
+./build.sh /path/to/Zawty.apk
 ```
 
 The build verifies APK signatures and ZIP alignment. To run the packet and origin tests with a JDK, use a temporary output directory.

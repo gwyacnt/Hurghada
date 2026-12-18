@@ -149,6 +149,7 @@ class Intake(unittest.TestCase):
 
     def test_video_followups_constrain_actions_and_ground_overrides(self):
         for label, count, steps, previous in [
+                ('ADD_PERSON', 1, ['edit','animate'], True),
                 ('MERGE', 1, ['edit','animate'], True),
                 ('MERGE', 2, ['edit','animate'], True),
                 ('RESTYLE', 0, ['edit','animate'], True),
@@ -171,6 +172,8 @@ class Intake(unittest.TestCase):
                 expected=dict(steps=steps)
                 if label!='OTHER':expected['language']='en'
                 if previous:expected['fromVideo']=True
+                if label=='ADD_PERSON':expected.update(videoEdit='person',side='auto')
+                if label in ('MERGE','RESTYLE'):expected.update(videoEdit='propagate')
                 if label=='REPEAT':expected['repeatMotion']=True
                 if 'edit' in steps:expected['base']=count+1
                 self.assertEqual(plan,expected)

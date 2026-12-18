@@ -141,7 +141,7 @@ def _verify(store, ticket):
     raw = _read(store / 'source.zip', updates._MAX)
     _require(digest(raw) == ticket['digest'])
     updates._check_archive(io.BytesIO(raw), tag, sha)
-    prefix = 'Hurghada-' + sha + '/'
+    prefix = 'Zawty-' + sha + '/'
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         info = archive.getinfo(prefix + SIGNATURE)
         _require(info.file_size <= 1024**2)
@@ -197,7 +197,7 @@ def _finish(store, archive_name):
     _sync(store)
 
 
-_CHALLENGE = 'HURGHADA_BOOT_TRIAL'
+_CHALLENGE = 'ZAWTY_BOOT_TRIAL'
 _trial = None
 
 

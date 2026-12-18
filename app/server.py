@@ -367,7 +367,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers['Content-Range']=f'bytes {start}-{end-1}/{size}'
             return self.send(path,'video/mp4',206,headers,span=(start,end))
         return self.send(path,'video/mp4',headers=headers)
-    def denied(self):return self.send({'error':'Open Hurghada from the application menu to sign in.'},code=403)
+    def denied(self):return self.send({'error':'Open Zawty from the application menu to sign in.'},code=403)
     def authenticated(self):
         try:
             v=http.cookies.SimpleCookie(self.headers.get('Cookie','')).get('localai_session')

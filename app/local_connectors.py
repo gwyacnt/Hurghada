@@ -189,8 +189,8 @@ def _create(path, tool, args, poll):
             raise ValueError('Use a single-line event title and a positive duration.')
         name = re.sub(r'([\\,;])', r'\\\1', args['title'])
         stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-        data = ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hurghada//Calendar//EN\r\nBEGIN:VEVENT\r\n'
-                f'UID:{uid}@hurghada.local\r\nDTSTAMP:{stamp}\r\nDTSTART:{start:%Y%m%dT%H%M%SZ}\r\n'
+        data = ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Zawty//Calendar//EN\r\nBEGIN:VEVENT\r\n'
+                f'UID:{uid}@zawty.local\r\nDTSTAMP:{stamp}\r\nDTSTART:{start:%Y%m%dT%H%M%SZ}\r\n'
                 f'DTEND:{end:%Y%m%dT%H%M%SZ}\r\nSUMMARY:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n').encode()
         filename = 'event-' + uid + '.ics'
     poll()

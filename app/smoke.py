@@ -123,6 +123,6 @@ def exercise(restart=True,picture=False):
   assert all(s1[key]>=s0[key] for key in ('chats','messages','attachments','library','files','codex','openwebui'))
 if __name__=='__main__':
  if not __debug__:raise SystemExit('Run tests without -O.')
- if not f.online():raise SystemExit('Start Hurghada and wait for the model first.')
+ if not f.online():raise SystemExit('Start Zawty and wait for the model first.')
  if not f.ROOT.samefile(BASE):raise SystemExit('Run the installed copy.')
  exercise('--restart' in sys.argv,'--picture' in sys.argv)

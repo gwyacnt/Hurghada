@@ -19,6 +19,7 @@ import image_history
 import importer
 import media_intent
 import mobile
+import workflow_runner
 
 # A source checkout has no web.key. Never read a real signing key for this test.
 with tempfile.TemporaryDirectory() as test_home, patch.object(f,'DATA',Path(test_home)):
@@ -335,6 +336,90 @@ class MediaAPI(unittest.TestCase):
             chat.add_file(self.db,cid,still,path)
         self.assertIsNone(image_history.recent(self.db,cid).video)
         self.assertEqual(image_history.recent(self.db,cid,job['reply']).video.id,aid)
+
+    def route_video(self,cid,mid,*,answer=False):
+        job=dict(chat=cid,user=mid)
+        job['_progress']=workflow_runner.Progress(job)
+        request=dict(id=cid,text='Describe the clip.' if answer else 'Change the lighting.',
+                     _modelProfile='normal')
+        def decide(*args):
+            self.assertIn('_priorVideo',job)
+            plan=dict(steps=['edit','animate'],fromVideo=True,videoEdit='propagate')
+            return (dict(steps=['answer']) if answer else plan),''
+        with patch.object(workflow_runner.intake,'decide',side_effect=decide):
+            return workflow_runner.route(self.db,request,job)
+
+    def test_video_followup_uses_upload_on_the_selected_branch_after_text_answer(self):
+        job=self.send(video=True,text='Pan across the mountains.')
+        cid=job['chat']
+        path=self.dir/'uploads'/'uploaded'
+        path.write_bytes(self.data)
+        with self.db:
+            question=importer.append(self.db,cid,'user','Describe this video.')
+            aid=chat.add_file(self.db,cid,question,path,name='shot.mp4',mime='application/octet-stream')
+            reply=importer.append(self.db,cid,'assistant','A street.')
+            edit=importer.append(self.db,cid,'user','Change the lighting.')
+            sibling=importer.append(self.db,cid,'user','Change the lighting.',job['reply'])
+        with patch.object(f,'allowed_file',side_effect=AssertionError('premature file access')):
+            self.assertEqual(self.route_video(cid,question).clip.id,aid)
+            selected=self.route_video(cid,edit)
+            self.assertEqual(selected.clip.id,aid)
+            self.assertTrue(selected.clip.uploaded)
+            self.assertEqual(selected.clip.motion,'')
+            self.assertEqual(image_history.recent(self.db,cid,reply).video.id,aid)
+            self.assertFalse(self.route_video(cid,sibling).clip.uploaded)
+        self.assertEqual(selected.clip.source(),path)
+
+    def test_video_upload_errors_only_block_clip_actions_and_never_reroute_to_old_clip(self):
+        job=self.send(video=True,text='An older video.')
+        cid=job['chat']
+        for names,error in [(('one.mp4','two.mp4'),'single MP4'),(('a.mp4','b.webm'),'single MP4'),
+                            (('scene.webm',),'H.264 MP4'),(('missing.mp4',),'unavailable')]:
+            with self.subTest(names=names):
+                with self.db:
+                    mid=importer.append(self.db,cid,'user','Describe the files.',job['reply'])
+                    for name in names:
+                        path=self.dir/'uploads'/name
+                        path.write_bytes(self.data)
+                        aid=chat.add_file(self.db,cid,mid,path)
+                        if name=='missing.mp4':
+                            self.db.execute('UPDATE attachments SET path=NULL WHERE id=?',(aid,))
+                self.assertIsNone(self.route_video(cid,mid,answer=True))
+                with self.db:
+                    importer.append(self.db,cid,'assistant','File description.')
+                    again=importer.append(self.db,cid,'user','Change the lighting.')
+                for user in (mid,again):
+                    with self.assertRaisesRegex(ValueError,error):
+                        self.route_video(cid,user)
+                self.assertIsNone(image_history.branch(self.db,cid,again).video)
+                self.assertIsNotNone(image_history.recent(self.db,cid,job['reply']).video)
+
+    def test_failed_propagation_guide_never_replaces_selected_clip(self):
+        job=self.send(video=True,text='A gently moving camera.')
+        cid=job['chat']
+        aid=self.detail(job)[-1]['attachments'][0]['id']
+        with self.db:
+            request=importer.append(self.db,cid,'user','Change the lighting.')
+            failed=importer.append(self.db,cid,'assistant','Could not encode the video.')
+            path=f.GENERATED/'Image-guide.png'
+            Image.new('RGB',(16,16)).save(path)
+            still=chat.add_file(self.db,cid,failed,path)
+            trace=dict(videoEdit='propagate',videoSourceId=aid,checkpoints=[dict(kind='edit',id=still)],
+                       workflow=dict(steps=[dict(kind='animate',status='failed')]))
+            self.db.execute('INSERT INTO traces VALUES(?,?)',(failed,json.dumps(trace)))
+            retry=importer.append(self.db,cid,'user','Try the edit again.')
+        history=image_history.branch(self.db,cid,retry)
+        self.assertEqual(history.video.id,aid)
+        self.assertFalse(history.video.pending)
+        self.assertEqual(history.views,{})
+        self.assertEqual(self.route_video(cid,retry).clip.id,aid)
+        # A regular interrupted animation still resumes from the verified still.
+        with self.db:
+            trace.pop('videoEdit')
+            self.db.execute('UPDATE traces SET data=? WHERE mid=?',(json.dumps(trace),failed))
+        pending=image_history.branch(self.db,cid,retry).video
+        self.assertTrue(pending.pending)
+        self.assertEqual(pending.id,still)
 
     def test_compound_video_uses_actual_motion_and_validated_metadata(self):
         job=self.send(video=True,text='Animate the scene.')

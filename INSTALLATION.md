@@ -1,8 +1,10 @@
-# Install and maintain Hurghada
+# Install and maintain Zawty
 
 Run `./setup` from a trusted checkout as the signed-in desktop user. The supported workstation runs Debian 13 x86-64 on a Ryzen 5 7600X, 32 GB RAM and a Radeon RX 9070 XT with 16 GB VRAM. Keep around 247 GB free for the full initial installation. The setup command can install missing Debian packages through apt. You may need to authorize apt, sign back in for device group changes or free storage. Internet is required for dependencies, models and the Android package. No hosted inference account is needed.
 
-The installer maintains the existing private directory, service names and desktop ID so upgrades keep local data and launcher associations. The default directory is `~/.local/share/qwen-desk-kit`. A recognized older `LocalAI` subdirectory is reused. Keep using the same `--prefix /path/to/Hurghada` on subsequent runs if you chose a custom destination. Never install inside the checkout.
+The installer maintains the existing private directory, service names and desktop ID so upgrades keep local data and launcher associations. The default directory is `~/.local/share/qwen-desk-kit`. A recognized older `LocalAI` subdirectory is reused. Keep using the same `--prefix /path/to/Zawty` on subsequent runs if you chose a custom destination. Never install inside the checkout.
+
+**Upgrading from Hurghada or Local AI** requires a [Zawty checkout](https://github.com/gwyacnt/Zawty) and a normal `./setup` run. Close the app and finish pending updates first. Keep your existing installation directory, including its original name. The installer updates matching launchers and services in place and preserves local chats, settings, model files and compatible backups. Install the newly signed Zawty APK over the previous companion to keep your saved pairing.
 
 | Command | Use |
 | --- | --- |
@@ -16,7 +18,7 @@ The installer maintains the existing private directory, service names and deskto
 | `./setup --repair voice` | Rebuild Whisper and verify its speech model |
 | `./setup --repair chat` | Re-run the Qwen4 preparer, preserving verified linked weights |
 | `./setup --repair gemma` | Run the pinned Gemma installer |
-| `./setup --repair phone` | Re-fetch the verified Hurghada APK without pairing a phone |
+| `./setup --repair phone` | Re-fetch the verified Zawty APK without pairing a phone |
 | `./setup --repair dependencies` | Install missing Debian dependencies and run system checks |
 | `./setup --validate` | Exercise actual local generation on an installed desktop |
 
@@ -30,7 +32,7 @@ Close the desktop, let all tasks finish and disable active schedules before a re
 
 ```bash
 systemctl --user stop local-ai.service
-./setup --backup "$HOME/Hurghada-backup.zip"
+./setup --backup "$HOME/Zawty-backup.zip"
 systemctl --user start local-ai.service
 ```
 
@@ -40,7 +42,7 @@ On an already installed destination, restore only an archive you created and tru
 
 ```bash
 systemctl --user stop local-ai.service
-./setup --restore "$HOME/Hurghada-backup.zip"
+./setup --restore "$HOME/Zawty-backup.zip"
 systemctl --user start local-ai.service
 ```
 

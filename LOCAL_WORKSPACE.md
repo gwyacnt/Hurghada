@@ -1,4 +1,4 @@
-# Working in Hurghada
+# Working in Zawty
 
 Run `./setup` in the checkout from your GNOME desktop session. [Hardware and disk requirements](README.md#install-on-debian-13) are unchanged for the supported GPU platform. The full model set now takes an estimated 247 GB of working space during a fresh install. Setup checks the user session, worker isolation, AMD graphics access, memory and storage before large downloads.
 
@@ -56,7 +56,7 @@ In an existing chat, open **Files** in the right panel.
 
 The spreadsheet editor supports arithmetic, SUM, AVERAGE, COUNT, MAX and MIN. XLSX exports contain the calculated values. Edit and export slides, or use the image editor to crop, rotate, mirror, adjust lighting, draw, outline and cover areas. Export edits as PNG.
 
-## Talk to Hurghada
+## Talk to Zawty
 
 Choose your microphone under **Settings → Dictation**. With an empty composer, open **+ → Voice conversation**. Speak, then pause. A live indicator shows microphone use and interim text. Local Whisper finishes the transcript before sending it. Plain-text answers can begin playing in complete sentences during generation. The saved reply can include corrections. Press **Interrupt** or **Esc** during playback to speak again, or **End voice** to exit.
 

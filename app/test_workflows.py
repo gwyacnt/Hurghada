@@ -94,6 +94,15 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.log, [])
         self.assertFalse(w._STATE.exists())
 
+    def test_legacy_unit_names_survive_an_upgrade(self):
+        w._UNITS.mkdir()
+        for path, body in w._unit_data(next(iter(w._rows().values()))).items():
+            for old in ("Hurghada", "Local AI"):
+                path.write_text(body.replace("Description=Zawty ", f"Description={old} "))
+                self.assertTrue(w._matches(path, body))
+                path.write_text(path.read_text() + "Modified=true")
+                self.assertFalse(w._matches(path, body))
+
     def test_explicit_consent_once_then_revocation(self):
         key = w.list_workflows()[0]["id"]
         self.assertTrue(w.enable(key)["active"])

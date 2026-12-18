@@ -1,6 +1,8 @@
-# Hurghada
+<img align="left" src="app/logo.svg" width="72" alt="Golden jackal on midnight blue">
 
-Run chat, research, image editing, video generation and dictation from one GNOME app. Both modes can plan a request, consult local specialists and pass an edited image into a video renderer. You can choose chat, image and video models independently and review the render prompts before generation.
+# Zawty
+
+Run chat, research, image editing, video generation, video editing and dictation from one GNOME app. Both modes can plan a request, consult local specialists and pass an edited image into a video renderer. You can choose chat, image and video models independently and review the render prompts before generation.
 
 [Install, repair or restore](INSTALLATION.md) · [Workspace features](LOCAL_WORKSPACE.md) · [Phone companion](PHONE.md) · [Signed updates](SIGNED_UPDATES.md)
 
@@ -16,11 +18,11 @@ Open a terminal in the repository checkout. Run one command as your desktop user
 ./setup
 ```
 
-For a [source ZIP](https://github.com/gwyacnt/Hurghada/archive/refs/heads/main.zip), extract it and use `bash setup` if the ZIP extractor removed executable permissions. The `./.setup` alias runs the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It checks H.264 and 48 kHz AAC encoding with a short synthetic clip, checks for GStreamer playback components, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
+For a [source ZIP](https://github.com/gwyacnt/Zawty/archive/refs/heads/main.zip), extract it and use `bash setup` if the ZIP extractor removed executable permissions. The `./.setup` alias runs the same installer. Setup brings in Python if missing, checks the GPU and installs missing Debian packages through apt. It downloads the signed Strata engine, weights, encoders, image and video runtime, Whisper and the document tools. It checks H.264 and 48 kHz AAC encoding with a short synthetic clip, checks for GStreamer playback components, runs tests and registers the launcher. No separate model downloads, API keys, Python environment, Ollama or LM Studio are needed for the default install. Use the same command after an interrupted download.
 
 You need an internet connection during setup and administrator access for missing system packages. Debian may ask for your password and confirmation. A user without access to the GPU devices may need an administrator to grant access and a fresh login. Setup leaves accounts and device permissions alone. Keep your models, credentials and chat databases outside the source checkout.
 
-Open **Hurghada** in GNOME or run `gtk-launch org.localai.Workspace`. Click **+** in the message box to switch between **Normal** and **Unrestricted**. The PC runs one chat model at a time for the desktop and paired phone. These are the profile defaults on a fresh install.
+Open **Zawty** in GNOME or run `gtk-launch org.localai.Workspace`. Click **+** in the message box to switch between **Normal** and **Unrestricted**. The PC runs one chat model at a time for the desktop and paired phone. These are the profile defaults on a fresh install.
 
 | Mode | Chat · 16,384 tokens | Images and edits | Video · 10 seconds with sound |
 | --- | --- | --- | --- |
@@ -80,9 +82,19 @@ Send one message in either **Normal** or **Unrestricted**. For example, attach a
 3. The app can research a subject or retrieve a public photo before editing. The editor and video renderer run separately so the chat model can check the still before animation. An uncertain visual match stops the request before video rendering.
 4. The finished files appear above the reply. If a later step fails, **Try again** can reuse a verified photo or image. With no new attachment, a follow-up edit uses the latest result on the current chat branch. To borrow a detail from an original, refer to its original number, for example “Use the colors from Image 2.” Expand the activity list to see which pictures the editor used.
 
-For follow-ups, the planner gets a short excerpt of the preceding exchange on this branch. After a video, attach another picture or give its path and ask to include the new subject in the same scene. Hurghada combines the new references with the clip’s opening frame and renders a new video, keeping the previous motion directions, shape, duration and audio setting unless you change them. The original clip stays intact. The exact movement and soundtrack can change. To start over, ask to animate the new photo separately. You can also ask to repeat just the movement with the new subject. If animation fails after the scene has passed review, you can ask to finish the animation.
+For follow-ups, the planner gets a short excerpt of the preceding exchange on this branch. Ask to animate the new photo separately to start over. You can also ask to repeat just the movement with a new subject. If animation fails after the scene has passed review, you can ask to finish the animation.
 
-The [local planner](app/turn_context.py) follows the [conversation history pattern](https://developers.openai.com/api/docs/guides/conversation-state) and uses [checkpoints on the current thread](https://docs.langchain.com/oss/javascript/langgraph/persistence) to resume work. Hurghada uses its own SQLite database and local files for both. The planner selects an action. The app resolves the file IDs and checks permissions.
+### Edit an existing video
+
+In **Normal** or **Unrestricted**, start with a clip in the chat or attach an MP4. Attach one new portrait or supply its desktop path. For example, “Have the person from this photo join on the right. Keep the existing motion and audio.” Without a side preference, the editor looks for space beside the original subject. Use a clear photo of one person, ideally with framing and lighting close to those of the clip. You can follow up on the result again.
+
+Zawty renders movement for the added person separately with the mode’s LTX model. It separates the person from the background, tracks camera motion and places them behind existing foreground subjects on each original frame. For other visual changes, an edited guide frame supplies the change and optical flow carries it across the moving source. Changing the motion itself or asking for a new animation starts a new render and can change the soundtrack.
+
+The original file stays intact. A full-clip edit writes a new H.264 video, checks timing and frame count, copies any AAC soundtrack and compares its audio packets with the source. A silent clip stays silent. The expanded activity shows the editor, frames processed, sound check and any visual review. The visual review samples frames and can miss artifacts.
+
+**Limits.** Use one continuous shot of up to 20 seconds, constant 1–60 fps H.264 MP4, up to 1920 × 1080 or the portrait equivalent, with optional AAC of the same length. Use upright footage without a rotation tag. Leave at least 2 GiB free. Crowded shots, rapid camera moves, occlusions or major changes in pose can cause rough edges, drifting edits or a rejected result. When the added animation ends in an unexpected fade or cut, the editor can retime the usable part of that layer to fit. If the new animation briefly loses the face, the editor holds only the added person steady for up to a quarter second at 24 fps and reports the affected frame count. A longer loss stops the edit. The added person moves independently. Interactions, lip sync, exact likeness and matching shadows are not guaranteed. Default `./setup` includes the video editor. It needs both the image and video components.
+
+The [local planner](app/turn_context.py) follows the [conversation history pattern](https://developers.openai.com/api/docs/guides/conversation-state) and uses [checkpoints on the current thread](https://docs.langchain.com/oss/javascript/langgraph/persistence) to resume work. Zawty uses its own SQLite database and local files for both. The planner selects an action. The app resolves the file IDs and checks permissions.
 
 For a clear edit mismatch, Auto can try up to two corrections, switching compatible editors when possible. A repeated finding stops the loop. Explicit renders, manual model selection, prompt **Review** and retries skip this extra attempt. Inspect the result yourself. A model can miss visual errors, and the sampled preview frames alone cannot establish motion quality or verify sound.
 
@@ -259,7 +271,18 @@ Enable local tools in **+ → Tools and skills** for chat requests. In either di
 
 ## Workflow measurements
 
-In one Unrestricted follow-up test, the starting clip showed a steaming cup of coffee. The next message supplied a local photo of a flower and asked to include it on the table. Gemma planned and checked the result, Omni Turbo combined the photo with the opening frame, and LTX Open rendered the new video. The run took 348 seconds including review. The output was a 384 × 384 MP4 with 120 frames and five seconds of audio. The flower and cup were visible at the start, middle and end. This test checks composition and continuity. It does not measure facial likeness.
+For version 0.6.0, the desktop test started with a five-second clip of a fictional adult turning his head, with one additional portrait supplied by path in the next message. Both profiles ran local intake, animated the added person separately and reviewed the resulting video. After an early run showed a fade on the added person, the final compositor replayed the same generated layers with end-of-shot checks enabled. Neither test clip nor the portraits are distributed with the app.
+
+| Measure on this shot | Normal | Unrestricted |
+|---|---:|---:|
+| Original frame timestamps retained at 24 fps | 120 of 120 | 120 of 120 |
+| AAC packets with matching data, timestamps and duration | 236 of 236 | 236 of 236 |
+| Frames with two faces detected | 120 of 120 | 120 of 120 |
+| Correlation of frame-to-frame brightness changes around the original person | 0.9994 | 0.9996 |
+
+The comparison used a fixed crop around the original person in the 512 × 288 video. Each sample measured the mean absolute difference between consecutive grayscale frames. The correlation describes that motion signal on this shot. It cannot establish likeness, interaction quality or performance on other footage.
+
+In an earlier opening-frame experiment before version 0.6.0, the starting clip showed a steaming cup of coffee. The next message supplied a local photo of a flower and asked to include it on the table. Gemma planned and checked the result, Omni Turbo combined the photo with the opening frame, and LTX Open rendered the new video. The run took 348 seconds including review. The output was a 384 × 384 MP4 with 120 frames and five seconds of audio. The flower and cup were visible at the start, middle and end. This test checks composition and continuity. It does not measure facial likeness.
 
 The following timings predate automatic engine selection and corrective edits. On the test PC, a two-image request used absolute desktop paths to combine a cup and a flower into a single image. Both modes placed the flower to the right of the cup. Each run included local planning, rendering, restoring the chat model and reviewing the output thumbnail.
 
@@ -270,7 +293,7 @@ The following timings predate automatic engine selection and corrective edits. O
 
 Two separate Normal runs tested passing a finished edit directly to LTX. Recoloring a cup and animating the result took 172.1 seconds. Retrieving a dated public photo, editing it and animating it took 158.4 seconds. Both videos decoded to 120 frames with five seconds of audio. These two timings were recorded before the optional visual review was added. Each measurement is one run at the stated settings. Different image sizes, model load times and web availability affect the results.
 
-## Hurghada v0.5.0 checks
+## Historical checks for v0.5.0
 
 On the supported AMD workstation, the local Qwen4 model passed all seven [synthetic history tasks](app/benchmarks/continuity.py) at low effort. The median time was 7.9 seconds. Total usage was 29,092 input and 2,865 output tokens. The suite asks two chat, two work and three programming questions with corrections and irrelevant messages. This small sample measures recall under those conditions. It cannot establish general model quality.
 

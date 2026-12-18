@@ -176,12 +176,18 @@ def guidance(c,mode):
     if _image_ready(editor,True):
         actions.append('Edit image')
         source_notes.append('For edits with '+image_name(editor,True)+', attach up to four images in order. Use one image for a selected region.')
+    if ((folder()/'modnet.onnx').is_file() and (folder()/'yoloface_8n.onnx').is_file()
+            and installed('ltx-open' if mode=='unrestricted' else 'ltx')):
+        actions.append('Edit an existing video')
+        source_notes.append('To add a person to the last video, attach one portrait in regular chat and ask '
+                            'for them to join. You can also attach one H.264 MP4 (single shot, up to 20 seconds, '
+                            'constant frame rate, optional AAC). The app processes all source frames and copies the original audio.')
     if not actions:return ''
     animator=choices.get('sourceVideo')
     if animator and installed(animator):
         limits='5 seconds without sound' if animator in SILENT_ONLY else '5–20 seconds with optional generated audio'
         source_notes.append('The selected image-to-video model is '+VIDEO_NAMES[animator]+' ('+limits+').')
-    return ('\nHurghada supports '+', '.join(actions)+
+    return ('\nZawty supports '+', '.join(actions)+
             '. Use one image for image-to-video. You may refer to the latest image in this chat '
             'and describe the desired change or motion in a message. For new media without a reference, '
             'the + menu also offers the available creation tools. No media was rendered on this text turn. '

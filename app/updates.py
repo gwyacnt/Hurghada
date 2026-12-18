@@ -21,8 +21,8 @@ import requests
 import features as f
 
 
-VERSION = "v0.5.1"
-_REPOSITORY = "gwyacnt/Hurghada"
+VERSION = "v0.6.0"
+_REPOSITORY = "gwyacnt/Zawty"
 _API = "https://api.github.com/repos/" + _REPOSITORY
 _ARCHIVE = "https://codeload.github.com/" + _REPOSITORY + "/zip/"
 _TAG = re.compile(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
@@ -46,7 +46,7 @@ def _get(url, accept, limit, destination=None):
     data = bytearray()
     with requests.Session() as session:
         session.trust_env = False
-        headers = {"Accept": accept, "User-Agent": "Hurghada-update-check", "Accept-Encoding": "identity"}
+        headers = {"Accept": accept, "User-Agent": "Zawty-update-check", "Accept-Encoding": "identity"}
         with session.get(url, headers=headers, allow_redirects=False, stream=True, timeout=(5, 15)) as response:
             if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 raise ValueError("GitHub could not provide this release. Try again later.")
@@ -88,7 +88,7 @@ def _latest(c):
 def _check_archive(path, tag, sha):
     # GitHub's generated source ZIP is unsigned. Structural checks are an
     # integrity screen only. Installing requires a separately approved signature.
-    prefix = "Hurghada-" + sha + "/"
+    prefix = "Zawty-" + sha + "/"
     with zipfile.ZipFile(path, "r") as bundle:
         items = bundle.infolist()
         if (len(items) > 4000 or sum(i.file_size for i in items) > 128 * 1024**2

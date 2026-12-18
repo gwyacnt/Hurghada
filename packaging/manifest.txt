@@ -92,6 +92,7 @@ orchestrator.py
 org.localai.Workspace.desktop
 page_evidence.py
 page_metadata.py
+person_matte.py
 phone-access.sh
 photo_lookup.py
 photo_request.py
@@ -137,7 +138,6 @@ test_extensions.py
 test_flowchart.py
 test_history_upgrade.py
 test_host_specs.py
-test_hurghada.py
 test_importer.py
 test_inquiry.py
 test_intake.py
@@ -157,6 +157,7 @@ test_number_review.py
 test_online_research.py
 test_page_evidence.py
 test_page_metadata.py
+test_person_matte.py
 test_photo_lookup.py
 test_photo_request.py
 test_portrait.py
@@ -179,12 +180,15 @@ test_transcription.py
 test_updates.py
 test_video.py
 test_video_api.py
+test_video_edit.py
+test_video_edit_worker.py
 test_voice_session.py
 test_web_pages.py
 test_web_search.py
 test_workflow_runner.py
 test_workflows.py
 test_workspace.py
+test_zawty.py
 turn_context.py
 ui.css
 ui.js
@@ -192,6 +196,8 @@ updates.js
 updates.py
 video.py
 video_assets.py
+video_edit.py
+video_edit_worker.py
 viewer.js
 voice_session.js
 wake-proof.py

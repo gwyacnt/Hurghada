@@ -209,7 +209,7 @@ def _unit_data(row):
     if not re.fullmatch(r"/[\w/ .-]+", root):
         raise ValueError("Unsupported application path")
     service = f"""[Unit]
-Description=Hurghada scheduled conversation
+Description=Zawty scheduled conversation
 After=local-ai-engine.service local-ai-fallback.service
 ConditionPathExists={_marker(row)}
 
@@ -224,7 +224,7 @@ StandardOutput=null
 StandardError=null
 """
     timer = f"""[Unit]
-Description=Hurghada conversation timer
+Description=Zawty conversation timer
 
 [Timer]
 OnCalendar={row['calendar']}
@@ -266,8 +266,11 @@ def _lock():
 def _matches(path, expected):
     try:
         # Upgrades may have an enabled timer with its previous display title.
-        legacy = expected.replace("Description=Hurghada ", "Description=Local AI ")
-        return not path.is_symlink() and path.is_file() and path.read_text() in (expected, legacy)
+        if path.is_symlink() or not path.is_file():
+            return False
+        actual = path.read_text()
+        return any(actual == expected.replace("Description=Zawty ", f"Description={name} ", 1)
+                   for name in ("Zawty", "Hurghada", "Local AI"))
     except (OSError, UnicodeError):
         return False
 

@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 
 
-FORMAT = 'hurghada-data/1'
+FORMAT = 'zawty-data/1'
 DB = 'data/local.sqlite'
 MEDIA = ('uploads', 'generated', 'imported')
 FOLDERS = (*MEDIA, 'fonts', 'workflows')
@@ -23,7 +23,7 @@ FILES = (DB, 'search_providers.json')
 REPLACE = (*FILES, DB+'-wal', DB+'-shm', DB+'-journal', *('data/'+p for p in FOLDERS))
 
 
-def require(ok, message='Invalid or damaged Hurghada backup.'):
+def require(ok, message='Invalid or damaged Zawty backup.'):
     if not ok:
         raise ValueError(message)
 
@@ -156,7 +156,7 @@ def prepare(root,src,stage):
         require(all(i.compress_type==zipfile.ZIP_STORED and not i.flag_bits & 1 for i in z.infolist()))
         require(z.getinfo('inventory.json').file_size < 128*2**20)
         meta=json.loads(z.read('inventory.json'))
-        require(meta['format']==FORMAT and set(meta['files'])==set(names)-{'inventory.json'})
+        require(meta['format'] in (FORMAT, 'hurghada-data/1') and set(meta['files'])==set(names)-{'inventory.json'})
         old=Path(meta['root'])
         require(old.is_absolute() and '..' not in old.parts)
         require(shutil.disk_usage(root).free > sum(i.file_size for i in z.infolist())+2**20,'Not enough restore space.')
@@ -228,7 +228,7 @@ def offline(root):
         fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
         status=subprocess.run(['systemctl','--user','is-active','local-ai.service'],text=True,capture_output=True,timeout=10)
         require(status.stdout.strip() in ('inactive','failed','unknown'),
-                'Close Hurghada and run systemctl --user stop local-ai.service before maintenance.')
+                'Close Zawty and run systemctl --user stop local-ai.service before maintenance.')
         yield
 
 
@@ -238,6 +238,6 @@ if __name__=='__main__':
     try:
         with offline(Path(folder)):
             {'backup':backup,'restore':restore}[command](Path(folder),Path(path))
-        print('To start Hurghada, run systemctl --user start local-ai.service')
+        print('To start Zawty, run systemctl --user start local-ai.service')
     except (OSError,ValueError,TypeError,KeyError,zipfile.BadZipFile,sqlite3.Error) as e:
         raise SystemExit('Maintenance stopped. '+str(e))

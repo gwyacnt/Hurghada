@@ -1,5 +1,5 @@
 [Unit]
-Description=Hurghada – model inference
+Description=Zawty – model inference
 PartOf=graphical-session.target
 
 [Service]

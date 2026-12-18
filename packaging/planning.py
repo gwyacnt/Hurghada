@@ -24,7 +24,7 @@ def volumes(required, mountinfo=Path('/proc/self/mountinfo')):
         mount = Path(fields[4])
         if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(mount)):
             continue
-        paths.add(mount / ('Hurghada-' + str(os.getuid())))
+        paths.add(mount / ('Zawty-' + str(os.getuid())))
     choices = []
     for path in paths:
         try:

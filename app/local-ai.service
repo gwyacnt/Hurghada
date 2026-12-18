@@ -1,5 +1,5 @@
 [Unit]
-Description=Hurghada – private conversation workspace
+Description=Zawty – private conversation workspace
 
 [Service]
 WorkingDirectory=@APP_DIR@

@@ -27,6 +27,9 @@ _LABELS = {label: label for label in (
     'Checking for unrelated claims', 'Verifying the conclusion against the evidence',
     'Rechecking the answer format and source links', 'Cross-checking source details',
     'Checking the local media file', 'Sampling video frames locally', 'Transcribing speech locally',
+    'Checking how the request relates to the last video',
+    'Open the full video and references', 'Prepare video edit', 'Animate the new person', 'Edit a guide frame',
+    'Track and composite all frames', 'Checking frame count, timing and original audio', 'Review edited video',
     'Enhancing prompt locally', 'Prompt approved', 'Preparing video', 'Rendering',
 )}
 _LABELS.update({
@@ -75,6 +78,7 @@ for _number in range(1, 10):
 
 _ALLOWED = frozenset(_LABELS.values())
 _STEP = re.compile(r'Rendering · step ([1-9][0-9]{0,3}) of ([1-9][0-9]{0,3})')
+_FRAME = re.compile(r'Editing frame ([1-9][0-9]{0,3}) of ([1-9][0-9]{0,3})')
 _VIDEO = re.compile(r'(Animating|Creating) [1-9][0-9]? s with .{1,80}…')
 
 
@@ -91,6 +95,9 @@ def _stage(value):
             if step and int(step[1]) <= int(step[2]):
                 # Keep the live step but record only the start of rendering.
                 return value, 'Rendering'
+            frame = _FRAME.fullmatch(value)
+            if frame and int(frame[1]) <= int(frame[2]) <= 1215:
+                return value, 'Track and composite all frames'
             video = _VIDEO.fullmatch(value)
             if video:
                 label = 'Animating an image' if video[1] == 'Animating' else 'Creating a video'

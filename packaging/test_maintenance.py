@@ -99,6 +99,13 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(c.execute('SELECT * FROM knowledge').fetchall(),[('snapshot',)])
             self.assertEqual(c.execute('SELECT * FROM local_tasks').fetchall(),[('paused',1,'off')])
 
+    def test_restore_backup_before_rename(self):
+        with patch.object(m,'FORMAT','hurghada-data/1'):
+            self.make()
+        m.restore(self.dest,self.archive)
+        with m.database(self.dest/m.DB) as c:
+            self.assertEqual(c.execute('SELECT * FROM messages').fetchall(),[('message',)])
+
     def test_no_overwrite_or_links(self):
         self.make()
         with self.assertRaises(FileExistsError):m.backup(self.root,self.archive)
@@ -131,16 +138,21 @@ class Maintenance(unittest.TestCase):
         self.assertEqual((self.dest/m.DB).read_text(),'before')
 
     def test_template_upgrade(self):
-        for name in install.INTEGRATION:
-            new,previous=install.templates(self.dest,name)
-            target=install.integration_path(name)
-            target.parent.mkdir(parents=True,exist_ok=True)
-            target.write_bytes(previous)
-            (self.dest/name).write_bytes(new)
-        install.check_integration(self.dest,False)
-        install.migrate_templates(self.dest)
-        for name in install.INTEGRATION:
-            self.assertEqual(install.integration_path(name).read_bytes(),(self.dest/name).read_bytes())
+        for legacy in (b'Hurghada',b'Local AI'):
+            for name in install.INTEGRATION:
+                new=install.templates(self.dest,name)[0]
+                self.assertIn(b'Zawty',new)
+                previous=new.replace(b'Zawty',legacy)
+                target=install.integration_path(name)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(previous)
+                (self.dest/name).write_bytes(previous)
+            install.check_integration(self.dest,False)
+            for name in install.INTEGRATION:
+                (self.dest/name).write_bytes(install.templates(self.dest,name)[0])
+            install.migrate_templates(self.dest)
+            for name in install.INTEGRATION:
+                self.assertEqual(install.integration_path(name).read_bytes(),(self.dest/name).read_bytes())
         target.write_bytes(previous+b'changes')
         with self.assertRaises(SystemExit):install.check_integration(self.dest,False)
         self.assertTrue(target.read_bytes().endswith(b'changes'))
@@ -183,8 +195,8 @@ class Maintenance(unittest.TestCase):
         with patch.object(install,'fetch') as fetch:
             install.companion(self.dest)
             path,sha,url=fetch.call_args.args
-            self.assertEqual(path,target/'Hurghada.apk')
-            self.assertTrue(url.endswith('/Hurghada/releases/download/v0.5.0/Hurghada.apk'))
+            self.assertEqual(path,target/'Zawty.apk')
+            self.assertTrue(url.endswith('/Zawty/releases/download/v0.6.0/Zawty.apk'))
             self.assertRegex(sha,'^[a-f0-9]{64}$')
         self.assertEqual((target/'LocalAI.apk').read_bytes(),b'previous')
 

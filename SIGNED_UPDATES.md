@@ -2,6 +2,8 @@
 
 Normal installation and upgrades use `./setup`. The desktop can also install a compatible, signed code release on the next backend start. This is optional and off by default. A download alone never authorizes an installation.
 
+**Upgrading from Hurghada** requires running `./setup` from the [Zawty checkout](https://github.com/gwyacnt/Zawty). The older updater does not follow repository redirects. Version 0.6.0 changes the launcher, app manifest and update bootstrap. The optional code-only updater applies to compatible releases after this migration.
+
 ## Trust a publisher
 
 Only trust a publisher whose code you would run as your Linux user. The full `./setup` installer copies `packaging/publisher.pem` to a new installation when no key is present. It never replaces an existing publisher key. A downloaded update ZIP cannot choose its own key.

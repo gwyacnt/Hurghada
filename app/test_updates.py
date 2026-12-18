@@ -30,7 +30,7 @@ class ReleaseChecks(unittest.TestCase):
 
     def bundle(self, extra=None, tag=None):
         data = io.BytesIO()
-        prefix = 'Hurghada-' + self.revision + '/'
+        prefix = 'Zawty-' + self.revision + '/'
         with zipfile.ZipFile(data, 'w') as archive:
             archive.comment = self.revision.encode()
             archive.writestr(prefix+'setup', 'no code is executed')

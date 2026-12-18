@@ -62,6 +62,23 @@ def transcription(root,s):
     require(sum(word in text for word in words)>=minimum,'Whisper sample failed. Check the dictation language.')
 
 
+def check_video_editor(root):
+    """Run the pinned CPU graphs against a nonuniform synthetic test pattern."""
+    subprocess.run([root/'portrait-venv/bin/python','-BI','-c',"""
+import sys
+from pathlib import Path
+sys.path.append(sys.argv[1])
+import person_matte, video_edit_worker
+import numpy as np
+models=Path(sys.argv[1])/'studio-models'
+pattern=np.arange(128*128*3,dtype=np.uint8).reshape((128,128,3))
+person_matte.faces(pattern,models)
+if person_matte.segment(pattern,models).shape!=(128,128):
+    raise RuntimeError('Unexpected person mask size')
+""",root],check=True,timeout=60)
+    print('PASS  Video editor, face detection and person masks',flush=True)
+
+
 def run(root):
     sys.path.insert(0,str(root))
     import smoke as s
@@ -74,8 +91,9 @@ def run(root):
         require(s.f.service('start'),'Unable to start inference.')
     st=s.wait_model()
     print('Local model',st['name'],flush=True)
+    check_video_editor(root)
     cid='fixture-'+secrets.token_hex(8)
-    code='HUR-'+secrets.token_hex(4).upper()
+    code='ZAW-'+secrets.token_hex(4).upper()
     data=dict(id=cid,title='Desktop integration fixture '+cid,current_node='second',mapping={
         'first':dict(parent=None,message=dict(author=dict(role='user'),content=dict(parts=['My test code is '+code]),create_time=1699500000)),
         'second':dict(parent='first',message=dict(author=dict(role='assistant'),content=dict(parts=['Code noted.']),create_time=1699500010))})

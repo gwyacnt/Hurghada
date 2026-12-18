@@ -12,6 +12,13 @@ class ActivityTests(unittest.TestCase):
         self.clock = Mock(return_value=100.0)
         self.enterContext(patch.object(activity, 'time', SimpleNamespace(monotonic=self.clock)))
 
+    def test_full_video_progress_is_bounded_and_does_not_log_file_names(self):
+        for frame in range(1,121):
+            value=f'Editing frame {frame} of 120'
+            self.assertEqual(activity._stage(value),(value,'Track and composite all frames'))
+        for value in ('Editing frame 121 of 120','Editing frame 1 of 120 /private','Editing frame 0 of 120'):
+            self.assertEqual(activity._stage(value),('Working',None))
+
     def test_dictionary_update_direct_assignment_and_save(self):
         job = activity.Job({'stage': 'Preparing', 'text': '', 'tools': []}, id='test')
         self.assertIsInstance(job, dict)

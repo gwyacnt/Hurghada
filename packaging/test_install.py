@@ -148,6 +148,7 @@ class InstallerTests(unittest.TestCase):
         calls["setup_video"].assert_called_once_with(root,images=True,video=True,source_models=True,omni_turbo=True)
         calls["setup_phone"].assert_not_called()
         calls["companion"].assert_called_once_with(root)
+        self.run.assert_any_call(root/"portrait-venv/bin/python","-B","-m","unittest","-q","test_person_matte","test_video_edit_worker",cwd=root)
         self.run.assert_any_call(root/"engine/staging/bootstrap.sh","qwen4")
         self.run.assert_any_call(root/"engine/select.sh","qwen4")
         prepare=[c for c in self.run.call_args_list if c.args[0]==root/"engine/staging/prepare.sh"]
@@ -405,13 +406,16 @@ class InstallerTests(unittest.TestCase):
             self.run.assert_any_call(*pip,"install","--no-cache-dir","--only-binary=:all:","--require-hashes","-r",lock)
             self.run.assert_any_call(*pip,"check")
             self.run.assert_any_call(python,"-BI","-c","import cv2, numpy, onnxruntime, PIL")
-            self.assertEqual(fetch.call_count,7)
+            self.assertEqual(fetch.call_count,8)
             for record in fetch.call_args_list:
                 dest,sha,url=record.args
                 self.assertEqual(dest.parent,studio)
                 self.assertEqual(dest.suffix,".onnx")
                 self.assertRegex(sha,r"^[a-f0-9]{64}$")
-                self.assertTrue(url.startswith("https://") and url.endswith("/"+dest.name))
+                if dest.name=="modnet.onnx":
+                    self.assertRegex(url,r"^https://huggingface\.co/Xenova/modnet/resolve/[a-f0-9]{40}/onnx/model\.onnx$")
+                else:
+                    self.assertTrue(url.startswith("https://") and url.endswith("/"+dest.name))
             python.parent.mkdir()
             python.symlink_to("/usr/bin/python3")
             self.run.reset_mock()

@@ -173,6 +173,7 @@ _RETIRED = frozenset((
     "3ed602ffd84d4371aceff1cf841e82a2d349a28c92b1321141de050a5debd7ef",
     "4fc534317af937820e9434bfc615f6bfa879721632cdd61e5452f24a02256e66",
     "816099737215e5f495081f91a12d50204932347714ef3212957e5cd34241a34c",
+    "946f4c01d66f0528f6423a2401b682b81e99260ca33fcc8f8fc7ca637a84324f",
     "b1b1ab8ba49558d50750f25932feb535b9413a95d40f9d8132a01ca166245026",
     "e7a65a9ba57d3c5f0a3e316c456ea10e6629efa27b5318183c39b1a082392232",
 ))
@@ -188,15 +189,17 @@ def integration_path(name):
 
 def templates(root,name):
     text=(SRC/name).read_text()
-    return tuple(t.replace("@APP_DIR@",str(root)).encode() for t in (text,text.replace("Hurghada","Local AI")))
+    # Substitute the display name before the path. Custom install paths can contain a brand name.
+    return tuple(text.replace("Zawty",label).replace("@APP_DIR@",str(root)).encode()
+                 for label in ("Zawty","Hurghada","Local AI"))
 
 
 def migrate_templates(root):
     # Only replace exact unmodified, previously shipped integration files.
     for name in INTEGRATION:
         target=integration_path(name)
-        current,old=templates(root,name)
-        if old==current or target.is_symlink() or not target.is_file() or target.read_bytes()!=old:
+        current,*previous=templates(root,name)
+        if target.is_symlink() or not target.is_file() or target.read_bytes() not in previous:
             continue
         if (root/name).read_bytes()!=current or target.stat().st_uid!=os.getuid():
             raise SystemExit("Local integration changed while installing.")
@@ -397,10 +400,10 @@ def setup_video(root, *, images, video, source_models=False, omni_turbo=False, r
 
 def companion(root):
     # This is a signed client with no keys. Downloading it never starts a gateway.
-    apk=root/"android/Hurghada.apk"
+    apk=root/"android/Zawty.apk"
     apk.parent.mkdir(mode=0o700,exist_ok=True)
-    fetch(apk,"b7a33a02213ef4ddbeee54038513417a69c874b631f641150e5a60c7ef0c985e",
-          "https://github.com/gwyacnt/Hurghada/releases/download/v0.5.0/Hurghada.apk")
+    fetch(apk,"409b1bfe8de323e240539de5d003ff5c4dc9bbb268dcb9ef111bfc21e78c31bf",
+          "https://github.com/gwyacnt/Zawty/releases/download/v0.6.0/Zawty.apk")
     print("Verified companion APK:",apk)
 
 def setup_phone(root):
@@ -439,7 +442,7 @@ def check_integration(root,staging):
             if staging and not original.exists():continue
             raise SystemExit("Keeping an unrelated or modified launcher or service: "+str(target))
         if target.read_bytes() not in expected:
-            raise SystemExit("Integration changed. Close Hurghada and run python3 "+str(root/"integration.py")+" remove before updating.")
+            raise SystemExit("Integration changed. Close Zawty and run python3 "+str(root/"integration.py")+" remove before updating.")
         if staging:raise SystemExit("Use a separate, empty --prefix for staging or planning.")
 
 # The first desktop release could place just the finished weights on a second
@@ -582,6 +585,8 @@ def main():
     if not a.skip_video:
         recommended+=18+48  # FastWan and both LTX sets
         print("Including FastWan and both LTX 2.3 profiles with their audio decoders.")
+    if not a.skip_images and not a.skip_video:
+        print("Including full-clip editing with person masks, motion tracking and original audio.")
     with_wan=a.with_source_models and not a.skip_video
     if with_wan:
         recommended+=20
@@ -597,7 +602,7 @@ def main():
     if not (a.plan or a.stage_only) and free<recommended and not (root/"engine/config.json").exists():
         print("Space is below the fresh-install estimate. The model planner reports download size only.",flush=True)
     progress=planning.Progress(recommended)
-    progress.step(f"Installing Hurghada in {root}")
+    progress.step(f"Installing Zawty in {root}")
     stage(root)
     if a.repair=="app":
         activate(root)
@@ -625,6 +630,8 @@ def main():
         setup_video(root,images=not a.skip_images,video=not a.skip_video,source_models=with_wan,omni_turbo=with_omni,**repair)
     progress.step("Testing the desktop",recommended-progress.done)
     run("/usr/bin/python3","-B","-m","unittest","discover","-q",cwd=root)
+    if not a.skip_images and not a.skip_video:
+        run(root/"portrait-venv/bin/python","-B","-m","unittest","-q","test_person_matte","test_video_edit_worker",cwd=root)
     if a.stage_only:
         print("Staged and tested. No desktop services registered.")
         return
@@ -634,7 +641,7 @@ def main():
     if not keep_selection:run(root/"engine/select.sh",models[0])
     activate(root)
     if a.phone:setup_phone(root)
-    print("[100%] Installed in",root,"\nOpen Hurghada in GNOME or run gtk-launch org.localai.Workspace.")
+    print("[100%] Installed in",root,"\nOpen Zawty in GNOME or run gtk-launch org.localai.Workspace.")
 
 if __name__=="__main__":
     os.umask(0o077)

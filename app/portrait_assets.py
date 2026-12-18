@@ -19,6 +19,9 @@ ASSETS = {
     'live_portrait_motion_extractor.onnx': (
         'ef4a00ff50d5d864994eeecb226dc3b298e62afacec8fa4fc8b912835ec4b0ab',
         'https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/live_portrait_motion_extractor.onnx'),
+    'modnet.onnx': (
+        '07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9',
+        'https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx'),
     'yoloface_8n.onnx': (
         '821cdbb1e65fbbabdde7dd0933f754797a343e56fd962729c61ffcefcd135929',
         'https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/yoloface_8n.onnx'),

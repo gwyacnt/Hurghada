@@ -147,7 +147,7 @@ class Tasks(unittest.TestCase):
             args = bus.return_value.call_sync.call_args.args
             self.assertEqual(args[3], 'Notify')
             payload = args[4].unpack()
-            self.assertEqual(payload[3:5], ('Hurghada', 'Reply ready.'))
+            self.assertEqual(payload[3:5], ('Zawty', 'Reply ready.'))
             self.assertEqual(payload[-2], {'transient':True})
 
     def test_scheduled_work_occupies_same_inference_slot(self):

@@ -149,7 +149,7 @@ def _rpc(process, poll, method, params):
 
     os.set_blocking(process.stdin.fileno(), False)
     hello = request(1, 'initialize', dict(protocolVersion='2025-06-18', capabilities={},
-                                          clientInfo=dict(name='Hurghada', version='1.0')))
+                                          clientInfo=dict(name='Zawty', version='1.0')))
     if hello.get('protocolVersion') not in _PROTOCOLS or 'tools' not in hello.get('capabilities', {}):
         raise ValueError('The connector does not support MCP tools.')
     send({'method': 'notifications/initialized'})
@@ -409,7 +409,7 @@ def _render(url, document):
                            env=env, cwd='/', check=True)
         page = json.loads(p.stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
-        raise ValueError('Start Hurghada inside a graphical Linux desktop to use WebKit.') from error
+        raise ValueError('Start Zawty inside a graphical Linux desktop to use WebKit.') from error
     page['links'] = [(links[i], label) for i, label in page['links'] if label and 0 <= i < len(links)]
     if not page['text']:
         raise ValueError('No readable text. This page may require scripts or a login.')

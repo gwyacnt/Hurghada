@@ -119,7 +119,7 @@ window.LocalTasks=(()=>{
  }
 
  function editor(row={}){
-  const title=input(row.title||'','Schedule name'),prompt=input(row.prompt||'','What should Hurghada do?',6);
+  const title=input(row.title||'','Schedule name'),prompt=input(row.prompt||'','What should Zawty do?',6);
   title.maxLength=120;prompt.maxLength=16000;
   const when=input(row.time||'09:00');when.type='time';when.step=60;
   const zone=input(row.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');

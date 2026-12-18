@@ -238,7 +238,8 @@ def decide(text,count,prior,new_chat,job,*,clip_only=False):
         job['stage']='Checking how the request relates to the last video'
         plan=turn_context.classify_clip(message,job,_meter)
         if plan is not None:
-            _video_settings(plan,excerpt,job)
+            if not plan.get('videoEdit'):
+                _video_settings(plan,excerpt,job)
             return plan,''
     if clip_only:
         return None,''

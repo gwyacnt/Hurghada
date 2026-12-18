@@ -271,7 +271,7 @@ window.DraftControls=(()=>{
    const matches=[];
    for(const m of chat.messages){
     const text=m.content||'',at=text.toLowerCase().indexOf(q);
-    if(at>=0)matches.push([compactText(text.slice(Math.max(0,at-28))),m.role==='user'?'You':'Hurghada',()=>{
+    if(at>=0)matches.push([compactText(text.slice(Math.max(0,at-28))),m.role==='user'?'You':'Zawty',()=>{
      find={key:composerKey,q,ids:matches.map(x=>x[4]),index:matches.findIndex(x=>x[4]===m.id)};
      goToTurn(m.id)
     },'',m.id])

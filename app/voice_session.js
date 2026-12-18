@@ -41,7 +41,7 @@ window.VoiceSession=(()=>{
     s.hands=!s.hands;
     hands.setAttribute('aria-pressed',String(s.hands));
     hands.textContent=s.hands?'Hands-free on':'Hands-free';
-    if(s.hands)notify('Use headphones. The microphone stays on while Hurghada answers. Speak to interrupt.');
+    if(s.hands)notify('Use headphones. The microphone stays on while Zawty answers. Speak to interrupt.');
     if(s.turn&&!s.turn.interrupted){
      if(s.hands)monitor(s,s.turn);
      else{release(s.turn);show(s,'Working locally · Microphone off')}

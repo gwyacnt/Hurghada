@@ -23,11 +23,14 @@ import media_review
 import photo_lookup
 import portrait
 import video
+import video_edit
 
 
 class WorkflowTurns(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.home/'portrait-venv/bin').mkdir(parents=True)
+        (self.home/'portrait-venv/bin/python').touch()
         data = self.home/'data'
         for name in ('uploads', 'generated', 'imported'):
             (data/name).mkdir(parents=True)
@@ -301,6 +304,88 @@ class WorkflowTurns(unittest.TestCase):
         self.plan.return_value = (dict(steps=['animate'], seconds=15, sound='silent',
                                        shape='square', shapeQuote='square'), '')
         return self.send(text=f'Animate {self.first} with a slow pan. Square, silent, 15 seconds.')
+
+    def test_add_person_keeps_original_video_on_both_profiles_and_retry(self):
+        (self.home/'modnet.onnx').touch()
+        self.enterContext(patch.object(f,'config',return_value=dict(
+            model='fixture',name='Test model',context=8192,tools=True,vision=True)))
+        self.enterContext(patch.object(media_profiles,'folder',return_value=self.home))
+        self.enterContext(patch.object(video_edit,'probe',return_value=dict(
+            size=(384,384),fps='24',frames=360,audio=False)))
+        def composite(source,layer,method,side,output,job,notify):
+            self.assertEqual(source,original)
+            self.assertEqual((method,side),('person','right'))
+            self.assertNotEqual(layer,source)
+            self.assertTrue(layer.is_file())
+            self.clip('','',output,notify,job)
+            return dict(method=method,frames=360,audioCopied=False)
+        mix=self.enterContext(patch.object(video_edit,'composite',side_effect=composite))
+        for mode,engine in [('normal','ltx'),('unrestricted','ltx-open')]:
+            self.settings(mode)
+            view,_,clip=self.original_clip()
+            [original]=self.paths(clip)
+            original.with_suffix('.jpg').unlink()
+            self.plan.return_value=(dict(steps=['edit','animate'], fromVideo=True,
+                videoEdit='person',side='right',base=2,language='en'),'')
+            request=dict(leaf=clip['id'],text=f'Have this person join on the right. {self.second}')
+            for retry in (False,True):
+                mix.reset_mock()
+                self.movie.reset_mock()
+                review=dict(status='uncertain' if retry else 'pass',frames=3,correction='',
+                            summary='The hand is unclear.' if retry else 'I replaced the entire scene.')
+                with patch.object(media_review,'inspect',return_value=review) as check:
+                    _,user,output=self.send(id=view['id'],**request)
+                self.assertEqual(check.call_args.kwargs['references'],tuple(self.paths(user)))
+                self.assertNotIn('replaced the entire scene',output['content'])
+                self.assertEqual('hand is unclear' in output['content'],retry)
+                self.assertNotIn('failed', self.states(output['trace']['workflow']),output['content'])
+                self.assertNotIn('Which image',output['content'])
+                self.assertIn('timing',output['content'])
+                [revised]=self.paths(output)
+                self.assertEqual(revised.suffix,'.mp4')
+                self.assertNotEqual(revised,original)
+                mix.assert_called_once()
+                self.movie.assert_called_once()
+                self.assertFalse(mix.call_args.args[1].exists())
+                self.assertEqual(self.movie.call_args.kwargs['engine'],engine)
+                self.assertEqual(self.movie.call_args.kwargs['source'],self.paths(user)[0])
+                self.assertEqual(output['trace']['videoAudit']['frames'],360)
+                self.assertEqual(output['trace']['videoSourceId'],clip['attachments'][0]['id'])
+                self.assertEqual(user['trace']['videoEdit'],'person')
+                request=dict(retry=user['id'],retryReply=output['id'])
+        self.edit.assert_not_called()
+
+    def test_clip_guide_is_only_a_reference_for_full_frame_edit_and_retry(self):
+        view,_,clip=self.original_clip()
+        [original]=self.paths(clip)
+        original.with_suffix('.jpg').unlink()
+        self.plan.return_value=(dict(steps=['edit','animate'],fromVideo=True,base=2,videoEdit='propagate'),'')
+        self.enterContext(patch.object(video_edit,'probe',return_value=dict(
+            size=(384,384),fps='24',frames=360,audio=False)))
+        def guide(command,*args):
+            self.assertIn(original,command)
+            Image.new('RGB',(16,16),'navy').save(command[-1])
+        self.enterContext(patch.object(video_edit.media_render,'run',side_effect=guide))
+        def compose(source,layer,method,side,output,job,notify):
+            self.assertEqual(source,original)
+            self.assertEqual(method,'propagate')
+            self.assertEqual(layer,still)
+            self.clip('','',output,notify,job)
+            return dict(method=method,frames=360,audioCopied=False)
+        mix=self.enterContext(patch.object(video_edit,'composite',side_effect=ValueError('Interrupted edit')))
+        self.movie.reset_mock()
+        _,user,partial=self.send(id=view['id'],leaf=clip['id'],text=f'Add this balloon. {self.second}')
+        self.assertIn('Interrupted edit',partial['content'])
+        [still]=self.paths(partial)
+        self.assertEqual(mix.call_args.args[:2],(original,still))
+        self.assertFalse(list(f.GENERATED.glob('Guide-*')))
+        mix.side_effect=compose
+        _,_,output=self.send(id=view['id'],retry=user['id'],retryReply=partial['id'])
+        self.assertIn('timing',output['content'])
+        self.assertNotIn('Which image',output['content'])
+        self.assertEqual(output['attachments'][-1]['mime'],'video/mp4')
+        self.movie.assert_not_called()
+        self.edit.assert_called_once()
 
     def test_video_followup_composites_new_path_with_selected_clip_and_retries_from_copies(self):
         self.settings('unrestricted')

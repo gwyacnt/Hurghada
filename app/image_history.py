@@ -1,6 +1,7 @@
 """Resolve visual follow-ups against local files on the selected chat branch."""
 from dataclasses import dataclass, field
 import json
+import mimetypes
 from pathlib import Path
 import re
 
@@ -27,12 +28,22 @@ def implicit(trace, text):
 
 @dataclass(frozen=True)
 class Video:
-    """A local assistant output, separate from the numbered image inputs."""
+    """A local clip, separate from the numbered image inputs."""
     id: str
     motion: str
     settings: dict
     _clip: Path = field(repr=False)
     pending: bool = False
+    uploaded: bool = False
+
+    def source(self):
+        path = self._clip
+        folder = f.DATA/'uploads' if self.uploaded else f.GENERATED
+        if (self.pending or path.parent != folder or path.is_symlink()
+                or (not self.uploaded and path.suffix != '.mp4')
+                or f.allowed_file(path) != path or not 0 < path.stat().st_size <= 512*1024**2):
+            raise ValueError('The selected video is unavailable. Attach its MP4 again.')
+        return path
 
     def frame(self):
         """Check the MP4 and its private first frame only when selected for rendering."""
@@ -117,6 +128,32 @@ class History:
     recent: list
     views: dict
     video: Video | None = None
+    video_error: str = ''
+
+    def use_uploads(self, rows):
+        """A newer video selection always supersedes the older clip, even on error.
+
+        Defer errors until the user actually requests a clip operation. A question
+        about two videos, or a request to transcribe a WebM, is still valid.
+        """
+        if not rows:
+            return
+        self.video = None
+        if len(rows) != 1:
+            self.video_error = 'Attach a single MP4 to choose which video to edit.'
+            return
+        row = rows[0]
+        if _video_type(row) != 'video/mp4':
+            self.video_error = 'To edit this video, attach an H.264 MP4 with optional AAC audio.'
+            return
+        path = Path(row['path'] or '')
+        # A previous generation can also be explicitly reattached from the chat.
+        generated = path.parent == f.GENERATED and path.suffix == '.mp4'
+        if not generated and path.parent != f.DATA/'uploads':
+            self.video_error = 'The selected video is unavailable. Attach its MP4 again.'
+            return
+        self.video_error = ''
+        self.video = Video(row['id'], '', {}, path, uploaded=not generated)
 
     def labels(self):
         names = {'result': 'Latest edited or generated image', 'earlier': 'Previous result'}
@@ -149,6 +186,18 @@ class History:
         return rows
 
 
+def _video_type(row):
+    mime = (row['mime'] or '').partition(';')[0].strip().lower()
+    if not mime or mime == 'application/octet-stream':
+        mime = mimetypes.guess_type(row['name'] or '')[0] or ''
+    return mime if mime.startswith('video/') else ''
+
+
+def video_uploads(c, cid, mid):
+    return [row for row in c.execute("""SELECT id,path,name,mime FROM attachments
+        WHERE chat_id=? AND message_id=? AND source='local'""", (cid, mid)) if _video_type(row)]
+
+
 def branch(c, cid, mid):
     """Latest output and numbered inputs, never a sibling, imported chat or failed turn's copies."""
     parent = c.execute('SELECT parent_id FROM messages WHERE chat_id=? AND id=?', (cid, mid)).fetchone()
@@ -160,32 +209,43 @@ def branch(c, cid, mid):
 def recent(c, cid, leaf=None):
     """Scan once in branch order. Each output inherits the inputs of its own parent only."""
     import chat
-    groups, clips = {}, {}
+    groups, clips, uploads = {}, {}, {}
     for row in c.execute("""SELECT * FROM attachments WHERE chat_id=? AND source='local'
                             AND message_id IS NOT NULL ORDER BY rowid""", (cid,)):
         if chat._image_candidate(row):
             groups.setdefault(row['message_id'], []).append(row)
-        elif row['mime'] == 'video/mp4' and row['path']:
-            path = Path(row['path'])
-            if path.parent == f.GENERATED and path.suffix == '.mp4':
+        elif _video_type(row):
+            uploads.setdefault(row['message_id'], []).append(row)
+            path = Path(row['path'] or '')
+            if row['mime'] == 'video/mp4' and path.parent == f.GENERATED and path.suffix == '.mp4':
                 clips[row['message_id']] = row
-    if not groups and not clips:
+    if not groups and not uploads:
         return History([], {})
     messages = importer.history(c, cid, leaf)
     traces = dict(c.execute("""SELECT mid,data FROM traces JOIN messages ON messages.id=mid
         WHERE messages.chat_id=? AND messages.role='user' AND messages.source='local'""", (cid,)))
+    guides = {r[0] for r in c.execute("""SELECT mid FROM traces JOIN messages ON messages.id=mid
+        WHERE messages.chat_id=? AND messages.role='assistant' AND messages.source='local'
+            AND json_extract(data,'$.videoEdit')='propagate'""", (cid,))}
     outputs, inputs, by_id, by_path = [], {}, {}, {}
-    latest_clip = None
+    latest_clip, selected = None, []
     for msg in messages:
         if msg['source'] != 'local':
             continue
         mid = msg['id']
         rows = groups.get(mid, [])
         if msg['role'] == 'assistant' and (mid in clips or rows):
+            # A checked guide that survived a failed full-clip edit is a retry
+            # checkpoint, never an unfinished animation or a replacement clip.
+            if mid in guides and mid not in clips:
+                continue
             # An edit followed by animation has both. A later still replaces
             # the clip, but text replies and failed turns without results do not.
             latest_clip = clips.get(mid) or rows[-1]
+            selected = []
         if msg['role'] == 'user':
+            if mid in uploads:
+                latest_clip, selected = None, uploads[mid]
             trace = json.loads(traces.get(mid) or '{}')
             if implicit(trace, msg['content']):
                 # No new attachments. Keep the numbered originals across edits,
@@ -213,11 +273,14 @@ def recent(c, cid, leaf=None):
             originals = inputs.get(msg['parent_id'], [])
             by_id[result['id']] = by_path[result['path']] = originals
             outputs.append(([result], originals))
-    video = _video(c, latest_clip) if latest_clip is not None else None
+    history = History([group for group, _ in reversed(outputs[-2:])], {})
+    if latest_clip is not None:
+        history.video = _video(c, latest_clip)
+    history.use_uploads(selected)
     if not outputs:
-        return History([], {}, video)
+        return history
     latest, originals = outputs[-1]
-    views = {}
+    views = history.views
     if originals is not None:
         views['result'] = latest[0]
         for n, row in enumerate(originals[:media_profiles.MAX_IMAGES], 1):
@@ -226,4 +289,4 @@ def recent(c, cid, leaf=None):
             if source is not None and older[0]['path'] != latest[0]['path']:
                 views['earlier'] = older[0]
                 break
-    return History([group for group, _ in reversed(outputs[-2:])], views, video)
+    return history

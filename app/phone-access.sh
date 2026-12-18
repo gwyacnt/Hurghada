@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 show_notes() {
     cat <<'HELP'
-Hurghada phone access
+Zawty phone access
 
 Run this script in your own terminal. It offers separate, optional admin steps
 for the firmware wake check and the guarded shutdown service. Use --headless
@@ -91,7 +91,7 @@ case "${1:-}" in
     '') ;;
     *) show_notes; exit 2 ;;
 esac
-printf '%s\n' 'Hurghada needs your existing Tailscale connection.' 'This will reconnect without resetting your preferences or enabling public access.' 'Authenticate only in this system terminal.'
+printf '%s\n' 'Zawty needs your existing Tailscale connection.' 'This will reconnect without resetting your preferences or enabling public access.' 'Authenticate only in this system terminal.'
 read -rp 'Press Enter to connect, or Ctrl+C to cancel. '
 if ! tailscale up --timeout=12s; then
   if tailscale debug prefs 2>/dev/null | /usr/bin/python3 -c 'import json,sys; p=json.load(sys.stdin);sys.exit(0 if p.get("CorpDNS") is False else 1)'; then

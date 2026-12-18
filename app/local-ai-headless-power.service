@@ -1,5 +1,5 @@
 [Unit]
-Description=Hurghada protected idle shutdown for one verified phone wake
+Description=Zawty protected idle shutdown for one verified phone wake
 After=systemd-logind.service local-ai-wake-proof.service
 Wants=systemd-logind.service local-ai-wake-proof.service
 ConditionPathExists=/etc/local-ai-power/guard.json
